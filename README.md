@@ -2,7 +2,7 @@
 
 > 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
 
-`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份。
+`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，压缩（含真实 `/compact`）把 wake 压掉则重建并重注同一身份。
 
 ---
 
@@ -57,13 +57,20 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 
 行为边界：
 
-- 只在 `startup` 注入；`resume` / `clear` / `compact` 当前跳过（留给后续版本）。
+- `startup`：新建会话在创建完成前无条件注入 identity wake（v0.1.1 起的行为）。
+- `resume` / `clear` / `compact` 生命周期身份保持（v0.2.0）：
+  - 先按与 `startup` 相同的方式解析身份（含 `identityByWorkspace` 工作区映射，未命中的工作区静默跳过、不回退）；`workingDirectory.ensure` 失败等只 warn 并跳过。
+  - 注入前用 `agent.session.deriveMessages()` 检查当前 model-visible surface：已有 `source.kind === 'agent-identity'` 且 uid 与本次解析身份相同的 wake → 不注入、不重新生成、不写会话锁；存在别的身份的 wake、或会话锁指向别的身份 → warn 并跳过；可见消息里没有 identity wake → 才重建 wake 并 `agent.inject()`。
+  - 缺失或抛错的 `deriveMessages()` 视为「无法判断」，非 `startup` 保守跳过（warn），不冒险制造重复；`startup` 不依赖它，行为不变。
+  - 说明：当前 DSH 只发射 `startup` / `resume` 两种 `agent/created` source；`clear` / `compact` source 属预留（联合类型里有，但尚无发射点），适配器已支持并有单测。
+- 真实 `/compact`（v0.2.0）：当前 DSH 的手动/自动压缩不重建 agent、不触发 `agent/created`，所以适配器另监听 `session/event` 的 `compaction/end`（不是 `agent/created`）。仅在 `compaction/end` 不带 `error`（成功、post-commit、替换后的 surface 已生效）时处理：按 session 找到创建时登记的 live agent，用登记时的 `effectiveConfig`；若压缩后可见消息里仍有同 uid wake → 不注入；若 wake 被压掉 → 重建同一身份 wake 并 `agent.inject()`。未登记的 session、失败压缩、其他事件、已 `agent/disposed` 的 agent 都忽略。`agent/disposed` / `session/disposed` 会清掉内存登记。
+- 同一 agent 的压缩重注有 per-entry 并发保护：一次构建/注入进行中时再来 `compaction/end` 先跳过，结束（含失败）后清标志，因此不会因重复/并发事件注入两针；若观测到压缩后的历史已经不再保留旧 wake，后续再次成功压缩可在下一轮补注。
 - wake 头部带中英文「身份优先级」声明：若其他已注入记忆或工作区说明里的名字/角色与本会话身份冲突，以 wake 为准。实测 meow-memory 的旧长期记忆会在首轮覆盖注入身份，所以这条声明是必需的。
 - 身份选择顺序：`identityDir` → `identity` → `identitiesDir` 下唯一的身份；有多个身份时必须配置 `identity`。
 - `identityByWorkspace` 存在时优先按当前 DSH 工作区目录选身份（从 `workingDirectory.ensure(agent)` 取得，长路径前缀优先）；未命中的工作区跳过、不注入，也不会回退到 `identity`。
 - 会话首次注入会写入状态目录的会话锁；同一会话不能跨身份切换。
 - `wake.json` 的 `include` 含 `provider` 时会按配置召回，失败遵循 `on_error` 降级并记录 warning。
-- 身份缺失、锁冲突、注入失败只打印 `[agent-identity]` warning 并跳过，不阻塞 DSH 创建会话。
+- 身份缺失、锁冲突、注入失败、压缩重注失败、可见消息不可读只打印 `[agent-identity]` warning 并跳过，不阻塞 DSH 创建会话，也不向 `session/event` 外抛错。
 
 ---
 
@@ -91,7 +98,7 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 | `src/export.ts` | 导出：目录包 + manifest + 白名单 | T3 |
 | `src/import.ts` | 导入：校验 + 原子复制 + 强制不可信 | T3 |
 | `src/commands/{export,import,trust}.ts` | CLI 子命令 | T3 |
-| `src/dsh/index.ts` / `dsh/cordis.patch.yml` | DSH host 适配器：startup 会话 wake 注入 | v0.1.1 |
+| `src/dsh/index.ts` / `dsh/cordis.patch.yml` | DSH host 适配器：生命周期 wake 注入（startup；resume/clear/compact 去重保持；真实 `/compact` 经 `compaction/end` 补注） | v0.2.0 |
 | `test/*.test.ts` | 安全与往返测试 | T1/T2/T3 |
 | `examples/` | 三个可运行示例 | T3 |
 
@@ -110,6 +117,8 @@ identities/<id>/
 ---
 
 ## Non-goals（v0.1.1 不做）
+
+> 本节是 v0.1.1 的旧版留档。v0.2.0 已接管 `resume` / `clear` / `compact` 生命周期身份保持与真实 `/compact` 的 wake 补注，见上文「DSH 宿主适配器」；`clear` / `compact` 作为 `agent/created` source 目前仍属 DSH 预留。
 
 - 不做 zip 打包（导出是目录包）；不做 provider 侧 export。
 - 不做 DSH 管理界面、身份切换 UI、`resume`/`clear`/`compact` 注入；v0.1.1 只做新建会话的 Host wake 注入。

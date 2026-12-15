@@ -7,17 +7,27 @@ import {
   resolveIdentityDir,
 } from "../identity.js";
 import { loadWakeConfig, runWake } from "../wake.js";
+import { readSessionLock } from "../session.js";
 import { recallForWake } from "../provider/index.js";
 import type { WakeResult } from "../types.js";
 
 /**
- * DSH host adapter (v0.1.1).
+ * DSH host adapter (v0.2.0).
  *
  * The bundle listens for newly created DSH agents and injects the identity
- * wake document for `startup` sessions. It deliberately does not inject on
- * `resume`, `clear` or `compact`; those lifecycle events need their own design
- * (v0.3). Identity resolution, wake budgeting and session locking stay in the
- * core package so the CLI and the adapter always produce the same document.
+ * wake document. `startup` sessions receive the wake unconditionally (v0.1.1
+ * behavior). On `resume` / `clear` / `compact`, the adapter first inspects the
+ * agent's visible messages: a wake for the same identity is left alone (no
+ * rebuild, no new lock write), a wake for another identity or an unreadable
+ * history is skipped with a warning, and a history without any identity wake
+ * gets the resolved identity injected.
+ *
+ * A real `/compact` does not recreate the agent, so the adapter also watches
+ * `session/event` for a successful `compaction/end` and re-injects the wake
+ * (with the identity and config registered at creation time) only when the
+ * compacted surface no longer shows it. Identity resolution, wake budgeting and
+ * session locking stay in the core package so the CLI and the adapter always
+ * produce the same document.
  */
 
 export const name = "agent-identity";
@@ -51,12 +61,37 @@ export interface HostContextLike {
 export interface AgentLike {
   id: string;
   inject(message: DshWakeMessage): void;
+  session?: AgentSessionLike;
+}
+
+export interface AgentSessionLike {
+  id?: string;
+  deriveMessages?: () => readonly DshVisibleMessage[];
+}
+
+export interface DshVisibleContentBlock {
+  type?: string;
+  text?: string;
+}
+
+/** Subset of DSH's model-visible `Message` the adapter needs to inspect. */
+export interface DshVisibleMessage {
+  id?: string;
+  role?: string;
+  content?: string | readonly DshVisibleContentBlock[];
+  source?: { kind?: string };
 }
 
 export interface AgentCreatedPayload {
   agent?: AgentLike;
   source?: string;
   signal?: AbortSignal;
+}
+
+export interface DshSessionEventLike {
+  type?: string;
+  data?: { error?: unknown; [key: string]: unknown };
+  [key: string]: unknown;
 }
 
 export interface DshWakeMessage {
@@ -247,6 +282,95 @@ export function createWakeMessage(result: WakeResult): DshWakeMessage {
   };
 }
 
+type VisibleWakeState =
+  | { kind: "same" }
+  | { kind: "none" }
+  | { kind: "different"; uid: string | null }
+  | { kind: "unavailable"; reason: string };
+
+const WAKE_UID_PATTERN = /<!--\s*agent-identity:\s*(\S+?)\s*-->/g;
+
+function wakeTextOf(message: DshVisibleMessage): string {
+  const content = message.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  let text = "";
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    if (block.type !== "text") continue;
+    if (typeof block.text === "string") text += `${block.text}\n`;
+  }
+  return text;
+}
+
+function wakeUidsOf(message: DshVisibleMessage): string[] {
+  const text = wakeTextOf(message);
+  const uids: string[] = [];
+  for (const match of text.matchAll(WAKE_UID_PATTERN)) {
+    if (match[1]) uids.push(match[1]);
+  }
+  return uids;
+}
+
+/**
+ * Inspect the model-visible surface for agent-identity wakes. A missing or
+ * throwing `deriveMessages()` is reported as unavailable: the caller must skip
+ * rather than risk injecting a duplicate. A wake whose uid cannot be read is
+ * treated as "different" for the same conservative reason.
+ */
+function inspectVisibleWake(
+  session: unknown,
+  expectedUid: string
+): VisibleWakeState {
+  if (!session || typeof session !== "object") {
+    return { kind: "unavailable", reason: "agent.session.deriveMessages() is unavailable" };
+  }
+  const derive = (session as AgentSessionLike).deriveMessages;
+  if (typeof derive !== "function") {
+    return { kind: "unavailable", reason: "agent.session.deriveMessages() is unavailable" };
+  }
+  let messages: unknown;
+  try {
+    messages = derive.call(session);
+  } catch (error) {
+    return {
+      kind: "unavailable",
+      reason: `agent.session.deriveMessages() failed: ${errorMessage(error)}`,
+    };
+  }
+  if (!Array.isArray(messages)) {
+    return {
+      kind: "unavailable",
+      reason: "agent.session.deriveMessages() did not return an array",
+    };
+  }
+  let sawSame = false;
+  for (const item of messages) {
+    if (!item || typeof item !== "object") continue;
+    const message = item as DshVisibleMessage;
+    const source = message.source;
+    if (!source || typeof source !== "object" || source.kind !== "agent-identity") {
+      continue;
+    }
+    const uids = wakeUidsOf(message);
+    if (uids.length === 0) return { kind: "different", uid: null };
+    for (const uid of uids) {
+      if (uid !== expectedUid) return { kind: "different", uid };
+    }
+    sawSame = true;
+  }
+  return sawSame ? { kind: "same" } : { kind: "none" };
+}
+
+interface LiveAgentEntry {
+  key: string;
+  agent: AgentLike;
+  session: unknown;
+  effectiveConfig: AgentIdentityPluginConfig;
+  identityUid: string;
+  busy: boolean;
+}
+
 /**
  * DSH host plugin entrypoint. Installed by `plugin_manager install_bundle`.
  * Errors are logged and swallowed per agent so a missing or locked identity
@@ -257,8 +381,258 @@ export function apply(
   rawConfig?: AgentIdentityPluginConfig
 ): void {
   const config = normalizeConfig(rawConfig);
+  const liveAgents = new Map<string, LiveAgentEntry>();
+  const disposedAgents = new WeakSet<object>();
+  const disposedSessions = new WeakSet<object>();
+
+  const effectiveStateDir = (effectiveConfig: AgentIdentityPluginConfig): string =>
+    resolvePaths({
+      identitiesDir: effectiveConfig.identitiesDir,
+      stateDir: effectiveConfig.stateDir,
+    }).stateDir;
+
+  const liveKeyFor = (agent: AgentLike): string => {
+    const session = agent.session;
+    if (
+      session &&
+      typeof session === "object" &&
+      typeof session.id === "string" &&
+      session.id.length > 0
+    ) {
+      return session.id;
+    }
+    return agent.id;
+  };
+
+  const isDisposed = (agent: AgentLike): boolean => {
+    if (disposedAgents.has(agent)) return true;
+    const session = agent.session;
+    return !!session && typeof session === "object" && disposedSessions.has(session);
+  };
+
+  const registerLive = (
+    agent: AgentLike,
+    effectiveConfig: AgentIdentityPluginConfig,
+    identityUid: string
+  ): LiveAgentEntry => {
+    const key = liveKeyFor(agent);
+    const existing = liveAgents.get(key);
+    if (existing && existing.agent === agent) {
+      // Same agent announced again: refresh in place (idempotent, no duplicate
+      // registration, and an in-flight replenish keeps its busy flag).
+      existing.effectiveConfig = effectiveConfig;
+      existing.identityUid = identityUid;
+      if (agent.session) existing.session = agent.session;
+      return existing;
+    }
+    const entry: LiveAgentEntry = {
+      key,
+      agent,
+      session: agent.session,
+      effectiveConfig,
+      identityUid,
+      busy: false,
+    };
+    liveAgents.set(key, entry);
+    return entry;
+  };
+
+  const findLive = (session: unknown): LiveAgentEntry | undefined => {
+    if (!session || typeof session !== "object") return undefined;
+    const entries = [...liveAgents.values()];
+    // Object identity first: the session handed to `session/event` is the
+    // live agent's own Session object.
+    for (const entry of entries) {
+      if (entry.session === session) return entry;
+      const agentSession = entry.agent.session;
+      if (
+        agentSession &&
+        typeof agentSession === "object" &&
+        agentSession === session
+      ) {
+        return entry;
+      }
+    }
+    const sid = (session as { id?: unknown }).id;
+    if (typeof sid === "string" && sid.length > 0) {
+      const direct = liveAgents.get(sid);
+      if (direct) return direct;
+      for (const entry of entries) {
+        if (entry.agent.id === sid) return entry;
+        const agentSession = entry.agent.session;
+        if (
+          agentSession &&
+          typeof agentSession === "object" &&
+          agentSession.id === sid
+        ) {
+          return entry;
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const onAgentDisposed = (payload: unknown): void => {
+    try {
+      const candidate =
+        payload && typeof payload === "object" && "agent" in payload
+          ? (payload as { agent?: unknown }).agent
+          : payload;
+      if (!candidate || typeof candidate !== "object") return;
+      disposedAgents.add(candidate);
+      // Object identity only: a stale dispose for a replaced agent must not
+      // drop the newly registered entry for the same session id.
+      for (const [key, entry] of liveAgents) {
+        if (entry.agent === candidate) liveAgents.delete(key);
+      }
+    } catch (error) {
+      console.warn(
+        `${LOG_PREFIX} agent/disposed cleanup failed: ${errorMessage(error)}`
+      );
+    }
+  };
+
+  const onSessionDisposed = (payload: unknown): void => {
+    try {
+      const candidate =
+        payload && typeof payload === "object" && "session" in payload
+          ? (payload as { session?: unknown }).session
+          : payload;
+      if (!candidate || typeof candidate !== "object") return;
+      disposedSessions.add(candidate);
+      const sid = (candidate as { id?: unknown }).id;
+      for (const [key, entry] of liveAgents) {
+        if (entry.session === candidate) {
+          liveAgents.delete(key);
+          continue;
+        }
+        const agentSession = entry.agent.session;
+        if (
+          agentSession &&
+          typeof agentSession === "object" &&
+          agentSession === candidate
+        ) {
+          liveAgents.delete(key);
+          continue;
+        }
+        if (typeof sid === "string" && sid.length > 0) {
+          if (key === sid) {
+            liveAgents.delete(key);
+            continue;
+          }
+          if (
+            agentSession &&
+            typeof agentSession === "object" &&
+            agentSession.id === sid
+          ) {
+            liveAgents.delete(key);
+          }
+        }
+      }
+    } catch (error) {
+      console.warn(
+        `${LOG_PREFIX} session/disposed cleanup failed: ${errorMessage(error)}`
+      );
+    }
+  };
+
+  const replenishWake = async (
+    entry: LiveAgentEntry,
+    eventSession: unknown
+  ): Promise<void> => {
+    const agent = entry.agent;
+    const label = agent.id;
+    if (typeof agent.inject !== "function") {
+      console.warn(
+        `${LOG_PREFIX} agent for session ${label} does not expose inject(); compaction wake skipped.`
+      );
+      return;
+    }
+    const session = agent.session ?? entry.session ?? eventSession;
+    const visible = inspectVisibleWake(session, entry.identityUid);
+    if (visible.kind === "unavailable") {
+      console.warn(
+        `${LOG_PREFIX} compaction wake skipped for session ${label}: ${visible.reason}`
+      );
+      return;
+    }
+    if (visible.kind === "different") {
+      console.warn(
+        `${LOG_PREFIX} compaction wake skipped for session ${label}: visible agent-identity wake belongs to another identity.`
+      );
+      return;
+    }
+    if (visible.kind === "same") return;
+
+    let result: WakeResult;
+    try {
+      result = await buildWakeForAgent(agent.id, entry.effectiveConfig);
+    } catch (error) {
+      console.warn(
+        `${LOG_PREFIX} compaction wake rebuild failed for session ${label}: ${errorMessage(error)}`
+      );
+      return;
+    }
+    if (result.identity_uid !== entry.identityUid) {
+      console.warn(
+        `${LOG_PREFIX} compaction wake skipped for session ${label}: identity changed since registration.`
+      );
+      return;
+    }
+    // Disposed or replaced while building: never inject into a dead session.
+    if (liveAgents.get(entry.key) !== entry) return;
+    for (const warning of result.warnings) {
+      console.warn(`${LOG_PREFIX} session ${label}: ${warning}`);
+    }
+    try {
+      agent.inject(createWakeMessage(result));
+    } catch (error) {
+      console.warn(
+        `${LOG_PREFIX} inject failed for session ${label}: ${errorMessage(error)}`
+      );
+    }
+  };
+
+  const onSessionEvent = async (
+    session: unknown,
+    event: unknown
+  ): Promise<void> => {
+    try {
+      if (!event || typeof event !== "object") return;
+      const ev = event as DshSessionEventLike;
+      if (ev.type !== "compaction/end") return;
+      const data = ev.data;
+      if (
+        data &&
+        typeof data === "object" &&
+        (data as { error?: unknown }).error
+      ) {
+        return;
+      }
+      const entry = findLive(session);
+      if (!entry) return;
+      if (entry.busy) return;
+      entry.busy = true;
+      try {
+        await replenishWake(entry, session);
+      } finally {
+        entry.busy = false;
+      }
+    } catch (error) {
+      console.warn(
+        `${LOG_PREFIX} session/event handler failed: ${errorMessage(error)}`
+      );
+    }
+  };
+
   const handler = async (payload?: AgentCreatedPayload): Promise<void> => {
-    if (!payload || payload.source !== "startup") return;
+    if (!payload) return;
+    const isStartup = payload.source === "startup";
+    const isLifecycle =
+      payload.source === "resume" ||
+      payload.source === "clear" ||
+      payload.source === "compact";
+    if (!isStartup && !isLifecycle) return;
     if (payload.signal?.aborted) return;
     const agent = payload.agent;
     if (!agent || typeof agent.id !== "string" || agent.id.length === 0) {
@@ -303,6 +677,55 @@ export function apply(
       effectiveConfig = { ...config, identityDir };
     }
 
+    if (!isStartup) {
+      // resume / clear / compact: the agent may be re-created over an existing
+      // history. Never inject blindly; inspect the model-visible surface first.
+      let expectedUid: string;
+      try {
+        expectedUid = loadIdentity(resolveAdapterIdentityDir(effectiveConfig)).uid;
+      } catch (error) {
+        console.warn(
+          `${LOG_PREFIX} identity lookup failed for session ${agent.id}: ${errorMessage(error)}`
+        );
+        return;
+      }
+
+      const stateDir = effectiveStateDir(effectiveConfig);
+      try {
+        const lock = readSessionLock(stateDir, agent.id);
+        if (lock && lock.identity_uid !== expectedUid) {
+          console.warn(
+            `${LOG_PREFIX} session ${agent.id} is locked to another identity; wake skipped.`
+          );
+          return;
+        }
+      } catch (error) {
+        console.warn(
+          `${LOG_PREFIX} cannot read session lock for session ${agent.id}: ${errorMessage(error)}; wake skipped.`
+        );
+        return;
+      }
+
+      const visible = inspectVisibleWake(agent.session, expectedUid);
+      if (visible.kind === "unavailable") {
+        console.warn(
+          `${LOG_PREFIX} wake skipped for session ${agent.id}: ${visible.reason}`
+        );
+        return;
+      }
+      if (visible.kind === "different") {
+        console.warn(
+          `${LOG_PREFIX} wake skipped for session ${agent.id}: visible agent-identity wake belongs to another identity.`
+        );
+        return;
+      }
+      if (visible.kind === "same") {
+        // Already has this identity's wake: no build, no runWake, no lock write.
+        registerLive(agent, effectiveConfig, expectedUid);
+        return;
+      }
+    }
+
     let result: WakeResult;
     try {
       result = await buildWakeForAgent(agent.id, effectiveConfig);
@@ -310,6 +733,28 @@ export function apply(
       console.warn(`${LOG_PREFIX} wake skipped for session ${agent.id}: ${errorMessage(error)}`);
       return;
     }
+
+    if (isStartup) {
+      // A competing identity may have bound the session while runWake was
+      // awaiting provider recall (bindSession is first-writer-wins).
+      try {
+        const lock = readSessionLock(effectiveStateDir(effectiveConfig), agent.id);
+        if (lock && lock.identity_uid !== result.identity_uid) {
+          console.warn(
+            `${LOG_PREFIX} session ${agent.id} is locked to another identity; wake skipped.`
+          );
+          return;
+        }
+      } catch (error) {
+        console.warn(
+          `${LOG_PREFIX} cannot verify session lock for session ${agent.id}: ${errorMessage(error)}; wake skipped.`
+        );
+        return;
+      }
+    }
+
+    if (isDisposed(agent)) return;
+    registerLive(agent, effectiveConfig, result.identity_uid);
 
     for (const warning of result.warnings) {
       console.warn(`${LOG_PREFIX} session ${agent.id}: ${warning}`);
@@ -323,4 +768,16 @@ export function apply(
   };
 
   ctx.effect(() => ctx.on("agent/created", handler));
+  ctx.effect(() => ctx.on("agent/disposed", onAgentDisposed));
+  ctx.effect(() => ctx.on("session/disposed", onSessionDisposed));
+  ctx.effect(() => {
+    const dispose = ctx.on("session/event", onSessionEvent);
+    return () => {
+      try {
+        if (typeof dispose === "function") dispose();
+      } finally {
+        liveAgents.clear();
+      }
+    };
+  });
 }
