@@ -13,24 +13,24 @@
 npm i
 npm test          # 编译 + 跑测试
 
-# 1. 初始化一个身份（T1 主线集成）
-agent-id init nova
+# 1. 初始化一个身份
+node dist/src/cli.js init nova
 #    生成 ~/.agent-identity/identities/nova/identity.json + persona/00-base.md + handoff.md
 
 # 2. 试跑唤醒（不落盘，只打印提示词）
-agent-id wake nova --dry-run
+node dist/src/cli.js wake nova --dry-run
 ```
 
-> `init` / `wake` / `list` / `show` / `recall` 由 **T1 / T2 主线**集成；本分支（feat/export）实现 **`export` / `import` / `trust`**，并补齐导出导入的安全边界与测试。合并后上述命令即全链路可用。
+> v0.1 的 `init` / `wake` / `list` / `show` / `recall` / `export` / `import` / `trust` 已全部合并到 main，可直接运行。若想用 `agent-id` 这个命令名，可在本目录执行 `npm link`。
 
-`export` / `import` / `trust` 在本分支可直接运行：
+导出 / 导入 / 信任管理（未 `npm link` 时把 `agent-id` 换成 `node dist/src/cli.js`）：
 
 ```bash
-agent-id export nova                # 导出到 ./nova-identity/
-agent-id import ./nova-identity     # 导回，provider 强制不可信
-agent-id import ./nova-identity --as nova2   # 换 slug，uid 不变
-agent-id trust nova                 # 列出 provider 及 trusted 状态
-agent-id trust nova local           # 切换 local 的 trusted（true ↔ false）
+node dist/src/cli.js export nova                # 导出到 ./nova-identity/
+node dist/src/cli.js import ./nova-identity     # 导回，provider 强制不可信
+node dist/src/cli.js import ./nova-identity --as nova2   # 换 slug，uid 不变
+node dist/src/cli.js trust nova                 # 列出 provider 及 trusted 状态
+node dist/src/cli.js trust nova local           # 切换 local 的 trusted（true ↔ false）
 ```
 
 ---
