@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { resolvePaths } from "../config.js";
 import {
@@ -8,6 +9,19 @@ import {
 } from "../identity.js";
 import { loadWakeConfig, runWake } from "../wake.js";
 import { readSessionLock } from "../session.js";
+import type { SessionLock } from "../session.js";
+import {
+  bindValidatedChoice,
+  clearPendingChoice,
+  isInvalidChoiceError,
+  isRetryableStateError,
+  readPendingChoice,
+  resolveChoicePriority,
+  toChoiceProblem,
+  validateChoice,
+  validatePendingChoice,
+  type ValidatedIdentityChoice,
+} from "../choice.js";
 import { recallForWake } from "../provider/index.js";
 import type { WakeResult } from "../types.js";
 
@@ -48,6 +62,14 @@ export interface AgentIdentityPluginConfig {
    * left alone. Longest matching directory prefix wins.
    */
   identityByWorkspace?: Record<string, string>;
+  /**
+   * P3 selector path (default true). When true, `startup` does not inject a
+   * wake immediately: the first step's `agent/pre-step` resolves the session's
+   * choice (pending > workspace default > none), validates it, builds the wake
+   * and locks the session. Set to false to restore the v0.2.1 startup injection
+   * (rollback switch).
+   */
+  newSessionSelector?: boolean;
 }
 
 export interface HostContextLike {
@@ -94,6 +116,41 @@ export interface DshSessionEventLike {
   [key: string]: unknown;
 }
 
+/**
+ * A DSH user-role message (the `UserMessage` type from `@deepseek-ai/dsh-llm`).
+ * `agent/pre-step` admits these by identity; the wake message created by
+ * `createWakeMessage` is accepted as-is when prepended to the claimed batch.
+ */
+export interface DshUserMessage {
+  id: string;
+  role: "user";
+  content: readonly { type: string; text?: string }[];
+  source: { kind: string; [key: string]: unknown };
+}
+
+/**
+ * `agent/pre-step` waterfall payload (DSH `dsh-agent/src/runtime-types.ts`).
+ * The dispatcher injects `agent`; `messages` is the exclusively claimed batch.
+ */
+export interface PreStepPayload {
+  agent?: AgentLike;
+  messages?: readonly unknown[];
+  turn?: number;
+  step?: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * `PreStepDecision` (DSH `dsh-agent/src/runtime-types.ts`): either `reject`
+ * (the step is not opened; no message is admitted and no model request runs)
+ * or `enter` with the complete batch of messages admitted in order after
+ * `step/start`. `reject` carries no text — the invalid-choice red state is
+ * surfaced by the P3-beta Client, not by the session log.
+ */
+export type PreStepDecision =
+  | { kind: "reject" }
+  | { kind: "enter"; messages: DshUserMessage[]; startsRequestSeries?: true };
+
 export interface DshWakeMessage {
   id: string;
   role: "user";
@@ -113,6 +170,7 @@ const CONFIG_KEYS = new Set([
   "identitiesDir",
   "stateDir",
   "identityByWorkspace",
+  "newSessionSelector",
 ]);
 
 function errorMessage(error: unknown): string {
@@ -131,6 +189,13 @@ function normalizeConfig(raw: unknown): AgentIdentityPluginConfig {
       throw new Error(`agent-identity config has unknown field: ${key}`);
     }
     if (value === undefined) continue;
+    if (key === "newSessionSelector") {
+      if (typeof value !== "boolean") {
+        throw new Error("agent-identity config.newSessionSelector must be a boolean.");
+      }
+      out.newSessionSelector = value;
+      continue;
+    }
     if (key === "identityByWorkspace") {
       if (value === null || typeof value !== "object" || Array.isArray(value)) {
         throw new Error("agent-identity config.identityByWorkspace must be an object.");
@@ -173,18 +238,17 @@ function normalizeWorkspacePath(value: string): string {
  * behavior. With a map, unmatched workspaces return null: no identity wake is
  * injected there (the caller should skip silently, not fall back to a guess).
  */
-export function resolveIdentityDirForWorkspace(
+/**
+ * Return the configured identity slug/path for a workspace directory, or null
+ * when the workspace is not mapped. Longest matching directory prefix wins.
+ */
+export function matchWorkspaceIdentity(
   config: AgentIdentityPluginConfig,
-  workspacePath: string,
-  env: Record<string, string | undefined> = process.env
+  workspacePath: string
 ): string | null {
   const mapping = config.identityByWorkspace;
-  if (!mapping || Object.keys(mapping).length === 0) {
-    return resolveAdapterIdentityDir(config, env);
-  }
-  if (typeof workspacePath !== "string" || workspacePath.trim() === "") {
-    return null;
-  }
+  if (!mapping || Object.keys(mapping).length === 0) return null;
+  if (typeof workspacePath !== "string" || workspacePath.trim() === "") return null;
   const target = normalizeWorkspacePath(workspacePath);
   let matched: { length: number; identity: string } | undefined;
   for (const [dir, identity] of Object.entries(mapping)) {
@@ -195,13 +259,26 @@ export function resolveIdentityDirForWorkspace(
       matched = { length: candidate.length, identity };
     }
   }
-  if (!matched) return null;
+  return matched ? matched.identity : null;
+}
+
+export function resolveIdentityDirForWorkspace(
+  config: AgentIdentityPluginConfig,
+  workspacePath: string,
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const mapping = config.identityByWorkspace;
+  if (!mapping || Object.keys(mapping).length === 0) {
+    return resolveAdapterIdentityDir(config, env);
+  }
+  const identity = matchWorkspaceIdentity(config, workspacePath);
+  if (identity === null) return null;
   const paths = resolvePaths({
     env,
     identitiesDir: config.identitiesDir,
     stateDir: config.stateDir,
   });
-  return resolveIdentityDir(matched.identity, paths.identitiesDir);
+  return resolveIdentityDir(identity, paths.identitiesDir);
 }
 
 /**
@@ -280,6 +357,46 @@ export function createWakeMessage(result: WakeResult): DshWakeMessage {
     content: [{ type: "text", text: result.text }],
     source: { kind: "agent-identity", form: "instructions" },
   };
+}
+
+/**
+ * Build the wake for an already validated choice without writing the lock
+ * (`deferLock`): the caller binds the session only after the wake document was
+ * produced, so a failed persona/provider build never leaves a half-locked session.
+ * `warnings` include `PERSONA_CHANGED` when an existing lock carries another digest.
+ */
+export async function buildWakeForChoice(
+  sessionId: string,
+  validated: ValidatedIdentityChoice,
+  stateDir: string,
+  options: { anchorId?: string | null } = {}
+): Promise<WakeResult> {
+  const anchorId = options.anchorId ?? validated.anchorId ?? null;
+  const wakeConfig = loadWakeConfig(validated.identityDir, validated.cfg);
+  // The wake text schema is unchanged: when continuing an old session we only
+  // append one note to the existing header (counted against max_chars).
+  const headerNote =
+    anchorId === null
+      ? IDENTITY_PRECEDENCE_NOTE
+      : `${IDENTITY_PRECEDENCE_NOTE}\n>\n> Continuation anchor (旧会话接续): ${anchorId}`;
+  const result = await runWake({
+    identityDir: validated.identityDir,
+    cfg: validated.cfg,
+    wakeConfig,
+    stateDir,
+    sessionId,
+    recallFn: recallForWake,
+    headerNote,
+    deferLock: true,
+  });
+  if (anchorId !== null) {
+    return {
+      ...result,
+      // Keep the anchor in the result (and any caller log) without altering the wake text schema.
+      anchor_id: anchorId,
+    } as WakeResult & { anchor_id: string };
+  }
+  return result;
 }
 
 type VisibleWakeState =
@@ -625,6 +742,8 @@ export function apply(
     }
   };
 
+  const selectorEnabled = config.newSessionSelector !== false;
+
   const handler = async (payload?: AgentCreatedPayload): Promise<void> => {
     if (!payload) return;
     const isStartup = payload.source === "startup";
@@ -643,6 +762,93 @@ export function apply(
       console.warn(
         `${LOG_PREFIX} agent for session ${agent.id} does not expose inject(); skipped.`
       );
+      return;
+    }
+
+    if (selectorEnabled && isStartup) {
+      // P3: the first step's `agent/pre-step` resolves the selection, builds
+      // the wake and locks the session. Startup injects nothing here.
+      selectorStates.set(agent, { pending: true, busy: false });
+      return;
+    }
+
+    if (selectorEnabled && isLifecycle) {
+      // resume / clear / compact of a selector-path session. The lock is the
+      // only authority: explicit `mode:"none"` never falls back to workspace.
+      const stateDir = effectiveStateDir(config);
+      let lock: SessionLock | null;
+      try {
+        lock = readSessionLock(stateDir, agent.id);
+      } catch (error) {
+        console.warn(
+          `${LOG_PREFIX} cannot read session lock for session ${agent.id}: ${errorMessage(error)}; wake skipped.`
+        );
+        return;
+      }
+      if (lock === null) return;
+      if (lock.mode !== "identity" || !lock.identity_id || !lock.identity_uid) return;
+      const identitiesDir = resolvePaths({
+        identitiesDir: config.identitiesDir,
+        stateDir: config.stateDir,
+      }).identitiesDir;
+      let identityDir: string;
+      let expectedUid: string;
+      try {
+        identityDir = resolveIdentityDir(lock.identity_id, identitiesDir);
+        expectedUid = loadIdentity(identityDir).uid;
+      } catch (error) {
+        console.warn(
+          `${LOG_PREFIX} identity lookup failed for session ${agent.id}: ${errorMessage(error)}`
+        );
+        return;
+      }
+      if (expectedUid !== lock.identity_uid) {
+        console.warn(
+          `${LOG_PREFIX} session ${agent.id} is locked to another identity; wake skipped.`
+        );
+        return;
+      }
+      const effectiveConfig: AgentIdentityPluginConfig = { ...config, identityDir };
+      const visible = inspectVisibleWake(agent.session, expectedUid);
+      if (visible.kind === "unavailable") {
+        console.warn(
+          `${LOG_PREFIX} wake skipped for session ${agent.id}: ${visible.reason}`
+        );
+        return;
+      }
+      if (visible.kind === "different") {
+        console.warn(
+          `${LOG_PREFIX} wake skipped for session ${agent.id}: visible agent-identity wake belongs to another identity.`
+        );
+        return;
+      }
+      if (visible.kind === "same") {
+        registerLive(agent, effectiveConfig, expectedUid);
+        return;
+      }
+      let result: WakeResult;
+      try {
+        result = await buildWakeForAgent(agent.id, effectiveConfig);
+      } catch (error) {
+        console.warn(`${LOG_PREFIX} wake skipped for session ${agent.id}: ${errorMessage(error)}`);
+        return;
+      }
+      if (result.identity_uid !== expectedUid) {
+        console.warn(
+          `${LOG_PREFIX} session ${agent.id} is locked to another identity; wake skipped.`
+        );
+        return;
+      }
+      if (isDisposed(agent)) return;
+      registerLive(agent, effectiveConfig, expectedUid);
+      for (const warning of result.warnings) {
+        console.warn(`${LOG_PREFIX} session ${agent.id}: ${warning}`);
+      }
+      try {
+        agent.inject(createWakeMessage(result));
+      } catch (error) {
+        console.warn(`${LOG_PREFIX} inject failed for session ${agent.id}: ${errorMessage(error)}`);
+      }
       return;
     }
 
@@ -678,8 +884,7 @@ export function apply(
     }
 
     if (!isStartup) {
-      // resume / clear / compact: the agent may be re-created over an existing
-      // history. Never inject blindly; inspect the model-visible surface first.
+      // v0.2.1 path (newSessionSelector:false): resume / clear / compact.
       let expectedUid: string;
       try {
         expectedUid = loadIdentity(resolveAdapterIdentityDir(effectiveConfig)).uid;
@@ -767,9 +972,301 @@ export function apply(
     }
   };
 
+  // -------------------------------------------------------------------------
+  // P3: new-session selection and first-step injection via `agent/pre-step`
+  // -------------------------------------------------------------------------
+
+  /** Effective state/identities dirs the selector path works with. */
+  const selectorPaths = (cfg: AgentIdentityPluginConfig): {
+    stateDir: string;
+    identitiesDir: string;
+  } => {
+    const paths = resolvePaths({ identitiesDir: cfg.identitiesDir, stateDir: cfg.stateDir });
+    return { stateDir: paths.stateDir, identitiesDir: paths.identitiesDir };
+  };
+
+  /**
+   * Workspace default for the selector. Returns null when the workspace is
+   * unmapped, and throws an AgentIdentityError carrying the raw mapped slug
+   * when the mapped identity cannot be resolved (so a deleted workspace
+   * identity is reported instead of silently falling back to "no identity").
+   */
+  const selectorWorkspaceFor = async (
+    agent: AgentLike,
+    cfg: AgentIdentityPluginConfig,
+    signal?: AbortSignal
+  ): Promise<string | null> => {
+    if (!cfg.identityByWorkspace || Object.keys(cfg.identityByWorkspace).length === 0) {
+      // No workspace map: the default is the configured/single identity, if any.
+      const paths = selectorPaths(cfg);
+      if (cfg.identityDir) return path.resolve(cfg.identityDir);
+      if (cfg.identity) return cfg.identity;
+      const available = listIdentities(paths.identitiesDir);
+      return available.length === 1 ? available[0]! : null;
+    }
+    const workingDirectory = ctx.workingDirectory;
+    if (!workingDirectory || typeof workingDirectory.ensure !== "function") {
+      throw new Error("workingDirectory service is unavailable");
+    }
+    const workspacePath = await workingDirectory.ensure(agent, signal);
+    return matchWorkspaceIdentity(cfg, workspacePath);
+  };
+
+  interface SelectorAgentState {
+    /**
+     * True until the session's selection has been committed (wake admitted,
+     * explicit none bound, or "no selection" passed through) for this agent.
+     * A rejected step leaves it true so the retried message resolves again
+     * (DSH keeps the claimed message in its inbox after `blocked`).
+     */
+    pending: boolean;
+    /** A wake build/injection is in flight for this agent. */
+    busy: boolean;
+  }
+  const selectorStates = new WeakMap<AgentLike, SelectorAgentState>();
+
+  /** Explicit choice hints about a session that ALREADY has a wake but no lock. */
+  const persistLegacyLock = (stateDir: string, sessionId: string): void => {
+    // v0.2.1 sessions injected by agent.inject() never wrote a lock unless
+    // runWake did. Nothing to do here; reserved for future migrations.
+    void stateDir;
+    void sessionId;
+  };
+
+  /**
+   * Clear the pending record after it was committed to a lock. Best effort:
+   * a leftover record is harmless for a locked session (the lock wins).
+   */
+  const clearPendingQuietly = (stateDir: string, sessionId: string): void => {
+    try {
+      clearPendingChoice(stateDir, sessionId);
+    } catch (error) {
+      console.warn(
+        `${LOG_PREFIX} session ${sessionId}: cannot clear pending record after lock: ${errorMessage(error)}`
+      );
+    }
+  };
+
+  const persistAnchorNote = (stateDir: string, sessionId: string, anchorId: string): void => {
+    // Anchor is already stored in the lock (anchor_id). No extra DSH event or
+    // session-log write is performed; the wake header note carries it to the model.
+    void stateDir;
+    void sessionId;
+    void anchorId;
+    void persistLegacyLock;
+  };
+
+  /**
+   * P3 pre-step: on turn=1/step=1 of a session without a final lock, resolve
+   * the selection (pending > workspace > none), validate it, build the wake
+   * and bind the session BEFORE the step's messages are admitted. Returns the
+   * decision with the wake message prepended (model sees it first).
+   *
+   * Outcomes:
+   *   - explicit identity/workspace/anchor -> wake prepended, lock written.
+   *   - explicit none -> lock `mode:"none"`, decision unchanged.
+   *   - no selection -> decision unchanged, no lock.
+   *   - invalid selection -> `{kind:"reject"}` (step not opened, no wake, no lock).
+   *   - transient store failure (I/O) -> rejects too, but is logged as retryable.
+   */
+  const selectorPreStep = async (
+    payload: PreStepPayload,
+    next: () => Promise<PreStepDecision>
+  ): Promise<PreStepDecision> => {
+    const agent = payload.agent;
+    const state = agent ? selectorStates.get(agent) : undefined;
+    const decision = await next();
+    if (!agent || typeof agent.id !== "string" || agent.id.length === 0) return decision;
+    // Only agents created by the selector path (startup) are tracked here;
+    // resumed/legacy agents have no state entry and pass straight through.
+    if (!state || state.busy) return decision;
+    // DSH proposes step=1 at the start of every turn. If a listener outside us
+    // rejected the first step after we had prepared the wake, DSH returns the
+    // claimed message to the inbox and retries in a new turn; the lock branch
+    // below rebuilds the wake for retries as long as it is not yet visible.
+    if (payload.step !== 1) return decision;
+    if (payload.signal?.aborted) return decision;
+    if (decision.kind !== "enter") return decision;
+
+    const sessionId = agent.id;
+    state.busy = true;
+    try {
+      const { stateDir, identitiesDir } = selectorPaths(config);
+
+      // A lock written earlier is final (e.g. we injected the wake and DSH
+      // admitted it, or an explicit `none` was bound). If a later listener
+      // rejected the step after us, DSH returns the claimed message to the
+      // inbox and retries as a new turn; the lock then tells us which identity
+      // to rebuild the wake for, without touching the lock or pending record.
+      let lock: SessionLock | null;
+      try {
+        lock = readSessionLock(stateDir, sessionId);
+      } catch (error) {
+        console.warn(
+          `${LOG_PREFIX} session ${sessionId}: session lock unreadable; step rejected without wake: ${errorMessage(error)}`
+        );
+        return { kind: "reject" };
+      }
+      if (lock !== null) {
+        if (lock.mode !== "identity" || !lock.identity_id || !lock.identity_uid) {
+          state.pending = false;
+          return decision;
+        }
+        try {
+          const validatedLock = validateChoice({
+            stateDir,
+            identitiesDir,
+            choice: {
+              mode: "identity",
+              identityId: lock.identity_id,
+              anchorId: lock.anchor_id,
+              source: lock.source === "workspace" ? "workspace" : "explicit",
+            },
+          });
+          if (validatedLock.mode === "none") return decision;
+          state.pending = false;
+          const visible = inspectVisibleWake(agent.session, lock.identity_uid);
+          // Already delivered (normal follow-up turns) or not inspectable: do
+          // not risk a duplicate; only `none` means the wake was never admitted.
+          if (visible.kind !== "none") return decision;
+          const result = await buildWakeForChoice(sessionId, validatedLock, stateDir);
+          const wakeMessage = createWakeMessage(result);
+          registerLive(
+            agent,
+            { ...config, identityDir: validatedLock.identityDir },
+            lock.identity_uid
+          );
+          return {
+            ...decision,
+            messages: [wakeMessage as unknown as DshUserMessage, ...decision.messages],
+          };
+        } catch (error) {
+          console.warn(
+            `${LOG_PREFIX} session ${sessionId}: locked identity cannot be used; step rejected without wake: ${errorMessage(error)}`
+          );
+          return { kind: "reject" };
+        }
+      }
+
+      if (lock === null && !state.pending) return decision;
+
+      let pending;
+      try {
+        pending = readPendingChoice(stateDir, sessionId);
+      } catch (error) {
+        if (isRetryableStateError(error)) {
+          console.warn(
+            `${LOG_PREFIX} session ${sessionId}: pending store read failed; step rejected, please retry: ${errorMessage(error)}`
+          );
+          return { kind: "reject" };
+        }
+        console.warn(
+          `${LOG_PREFIX} session ${sessionId}: invalid pending selection; step rejected without wake: ${errorMessage(error)}`
+        );
+        return { kind: "reject" };
+      }
+
+      let workspaceIdentity: string | null = null;
+      if (pending === null) {
+        try {
+          workspaceIdentity = await selectorWorkspaceFor(agent, config, payload.signal);
+        } catch (error) {
+          console.warn(
+            `${LOG_PREFIX} session ${sessionId}: workspace identity cannot be resolved; step rejected without fallback: ${errorMessage(error)}`
+          );
+          return { kind: "reject" };
+        }
+      }
+      const chosen = resolveChoicePriority(pending, workspaceIdentity);
+
+      try {
+        if (chosen.kind === "none" || chosen.kind === "explicit-none") {
+          if (chosen.kind === "explicit-none") {
+            bindValidatedChoice(stateDir, sessionId, { mode: "none", source: "explicit" });
+            clearPendingQuietly(stateDir, sessionId);
+          }
+          state!.pending = false;
+          return decision;
+        }
+
+        const validated = pending !== null
+          ? validatePendingChoice({ stateDir, identitiesDir, pending })
+          : validateChoice({
+              stateDir,
+              identitiesDir,
+              choice: {
+                mode: "identity",
+                identityId: chosen.identityId,
+                anchorId: null,
+                source: "workspace",
+              },
+            });
+        if (validated.mode === "none") {
+          state!.pending = false;
+          return decision;
+        }
+
+        const result = await buildWakeForChoice(sessionId, validated, stateDir);
+        // Bind AFTER the wake build succeeded: a failed persona/provider build
+        // never leaves a half-locked session.
+        const bound = bindValidatedChoice(stateDir, sessionId, validated);
+        const wakeMessage = createWakeMessage(result);
+        if (validated.mode === "identity" && validated.anchorId !== null) {
+          persistAnchorNote(stateDir, sessionId, validated.anchorId);
+        }
+        if (bound.created && pending !== null) clearPendingQuietly(stateDir, sessionId);
+        for (const warning of result.warnings) {
+          console.warn(`${LOG_PREFIX} session ${sessionId}: ${warning}`);
+        }
+        registerLive(agent, { ...config, identityDir: validated.identityDir }, validated.identityUid);
+        state!.pending = false;
+        return {
+          ...decision,
+          messages: [wakeMessage as unknown as DshUserMessage, ...decision.messages],
+        };
+      } catch (error) {
+        if (isInvalidChoiceError(error) || isRetryableStateError(error)) {
+          const problem = toChoiceProblem(error);
+          console.warn(
+            `${LOG_PREFIX} session ${sessionId}: selection rejected (${problem.code}): ${problem.message}`
+          );
+          return { kind: "reject" };
+        }
+        // Lock conflicts (session already bound to another identity) also reject.
+        if (
+          error &&
+          typeof error === "object" &&
+          (error as { code?: unknown }).code === "SESSION_IDENTITY_LOCKED"
+        ) {
+          console.warn(
+            `${LOG_PREFIX} session ${sessionId}: selection conflicts with existing lock; step rejected: ${errorMessage(error)}`
+          );
+          return { kind: "reject" };
+        }
+        console.warn(
+          `${LOG_PREFIX} session ${sessionId}: wake build failed; step rejected without lock: ${errorMessage(error)}`
+        );
+        return { kind: "reject" };
+      }
+    } finally {
+      state!.busy = false;
+    }
+  };
+
   ctx.effect(() => ctx.on("agent/created", handler));
   ctx.effect(() => ctx.on("agent/disposed", onAgentDisposed));
   ctx.effect(() => ctx.on("session/disposed", onSessionDisposed));
+  if (selectorEnabled) {
+    // P3: first-step resolution. Registered plain (not prepended): DSH
+    // listeners that run outside us call next() first and post-process the
+    // returned batch, so they still see the user message (e.g. latest-reminder
+    // scans decision.messages for source.kind === 'user').
+    ctx.effect(() =>
+      ctx.on("agent/pre-step", (payload: PreStepPayload, next: () => Promise<PreStepDecision>) =>
+        selectorPreStep(payload, next)
+      )
+    );
+  }
   ctx.effect(() => {
     const dispose = ctx.on("session/event", onSessionEvent);
     return () => {

@@ -139,7 +139,7 @@ test("adapter startup injects a wake message and binds the session", async () =>
       persona: "你叫 Nova。\n",
     });
     const ctx = makeCtx();
-    apply(ctx, { identityDir, stateDir });
+    apply(ctx, { identityDir, stateDir, newSessionSelector: false });
 
     const injected: DshWakeMessage[] = [];
     const agent = {
@@ -246,6 +246,7 @@ test("adapter uses workingDirectory.ensure when a workspace map is configured", 
       identitiesDir,
       stateDir: path.join(home, "state"),
       identityByWorkspace: { [alphaWorkspace]: "alpha", [path.join(workspaceRoot, "beta")]: "beta" },
+      newSessionSelector: false,
     });
 
     const injected: DshWakeMessage[] = [];
@@ -282,7 +283,7 @@ test("adapter lifecycle sources inject once when no wake is visible", async () =
     const stateDir = path.join(home, "state");
     for (const source of ["resume", "clear", "compact"]) {
       const ctx = makeCtx();
-      apply(ctx, { identityDir, stateDir });
+      apply(ctx, { identityDir, stateDir, newSessionSelector: false });
       const injected: DshWakeMessage[] = [];
       const agent = makeSessionAgent(`session-${source}`, injected);
       await ctx.emit("agent/created", { agent, source });
@@ -309,7 +310,7 @@ test("resume with an existing same-uid visible wake does not inject or rewrite t
     const identityDir = writeIdentityFixture(path.join(home, "identities"), "nova", { uid });
     const stateDir = path.join(home, "state");
     const ctx = makeCtx();
-    apply(ctx, { identityDir, stateDir });
+    apply(ctx, { identityDir, stateDir, newSessionSelector: false });
 
     const injected: DshWakeMessage[] = [];
     const messages: DshVisibleMessage[] = [makeVisibleWake(uid)];
@@ -333,7 +334,7 @@ test("resume with a visible wake for another identity is skipped with a warning"
     const identityDir = writeIdentityFixture(path.join(home, "identities"), "nova", { uid });
     const stateDir = path.join(home, "state");
     const ctx = makeCtx();
-    apply(ctx, { identityDir, stateDir });
+    apply(ctx, { identityDir, stateDir, newSessionSelector: false });
 
     const injected: DshWakeMessage[] = [];
     const agent = makeSessionAgent("session-resume-other", injected, {
@@ -372,7 +373,7 @@ test("resume skips when the session lock already belongs to another identity, an
     bindSession(stateDir, "session-locked", loadIdentity(alphaDir).uid, "alpha", "digest-a");
 
     const ctx = makeCtx();
-    apply(ctx, { identityDir, stateDir });
+    apply(ctx, { identityDir, stateDir, newSessionSelector: false });
     const injected: DshWakeMessage[] = [];
     const locked = makeSessionAgent("session-locked", injected);
     const originalWarn = console.warn;
@@ -401,7 +402,7 @@ test("non-startup sources skip when deriveMessages is missing or throws", async 
     const identityDir = writeIdentityFixture(path.join(home, "identities"), "nova", { uid });
     const stateDir = path.join(home, "state");
     const ctx = makeCtx();
-    apply(ctx, { identityDir, stateDir });
+    apply(ctx, { identityDir, stateDir, newSessionSelector: false });
 
     const originalWarn = console.warn;
     const warnings: string[] = [];
@@ -482,6 +483,7 @@ test("resume honors the workspace map: unmatched skips, matched injects, existin
       identitiesDir,
       stateDir,
       identityByWorkspace: { [alphaWorkspace]: "alpha", [path.join(workspaceRoot, "beta")]: "beta" },
+      newSessionSelector: false,
     });
 
     const injected: DshWakeMessage[] = [];
@@ -518,7 +520,7 @@ test("real compaction path: successful compaction/end re-injects the same identi
     });
     const stateDir = path.join(home, "state");
     const ctx = makeCtx();
-    apply(ctx, { identityDir, stateDir });
+    apply(ctx, { identityDir, stateDir, newSessionSelector: false });
 
     const injected: DshWakeMessage[] = [];
     const agent = makeSessionAgent("session-compact", injected);
@@ -585,6 +587,7 @@ test("compaction/end ignores failures, non-end events, retained wakes, unregiste
       identitiesDir,
       stateDir,
       identityByWorkspace: { [alphaWorkspace]: "alpha" },
+      newSessionSelector: false,
     });
 
     // Registered startup agent.
@@ -679,7 +682,7 @@ test("duplicate concurrent compaction/end events do not double-inject", async ()
     });
     const stateDir = path.join(home, "state");
     const ctx = makeCtx();
-    apply(ctx, { identityDir, stateDir });
+    apply(ctx, { identityDir, stateDir, newSessionSelector: false });
 
     const injected: DshWakeMessage[] = [];
     const agent = makeSessionAgent("session-concurrent", injected);
@@ -715,7 +718,7 @@ test("compaction rebuild failures only warn and never throw", async () => {
     const identityDir = writeIdentityFixture(path.join(home, "identities"), "nova", { uid });
     const stateDir = path.join(home, "state");
     const ctx = makeCtx();
-    apply(ctx, { identityDir, stateDir });
+    apply(ctx, { identityDir, stateDir, newSessionSelector: false });
 
     const injected: DshWakeMessage[] = [];
     const agent = makeSessionAgent("session-fail", injected);
@@ -767,6 +770,7 @@ test("adapter skips with a warning when no identity exists", async () => {
     apply(ctx, {
       identitiesDir: path.join(home, "identities"),
       stateDir,
+      newSessionSelector: false,
     });
     const injected: DshWakeMessage[] = [];
     const agent = {
@@ -795,7 +799,7 @@ test("adapter catches a session identity lock conflict instead of failing creati
     ).uid, "alpha", "digest-a");
 
     const ctx = makeCtx();
-    apply(ctx, { identityDir: betaDir, stateDir });
+    apply(ctx, { identityDir: betaDir, stateDir, newSessionSelector: false });
     const injected: DshWakeMessage[] = [];
     const agent = {
       id: "session-shared",

@@ -12,7 +12,8 @@ const COMMANDS = [
   "remember",
   "trust",
   "export",
-  "import"
+  "import",
+  "choice"
 ] as const;
 
 type CommandModule = {
@@ -28,8 +29,10 @@ Usage:
   agent-id list                      list identities in the identities directory
   agent-id show <id|path>
   agent-id wake <id|path> [--session <sid>] [--dry-run] [--json] [--strict] [--expect-digest <hex>]
+  agent-id wake --anchor <old-session-id> [--session <sid>] [--dry-run] [--json]
   agent-id recall <id|path> [--session <sid>] "query"
   agent-id remember <id|path> [--session <sid>] [--identities-dir <dir>] [--state-dir <dir>] "text"
+  agent-id choice <state|identities|anchors|set|clear|pending> ...   (new-session identity selection)
   agent-id trust <id> [provider]
   agent-id export <id> [--out <dir>]
   agent-id import <dir> [--as <id>]

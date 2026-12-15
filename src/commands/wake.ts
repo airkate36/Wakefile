@@ -3,40 +3,85 @@ import { AgentIdentityError } from "../errors.js";
 import { loadIdentity, resolveIdentityDir } from "../identity.js";
 import { loadWakeConfig, runWake } from "../wake.js";
 import { recallForWake } from "../provider/index.js";
+import { validateChoice } from "../choice.js";
+import type { IdentityConfig } from "../types.js";
 import { parseArgs, opt } from "../util/args.js";
+
+const USAGE =
+  "Usage: agent-id wake <id|path> [--session <sid>] [--anchor <old-session-id>] [--dry-run] [--json] [--strict] [--expect-digest <hex>]";
 
 export async function run(argv: string[]): Promise<number | void> {
   const { positionals, options } = parseArgs(argv, [
     "session",
+    "anchor",
     "expect-digest",
     "identities-dir",
     "state-dir",
   ]);
-  if (positionals.length !== 1) {
-    throw new AgentIdentityError(
-      "INVALID_ARGS",
-      "Usage: agent-id wake <id|path> [--session <sid>] [--dry-run] [--json] [--strict] [--expect-digest <hex>]"
-    );
+  const anchorId = opt(options, "anchor") ?? null;
+  if (
+    positionals.length !== 1 &&
+    !(anchorId !== null && positionals.length === 0)
+  ) {
+    throw new AgentIdentityError("INVALID_ARGS", USAGE);
   }
 
   const paths = resolvePaths({
     identitiesDir: opt(options, "identities-dir"),
     stateDir: opt(options, "state-dir"),
   });
-  const identityDir = resolveIdentityDir(positionals[0]!, paths.identitiesDir);
-  const cfg = loadIdentity(identityDir);
+  const sessionId = opt(options, "session");
+  const dryRun = options["dry-run"] === true;
+
+  let identityDir: string;
+  let cfg: IdentityConfig;
+  if (anchorId !== null) {
+    // P3-alpha: `wake --anchor` continues the identity bound to the old
+    // session. The old lock is read-only (never written or touched); an
+    // explicit <id|path> alongside --anchor must agree with the anchor's
+    // identity or ANCHOR_IDENTITY_CONFLICT is raised. Nothing is written for
+    // an invalid anchor.
+    if (sessionId === undefined && !dryRun) {
+      throw new AgentIdentityError(
+        "INVALID_ARGS",
+        "wake --anchor requires --session <new-session-id> (or --dry-run)."
+      );
+    }
+    const validated = validateChoice({
+      stateDir: paths.stateDir,
+      identitiesDir: paths.identitiesDir,
+      choice: {
+        mode: "identity",
+        ...(positionals[0] !== undefined ? { identityId: positionals[0] } : {}),
+        anchorId,
+        source: "explicit",
+      },
+    });
+    if (validated.mode !== "identity") {
+      throw new AgentIdentityError("INVALID_ARGS", "Anchor did not resolve to an identity.");
+    }
+    identityDir = validated.identityDir;
+    cfg = validated.cfg;
+  } else {
+    identityDir = resolveIdentityDir(positionals[0]!, paths.identitiesDir);
+    cfg = loadIdentity(identityDir);
+  }
   const wakeConfig = loadWakeConfig(identityDir, cfg);
+  const anchorNote =
+    anchorId === null ? undefined : `> Continuation anchor (旧会话接续): ${anchorId}`;
 
   const result = await runWake({
     identityDir,
     cfg,
     wakeConfig,
     stateDir: paths.stateDir,
-    sessionId: opt(options, "session"),
+    sessionId,
     expectDigest: opt(options, "expect-digest"),
-    dryRun: options["dry-run"] === true,
+    dryRun,
     strict: options["strict"] === true,
     recallFn: recallForWake,
+    ...(anchorNote !== undefined ? { headerNote: anchorNote } : {}),
+    ...(anchorId !== null ? { lockSource: "explicit" as const, anchorId } : {}),
   });
 
   if (options["json"] === true) {

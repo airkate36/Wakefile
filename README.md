@@ -152,6 +152,36 @@ identities/<id>/
 
 ---
 
+## 新会话身份选择（v0.3.0 / P3-alpha 数据层）
+
+从 v0.3.0 起，DSH 适配器新增配置 `newSessionSelector`（默认 `true`）：`startup` 新会话不再在创建时急切注入 wake，而是把选择权交给「首条消息的 turn=1 / step=1」。`newSessionSelector: false` 恢复 v0.2.1 的启动注入行为，作为回滚开关。
+
+选择优先级：**显式身份（或显式 `none`）> 工作区映射（`identityByWorkspace`）> 不注入**。
+
+- `pending`（随本条消息生效的预选）：`stateDir/pending/<sha256(sessionId)>.json`，schema 1，字段 `session_id` / `mode: "identity" | "none"` / `identity_id` / `anchor_id` / `selected_at`。只由 Host 或 CLI 写入，不写 DSH session event。选择「工作区默认」= 删除 pending。显式 `none` 在首条前也保存，压过工作区映射。
+- `SessionLock`（发送后才锁定）：保留 v0.2.1 字段并新增 `mode` / `anchor_id` / `source: "explicit" | "workspace" | "legacy"`。旧文件缺字段按 `mode:"identity"`、`source:"legacy"`、`anchor_id:null` 读取。`mode:"none"` 的会话在 `resume`/`clear`/`compact` 与后续消息中都不再注入。同会话同选择重复调用幂等、不重写文件；不同选择报 `SESSION_IDENTITY_LOCKED`。
+- `anchor_id`（接续旧会话）：传旧 DSH session id，Host 从旧会话锁解析身份，只继承旧身份并记录 `anchor_id`。旧会话锁不被修改。
+- 首条消息的 pre-step 通过 `agent/pre-step` waterfall 替换 `messages`，把 wake 放在用户消息之前；只有该 session 的 turn=1/step=1 处理，之后不再动作。发送前可反复覆盖 pending；发送后才写锁。
+- 无效选择（身份被删、锁失效、pending 损坏、工作区映射失效）：返回 `{ kind: "reject" }` 拒绝该 step，不注入 wake、不写锁、不静默回落工作区；因为 DSH 的 reject 分支不携带文本，用户可见的红色错误态由 P3-beta Client 调用 Host 同一校验函数（`validateChoice` / `getSessionChoiceState`）展示。I/O 临时错误与「不存在」区分：可重试的报 `STATE_IO_ERROR`，待重试而非当作已删除。
+
+错误码：`IDENTITY_NOT_FOUND`、`IDENTITY_INVALID`、`ANCHOR_UNAVAILABLE`、`ANCHOR_IDENTITY_MISSING`、`ANCHOR_IDENTITY_CONFLICT`、`PENDING_INVALID`、`STATE_IO_ERROR`（以及既有的 `SESSION_IDENTITY_LOCKED` 等）。
+
+CLI：
+
+```bash
+node dist/src/cli.js choice state <session-id> [--workspace <identity-id>]   # 预检状态（none/workspace/pending/locked/invalid）
+node dist/src/cli.js choice identities                                        # 列出身份及 valid/error
+node dist/src/cli.js choice anchors [--limit <n>]                             # 可作为 --anchor 的近期已绑定会话（ok/stale）
+node dist/src/cli.js choice set <session-id> identity <identity-id> [--anchor <old-session-id>]
+node dist/src/cli.js choice set <session-id> none                             # 写 pending
+node dist/src/cli.js choice clear <session-id>                                # 删 pending（回到工作区默认）
+node dist/src/cli.js wake --anchor <old-session-id> --session <new-session-id> [--dry-run]
+```
+
+Host 可复用的纯 API 在 `src/choice.ts`：`validateChoice`、`validatePendingChoice`、`writePendingChoice`、`getSessionChoiceState`、`listChoiceIdentities`、`listRecentAnchors`、`bindValidatedChoice` 等；状态目录默认 `stateDir`（CLI `--state-dir`，适配器配置同名字段）。将 API 提供给 beta Client 的路由不在 alpha 范围内。
+
+---
+
 ## 安装 / 构建
 
 ```bash

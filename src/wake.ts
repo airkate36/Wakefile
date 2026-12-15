@@ -13,6 +13,7 @@ import { codePointLength, sha256Hex, truncateAtLines } from "./util/text.js";
 import { loadHandoff } from "./handoff.js";
 import { loadPersona } from "./persona.js";
 import { bindSession, readSessionLock } from "./session.js";
+import type { LockSource } from "./session.js";
 import type {
   ProviderWakeInput,
   ProviderWakeOutput,
@@ -48,6 +49,16 @@ export interface RunWakeOptions {
   recallFn?: ProviderRecall;
   /** Optional text appended to the wake header (counted against max_chars). */
   headerNote?: string;
+  /** Lock provenance written by this wake (default `legacy`). */
+  lockSource?: LockSource;
+  /** Anchor session id recorded in the lock (P3-alpha; null when not continuing). */
+  anchorId?: string | null;
+  /**
+   * When true, only check the existing lock (read-only) and leave writing it to
+   * the caller. Used by the DSH pre-step so a failed wake build never locks a
+   * session half-way. Lock conflicts still throw.
+   */
+  deferLock?: boolean;
 }
 
 interface SectionSpec {
@@ -287,15 +298,17 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
 
   // Session binding (DESIGN 2.1 steps 3-4): before content collection.
   if (opts.sessionId !== undefined) {
-    if (opts.dryRun) {
+    if (opts.dryRun || opts.deferLock) {
       const lock = readSessionLock(opts.stateDir, opts.sessionId);
-      if (lock && lock.identity_uid !== cfg.uid) {
+      if (lock && (lock.mode === "none" || lock.identity_uid !== cfg.uid)) {
         throw new AgentIdentityError(
           "SESSION_IDENTITY_LOCKED",
-          `Session is bound to another identity (uid ${lock.identity_uid}).`
+          lock.mode === "none"
+            ? `Session is locked to no identity; cannot bind identity ${cfg.id}.`
+            : `Session is bound to another identity (uid ${lock.identity_uid}).`
         );
       }
-      if (lock && lock.persona_digest !== personaDigest) {
+      if (lock && lock.persona_digest !== undefined && lock.persona_digest !== personaDigest) {
         warnings.push("PERSONA_CHANGED");
       }
     } else {
@@ -304,10 +317,11 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
         opts.sessionId,
         cfg.uid,
         cfg.id,
-        personaDigest
+        personaDigest,
+        { source: opts.lockSource, anchorId: opts.anchorId ?? null }
       );
       const lock = readSessionLock(opts.stateDir, opts.sessionId);
-      if (lock && lock.persona_digest !== personaDigest) {
+      if (lock && lock.persona_digest !== undefined && lock.persona_digest !== personaDigest) {
         warnings.push("PERSONA_CHANGED");
       }
     }
