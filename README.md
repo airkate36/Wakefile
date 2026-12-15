@@ -2,7 +2,7 @@
 
 > 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
 
-`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.2 增加 DSH 宿主适配器。
+`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器。
 
 ---
 
@@ -35,7 +35,7 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 
 ---
 
-## DSH 宿主适配器（v0.2）
+## DSH 宿主适配器（v0.1.1）
 
 先构建本包（`npm run build`），再用 DSH 的 Plugins → Add plugin 选择本目录（或 `plugin_manager` 的 `install_bundle { target: "C:\\work\\agent-identity" }`）。包内 `dsh/cordis.patch.yml` 是一个 Host bundle：装好后，每个 `source = startup` 的新会话在创建完成前都会按身份目录的 `wake.json` 生成 wake，并通过 `agent.inject()` 注入。核心的 identity / persona / handoff / provider recall / 会话锁仍在 CLI 和插件之间共用。
 
@@ -86,7 +86,7 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 | `src/export.ts` | 导出：目录包 + manifest + 白名单 | T3 |
 | `src/import.ts` | 导入：校验 + 原子复制 + 强制不可信 | T3 |
 | `src/commands/{export,import,trust}.ts` | CLI 子命令 | T3 |
-| `src/dsh/index.ts` / `dsh/cordis.patch.yml` | DSH host 适配器：startup 会话 wake 注入 | v0.2 |
+| `src/dsh/index.ts` / `dsh/cordis.patch.yml` | DSH host 适配器：startup 会话 wake 注入 | v0.1.1 |
 | `test/*.test.ts` | 安全与往返测试 | T1/T2/T3 |
 | `examples/` | 三个可运行示例 | T3 |
 
@@ -104,10 +104,10 @@ identities/<id>/
 
 ---
 
-## Non-goals（v0.2 不做）
+## Non-goals（v0.1.1 不做）
 
 - 不做 zip 打包（导出是目录包）；不做 provider 侧 export。
-- 不做 DSH 管理界面、身份切换 UI、`resume`/`clear`/`compact` 注入；v0.2 只做新建会话的 Host wake 注入。
+- 不做 DSH 管理界面、身份切换 UI、`resume`/`clear`/`compact` 注入；v0.1.1 只做新建会话的 Host wake 注入。
 - 不做 `skills/` 加载或执行；不做 `memory.scope` / 多租户 / 权限 / 加密 / DID / 签名。
 - 不做向量检索、反思、衰减、卷宗；不做 fork/branch、历史导入、定时任务、网络服务。
 - 不为过审引入任何运行时第三方依赖（`node:` 内置模块 + TypeScript 即可）。

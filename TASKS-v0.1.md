@@ -69,7 +69,7 @@
 - `README.md`：一句话定位、60 秒上手（`agent-id init` → `wake --dry-run`）、三个 demo、核心文件表、Non-goals、安装/构建方式。
 - 端到端测试：三示例命令可跑、`export/import` 往返、`npm test` 全绿。
 
-**不得改**：`DESIGN-v0.1.md` 未写的行为；不为过审引入第三方运行时依赖；不接 DSH adapter（留 v0.2）。
+**不得改**：`DESIGN-v0.1.md` 未写的行为；不为过审引入第三方运行时依赖；不接 DSH adapter（留 v0.1.1）。
 
 **完成判据**
 - `npm test` 全绿；所有安全测试纳入默认测试集。

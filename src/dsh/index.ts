@@ -11,7 +11,7 @@ import { recallForWake } from "../provider/index.js";
 import type { WakeResult } from "../types.js";
 
 /**
- * DSH host adapter (v0.2).
+ * DSH host adapter (v0.1.1).
  *
  * The bundle listens for newly created DSH agents and injects the identity
  * wake document for `startup` sessions. It deliberately does not inject on
