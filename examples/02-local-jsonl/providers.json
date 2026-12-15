@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "default": "local",
+  "providers": {
+    "local": {
+      "type": "local",
+      "data_dir": "memory",
+      "trusted": true
+    }
+  }
+}
