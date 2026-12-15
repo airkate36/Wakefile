@@ -1,0 +1,1478 @@
+/**
+ * agent-identity — P3-beta new-session Identity Picker (DSH Web client half).
+ *
+ * A plain single-file CJS factory for the DSH module loader:
+ *   window.__ModuleLoader__.load({ id: 'agent-identity', factory(require) { ... } })
+ * Only `react` (and, when available, `react-dom` for the portal) is resolved
+ * from the host module table. No DSH internal client package is required here.
+ * All reads/writes/validation happen on the Host through the Connection RPC
+ * channel `/agent-identity` (see README "P3-beta Client 协议").
+ */
+;(function loadClientBundle() {
+  var loader = typeof window !== 'undefined' && window ? window.__ModuleLoader__ : undefined
+  if (!loader || typeof loader.load !== 'function') return
+  try {
+    loader.load({
+      id: 'agent-identity',
+      factory: function (require) {
+        var React = require('react')
+        var h = React.createElement
+        var useState = React.useState
+        var useEffect = React.useEffect
+        var useRef = React.useRef
+        var useCallback = React.useCallback
+
+        var ReactDOM = null
+        try {
+          ReactDOM = require('react-dom')
+        } catch (ignored) {
+          ReactDOM = null
+        }
+
+        // ------------------------------------------------------------------
+        // Constants
+        // ------------------------------------------------------------------
+        var NS = 'agent-identity'
+        var SLOT = 'conversation.hero.options'
+        var SLOT_ID = 'agent-identity.picker'
+        var RPC_CHANNEL = '/agent-identity'
+        var STYLE_ID = 'agent-identity-picker-style'
+        var POPOVER_ID = 'agent-identity-popover'
+
+        function warn(msg, err) {
+          try {
+            if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+              console.warn('[agent-identity] ' + msg, err === undefined ? '' : err)
+            }
+          } catch (ignored) {
+            /* nothing left to contain */
+          }
+        }
+
+        // ------------------------------------------------------------------
+        // Pure helpers (also exposed through the non-enumerable __test hook)
+        // ------------------------------------------------------------------
+
+        function firstChar(name) {
+          var text = name === null || name === undefined ? '' : String(name).trim()
+          if (!text) return '?'
+          var chars = Array.from(text)
+          return chars.length ? chars[0].toUpperCase() : '?'
+        }
+
+        function pad2(n) {
+          return n < 10 ? '0' + n : '' + n
+        }
+
+        function formatTime(iso) {
+          if (typeof iso !== 'string' || !iso) return ''
+          var d = new Date(iso)
+          if (isNaN(d.getTime())) return ''
+          return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+        }
+
+        /**
+         * Window-relative fixed placement for the 380px popover: clamped
+         * horizontally with a 12px gutter, below the chip by default, flipped
+         * above when the measured popover height would overflow the viewport.
+         */
+        function computePos(rect, popHeight, vw, vh) {
+          var viewW = typeof vw === 'number' ? vw : 1280
+          var viewH = typeof vh === 'number' ? vh : 800
+          var width = Math.min(380, viewW - 24)
+          var maxLeft = Math.max(12, viewW - width - 12)
+          var left = Math.min(Math.max(12, rect.left), maxLeft)
+          var top = rect.bottom + 8
+          var height = typeof popHeight === 'number' && popHeight > 0 ? popHeight : 0
+          if (height && top + height > viewH - 12) {
+            var above = rect.top - 8 - height
+            top = above >= 12 ? above : Math.max(12, viewH - 12 - height)
+          }
+          return { left: Math.round(left), top: Math.round(top), width: Math.round(width) }
+        }
+
+        function errorTitle(err) {
+          var code = err && err.code ? String(err.code) : ''
+          if (code === 'IDENTITY_NOT_FOUND') return '这个身份已被删除'
+          if (code === 'IDENTITY_INVALID' || code === 'IDENTITY_ID_CONFLICT') return '身份记录损坏'
+          if (code === 'ANCHOR_UNAVAILABLE') return '锚点不可用'
+          if (code === 'ANCHOR_IDENTITY_MISSING') return '原对话的身份已删除'
+          if (code === 'ANCHOR_IDENTITY_CONFLICT') return '接续身份冲突'
+          if (code === 'PENDING_INVALID') return '选择记录损坏'
+          if (code === 'STATE_IO_ERROR') return '读取失败'
+          if (code === 'SESSION_IDENTITY_LOCKED') return '身份选择已锁定'
+          if (code === 'IDENTITY_EXISTS') return '这个标识已被占用'
+          if (code === 'IDENTITY_ID_CONFLICT') return '这个标识已被占用'
+          if (code === 'INVALID_ARGS') return '请求未通过校验'
+          return '身份不可用'
+        }
+
+        function errorDetail(err) {
+          var code = err && err.code ? String(err.code) : ''
+          var field = err && err.details && err.details.field ? err.details.field : ''
+          if (code === 'IDENTITY_NOT_FOUND') return '该身份已删除，请改选其他身份，或这次先不启用。'
+          if (code === 'IDENTITY_INVALID') return '身份记录损坏，请改选其他身份，或这次先不启用。'
+          if (code === 'IDENTITY_ID_CONFLICT' || code === 'IDENTITY_EXISTS') return '已有同名标识的身份，请换一个 slug 或名字。'
+          if (code === 'ANCHOR_UNAVAILABLE') return '这条对话接续的锚点已不可用，请改选其他身份或不启用。'
+          if (code === 'ANCHOR_IDENTITY_MISSING') return '旧对话原本绑定的身份已删除，请改选其他身份或不启用。'
+          if (code === 'ANCHOR_IDENTITY_CONFLICT') return '接续身份与旧对话的身份冲突，请改选其他身份或不启用。'
+          if (code === 'PENDING_INVALID') return '本次对话的选择记录已损坏，请重新选择身份或不启用。'
+          if (code === 'STATE_IO_ERROR') return '身份服务暂时无法读取记录，请稍后重试。'
+          if (code === 'SESSION_IDENTITY_LOCKED') return '首条消息已发送，本次对话的身份已锁定；如需更换请新建会话。'
+          if (code === 'INVALID_ARGS') return err && err.message ? String(err.message) : '请求参数不合法，请检查后重试。'
+          if (field === 'workspace') return '本工作区默认身份不可用，请改选其他身份或点「不启用」。'
+          return err && err.message ? String(err.message) : '请改选其他身份，或这次先不启用。'
+        }
+
+        /**
+         * Derive everything the hero chip shows from one Host `state` value.
+         * Host decides validity; the Client only renders.
+         */
+        function deriveChip(state) {
+          var sel = (state && state.selection) || {}
+          var ws = (state && state.workspace) || {}
+          var err = sel.error || null
+          var out = { tone: 'normal', value: '', note: null, error: null, locked: false, sending: false }
+          var wsName = ws.identityName || ws.slug || '工作区'
+
+          if (sel.locked) {
+            out.locked = true
+            out.tone = 'muted'
+            out.value = sel.mode === 'none' ? '不启用' : (sel.identityName || sel.identityId || '已锁定')
+            out.note = '已锁定'
+            out.error = err
+            return out
+          }
+          if (err) {
+            var name = sel.identityName || sel.identityId || ''
+            out.error = err
+            out.tone = 'error'
+            if (err.field === 'workspace') {
+              out.value = '默认身份失效'
+            } else if (err.field === 'anchor' || /^ANCHOR_/.test(String(err.code || ''))) {
+              out.value = '锚点不可用'
+              out.note = err.code === 'ANCHOR_IDENTITY_MISSING' ? '原对话的身份已删除' : '这条对话接续的锚点已不可用'
+            } else if (err.code === 'PENDING_INVALID') {
+              out.value = name ? name + ' · 不可用' : '选择记录损坏'
+            } else {
+              out.value = (name ? name + ' · ' : '') + '不可用'
+            }
+            return out
+          }
+          if (sel.source === 'pending') {
+            if (sel.mode === 'none') {
+              out.tone = 'muted'
+              out.value = '不启用'
+              out.note = '本次对话不注入人格'
+              return out
+            }
+            if (sel.mode === 'identity' && (sel.identityId || sel.identityName)) {
+              out.tone = 'override'
+              out.value = (sel.identityName || sel.identityId) + (sel.anchorId ? ' · 接续…' : '')
+              if (state.overridesWorkspace && ws.identityName) {
+                out.note = '与工作区默认不同（默认：' + ws.identityName + '）'
+              }
+              return out
+            }
+          }
+          if (sel.source === 'workspace') {
+            if (ws.mapped === false) {
+              /* fall through: an unmapped workspace has no default to trust */
+            } else if (ws.valid === false || ws.error) {
+              out.tone = 'error'
+              out.error = ws.error || { code: 'IDENTITY_INVALID', message: '工作区默认身份不可用', details: { field: 'workspace' } }
+              out.value = '默认身份失效'
+              return out
+            } else if (sel.identityName) {
+              out.value = sel.identityName
+              return out
+            }
+            if (ws.slug) {
+              out.tone = 'error'
+              out.error = ws.error || { code: 'IDENTITY_INVALID', message: '工作区默认身份不可用', details: { field: 'workspace' } }
+              out.value = '默认身份失效'
+              return out
+            }
+            out.value = '未绑定，选择身份'
+            return out
+          }
+          if (ws.slug && ws.valid === false) {
+            out.tone = 'error'
+            out.error = ws.error || { code: 'IDENTITY_INVALID', message: '工作区默认身份不可用', details: { field: 'workspace' } }
+            out.value = '默认身份失效'
+            return out
+          }
+          out.value = '未绑定，选择身份'
+          return out
+        }
+
+        function workspaceBadge(state) {
+          var ws = (state && state.workspace) || {}
+          if (ws.slug) return String(ws.slug)
+          if (ws.identityId) return String(ws.identityId)
+          return '未绑定'
+        }
+
+        function defaultDescription(state) {
+          var ws = (state && state.workspace) || {}
+          if (!ws.mapped) return '本工作区未绑定身份；直接发送 = 不注入'
+          if (ws.valid && ws.identityName) return (ws.slug || '工作区') + ' 当前默认：' + ws.identityName
+          if (ws.slug) return '工作区默认 · ' + ws.slug + ' 当前不可用'
+          return '工作区默认身份不可用'
+        }
+
+        function currentChecked(state) {
+          var sel = (state && state.selection) || {}
+          if (sel.source === 'pending' || sel.source === 'invalid') return { kind: sel.mode === 'none' ? 'none' : (sel.anchorId ? 'anchor' : 'identity'), id: sel.identityId || null, anchorId: sel.anchorId || null }
+          return { kind: 'workspace', id: null, anchorId: null }
+        }
+
+        // ------------------------------------------------------------------
+        // Icons
+        // ------------------------------------------------------------------
+        var ICONS = {
+          chevron: [['path', { d: 'm8 10 4 4 4-4' }]],
+          warn: [['path', { d: 'M12 4 3 20h18L12 4Z' }], ['path', { d: 'M12 10v5M12 17.5h.01' }]],
+          check: [['path', { d: 'm5 12 4.5 4.5L19 7' }]],
+          user: [['circle', { cx: 12, cy: 8, r: 3.5 }], ['path', { d: 'M5 20c.7-3.6 3.2-5.5 7-5.5s6.3 1.9 7 5.5' }]],
+          workspace: [['rect', { x: 4, y: 4, width: 16, height: 16, rx: 4 }], ['path', { d: 'M4 9h16M9 9v11' }]],
+          none: [['circle', { cx: 12, cy: 12, r: 8.5 }], ['path', { d: 'm6 18 12-12' }]],
+          history: [['path', { d: 'M4 7v5h5' }], ['path', { d: 'M4.8 11a7.5 7.5 0 1 1 1.4 6.3M12 8v4l2.5 1.5' }]],
+          back: [['path', { d: 'M19 12H5M11 6l-6 6 6 6' }]],
+          plus: [['path', { d: 'M12 5v14M5 12h14' }]],
+          right: [['path', { d: 'm9 6 6 6-6 6' }]],
+          info: [['circle', { cx: 12, cy: 12, r: 8.5 }], ['path', { d: 'M12 11v5M12 8h.01' }]],
+          lock: [['rect', { x: 5, y: 10, width: 14, height: 10, rx: 2.5 }], ['path', { d: 'M8 10V7a4 4 0 0 1 8 0v3M12 14v2' }]],
+        }
+
+        function Icon(props) {
+          var name = props.name
+          var size = props.size || 14
+          var cls = 'ai-idp-icon' + (props.className ? ' ' + props.className : '')
+          var children = []
+          var parts = ICONS[name] || []
+          for (var i = 0; i < parts.length; i++) {
+            var tag = parts[i][0]
+            var attrs = parts[i][1]
+            var merged = {}
+            for (var k in attrs) {
+              if (Object.prototype.hasOwnProperty.call(attrs, k)) merged[k] = attrs[k]
+            }
+            children.push(h(tag, merged))
+          }
+          return h(
+            'svg',
+            { className: cls, width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': 'true', focusable: 'false' },
+            children
+          )
+        }
+
+        // ------------------------------------------------------------------
+        // Styles (injected once by id; removed when the last picker unmounts)
+        // ------------------------------------------------------------------
+        var CSS = [
+          '.ai-idp-root{display:inline-flex;align-items:center;gap:4px;min-width:0;position:relative;font-family:inherit;line-height:1}',
+          '.ai-idp-chip{display:inline-flex;align-items:center;gap:4px;box-sizing:content-box;max-width:320px;height:28px;padding:0 4px 0 8px;border:1px solid transparent;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary,#a6b4c2);font:inherit;font-size:13px;font-weight:500;line-height:20px;white-space:nowrap;cursor:pointer}',
+          '.ai-idp-chip:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(154,181,210,.07));color:var(--dsw-alias-label-primary,#e8f0f7)}',
+          '.ai-idp-chip:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#82adf2));outline-offset:2px}',
+          '.ai-idp-chip:disabled{opacity:.45;cursor:default}',
+          '.ai-idp-chip.is-override{color:var(--dsw-alias-state-business-primary,#a9c8f5)}',
+          '.ai-idp-chip.is-muted{color:var(--dsw-alias-label-secondary,#90a0b0);font-weight:450}',
+          '.ai-idp-chip.is-error{border-color:rgba(231,123,123,.6);color:#f0a8a8;padding:0 7px 0 6px}',
+          '.ai-idp-chip.is-locked{cursor:default;opacity:.85}',
+          '.ai-idp-chip.is-locked:hover{background:transparent}',
+          '.ai-idp-chip-soft{color:var(--dsw-alias-label-tertiary,#8597a9);font-weight:400}',
+          '.ai-idp-chip.is-override .ai-idp-chip-soft{color:var(--dsw-alias-state-business-primary,#82adf2)}',
+          '.ai-idp-chip.is-error .ai-idp-chip-soft{color:#e29a9a}',
+          '.ai-idp-chip-val{overflow:hidden;text-overflow:ellipsis}',
+          '.ai-idp-chev{flex:none;color:var(--dsw-alias-label-tertiary,#71869a);transition:transform .12s}',
+          '.ai-idp-chip.is-error .ai-idp-chev{color:#e29a9a}',
+          '.ai-idp-icon{flex:none;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}',
+          '.ai-idp-note{display:inline-flex;align-items:center;gap:5px;color:var(--dsw-alias-label-tertiary,#667d94);font-size:11px;line-height:1.45;white-space:nowrap}',
+          '.ai-idp-note::before{content:"";width:4px;height:4px;border-radius:50%;background:#6687ad;flex:none}',
+          '.ai-idp-note.is-error{color:#f0a8a8;white-space:normal}',
+          '.ai-idp-note.is-error::before{display:none}',
+          '.ai-idp-retry{border:none;background:none;color:var(--dsw-alias-state-business-primary,#82adf2);font:inherit;font-size:11px;line-height:1.4;cursor:pointer;padding:2px 5px;border-radius:4px;white-space:nowrap}',
+          '.ai-idp-retry:hover{text-decoration:underline}',
+          '.ai-idp-retry:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#82adf2);outline-offset:1px}',
+          '.ai-idp-retry:disabled{opacity:.5;cursor:default}',
+          '.ai-idp-pop{position:fixed;z-index:1000;box-sizing:border-box;width:min(380px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;padding:0;border:1px solid rgba(151,181,215,.17);border-radius:14px;background:rgba(15,24,34,.975);box-shadow:0 26px 80px rgba(0,0,0,.52),0 3px 12px rgba(0,0,0,.24),inset 0 1px 0 rgba(255,255,255,.035);backdrop-filter:blur(24px);color:#d5e0e9;font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;font-size:12px;line-height:1.4;text-align:left;margin:0;animation:ai-idp-pop-in .13s ease-out;scrollbar-width:thin;scrollbar-color:#2b3a49 transparent}',
+          '.ai-idp-pop *{box-sizing:border-box}',
+          '.ai-idp-pop button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;-webkit-tap-highlight-color:transparent;text-align:left}',
+          '.ai-idp-pop button:disabled{cursor:default}',
+          '.ai-idp-pop :focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#82adf2);outline-offset:-2px}',
+          '@keyframes ai-idp-pop-in{from{opacity:0;transform:translateY(-4px) scale(.99)}to{opacity:1;transform:none}}',
+          '.ai-idp-header{display:flex;align-items:flex-start;gap:9px;padding:16px 15px 10px}',
+          '.ai-idp-heading{flex:1;min-width:0}',
+          '.ai-idp-title{font-size:13.5px;font-weight:600;color:#e8f0f7;letter-spacing:-.1px}',
+          '.ai-idp-subtitle{margin-top:4px;color:#6f8294;font-size:10.5px;line-height:1.5}',
+          '.ai-idp-badge{display:inline-flex;align-items:center;height:21px;padding:0 7px;border:1px solid rgba(157,181,205,.12);border-radius:6px;color:#8298ad;background:rgba(130,160,190,.05);font-size:9.5px;white-space:nowrap}',
+          '.ai-idp-back{margin:-3px 0 0 -5px;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;color:#92a9bf;flex:none}',
+          '.ai-idp-back:hover{background:rgba(145,174,205,.08);color:#dbe5ee}',
+          '.ai-idp-group{padding:8px 13px 5px;color:#5f7285;font-size:9.5px;font-weight:600;letter-spacing:.75px}',
+          '.ai-idp-sep{height:1px;margin:7px 12px;background:rgba(157,181,205,.105)}',
+          '.ai-idp-item{position:relative;display:flex;align-items:center;gap:10px;width:calc(100% - 12px);min-height:45px;margin:2px 6px;padding:7px 9px;border-radius:9px;color:#d5e0e9;transition:background .12s}',
+          '.ai-idp-item:hover:not(:disabled){background:rgba(145,174,205,.075)}',
+          '.ai-idp-item[aria-checked="true"]{background:rgba(108,151,214,.085)}',
+          '.ai-idp-item[aria-checked="true"] .ai-idp-item-title{color:#e6f0fc}',
+          '.ai-idp-item:disabled,.ai-idp-item[aria-disabled="true"]{opacity:.5}',
+          '.ai-idp-avatar,.ai-idp-item-icon{width:29px;height:29px;flex:0 0 auto;display:grid;place-items:center;border:1px solid rgba(148,177,207,.11);border-radius:8px;background:rgba(133,164,196,.065);color:#92a9bf;font-size:11px;font-weight:550}',
+          '.ai-idp-avatar{border-radius:8px}',
+          '.ai-idp-body{flex:1;min-width:0}',
+          '.ai-idp-line{display:flex;align-items:center;gap:7px;min-width:0}',
+          '.ai-idp-item-title{font-size:12px;font-weight:520;line-height:1.35;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+          '.ai-idp-desc{margin-top:3px;color:#6d8092;font-size:10px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+          '.ai-idp-trail{flex:0 0 auto;display:flex;align-items:center;gap:6px;color:#617589}',
+          '.ai-idp-check{color:#8db8f3}',
+          '.ai-idp-tag{color:#7896b5;font-size:9px;padding:2px 5px;border:1px solid rgba(126,160,195,.12);border-radius:4px;white-space:nowrap}',
+          '.ai-idp-tag.is-warn{color:#e2a5a5;border-color:rgba(231,123,123,.3)}',
+          '.ai-idp-footer{display:flex;align-items:flex-start;gap:7px;margin-top:8px;padding:10px 16px 13px;border-top:1px solid rgba(157,181,205,.105);color:#5e7183;font-size:9.5px;line-height:1.55}',
+          '.ai-idp-footer .ai-idp-icon{margin-top:1px}',
+          '.ai-idp-new{min-height:39px}',
+          '.ai-idp-new .ai-idp-item-icon{width:26px;height:26px;border-style:dashed;background:transparent}',
+          '.ai-idp-alert{display:flex;gap:9px;align-items:flex-start;margin:6px 12px 6px;padding:10px 11px;border:1px solid rgba(231,123,123,.34);border-radius:10px;background:rgba(190,80,80,.1);color:#f3c1c1}',
+          '.ai-idp-alert .ai-idp-icon{margin-top:1px;color:#f0a8a8}',
+          '.ai-idp-alert-body{flex:1;min-width:0}',
+          '.ai-idp-alert-title{font-size:11.5px;font-weight:600;color:#f6d0d0}',
+          '.ai-idp-alert-detail{margin-top:3px;font-size:10.5px;line-height:1.55;color:#e0b0b0;word-break:break-word}',
+          '.ai-idp-alert-action{margin-top:6px}',
+          '.ai-idp-alert .ai-idp-retry{color:#ffd6d6;border:1px solid rgba(231,123,123,.4);padding:2px 8px}',
+          '.ai-idp-empty{padding:22px 16px 20px;text-align:center;color:#6d8092;font-size:11px;line-height:1.6}',
+          '.ai-idp-loading{padding:22px 16px;text-align:center;color:#6d8092;font-size:11px}',
+          '.ai-idp-anchor{align-items:flex-start;min-height:58px;padding-top:9px;padding-bottom:9px}',
+          '.ai-idp-anchor .ai-idp-avatar{margin-top:2px}',
+          '.ai-idp-anchor-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+          '.ai-idp-anchor-time{color:#607386;font-size:9px;white-space:nowrap;margin-top:2px}',
+          '.ai-idp-anchor-meta{display:flex;align-items:center;gap:6px;margin-top:4px;color:#71869a;font-size:9.5px;min-width:0}',
+          '.ai-idp-mini{display:inline-flex;align-items:center;height:16px;padding:0 5px;border-radius:4px;background:rgba(108,151,214,.09);color:#8eacd0;white-space:nowrap}',
+          '.ai-idp-anchor-reason{margin-top:4px;color:#a98a8a;font-size:9.5px;line-height:1.45}',
+          '.ai-idp-form{padding:2px 15px 14px;margin:0}',
+          '.ai-idp-field{display:block;margin-top:11px}',
+          '.ai-idp-field-label{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;color:#91a2b2;font-size:10.5px}',
+          '.ai-idp-field-label span:last-child{color:#536678;font-size:9px}',
+          '.ai-idp-input{display:block;width:100%;height:35px;padding:0 10px;border:1px solid rgba(157,181,205,.18);border-radius:7px;outline:none;background:#0c151e;color:#e8eff6;font:inherit;font-size:11.5px;transition:border-color .15s,box-shadow .15s}',
+          '.ai-idp-input::placeholder{color:#4e6173}',
+          '.ai-idp-input:focus{border-color:rgba(126,166,229,.48);box-shadow:0 0 0 3px rgba(100,149,237,.07)}',
+          '.ai-idp-input[aria-invalid="true"]{border-color:rgba(231,123,123,.6)}',
+          '.ai-idp-hint{margin-top:5px;color:#536678;font-size:9px;line-height:1.45}',
+          '.ai-idp-formerr{margin:10px 0 0;padding:8px 10px;border:1px solid rgba(231,123,123,.34);border-radius:8px;background:rgba(190,80,80,.1);color:#f3c1c1;font-size:10.5px;line-height:1.55;word-break:break-word}',
+          '.ai-idp-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:16px}',
+          '.ai-idp-btn{height:31px;padding:0 13px;border-radius:7px;border:1px solid rgba(157,181,205,.18);color:#a9b8c6;font:inherit;font-size:11px;background:rgba(145,174,205,.04)}',
+          '.ai-idp-btn:hover:not(:disabled){background:rgba(145,174,205,.09);color:#dbe5ee}',
+          '.ai-idp-btn:disabled{opacity:.5}',
+          '.ai-idp-btn-primary{border-color:#7da9e8;background:#83ade9;color:#0a1420;font-weight:600}',
+          '.ai-idp-btn-primary:hover:not(:disabled){background:#9abbef;color:#0a1420}',
+          '.ai-idp-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
+          '@media (prefers-reduced-motion: reduce){.ai-idp-pop{animation:none}.ai-idp-chip,.ai-idp-item{transition:none}}',
+        ].join('\n')
+
+        function acquireStyle() {
+          if (typeof document === 'undefined' || !document.head) return null
+          var existing = document.getElementById(STYLE_ID)
+          if (existing) {
+            existing.setAttribute('data-ai-idp-refs', String(Number(existing.getAttribute('data-ai-idp-refs') || '0') + 1))
+            return existing
+          }
+          var el = document.createElement('style')
+          el.id = STYLE_ID
+          el.setAttribute('data-ai-idp-refs', '1')
+          el.textContent = CSS
+          document.head.appendChild(el)
+          return el
+        }
+
+        function releaseStyle() {
+          if (typeof document === 'undefined') return
+          var el = document.getElementById(STYLE_ID)
+          if (!el) return
+          var left = Number(el.getAttribute('data-ai-idp-refs') || '1') - 1
+          if (left <= 0) {
+            if (el.parentNode) el.parentNode.removeChild(el)
+          } else {
+            el.setAttribute('data-ai-idp-refs', String(left))
+          }
+        }
+
+        // ------------------------------------------------------------------
+        // RPC
+        // ------------------------------------------------------------------
+        function rpcCall(rpc, endpoint, payload, signal) {
+          if (!rpc || typeof rpc.call !== 'function') {
+            return Promise.resolve({
+              ok: false,
+              error: { code: 'STATE_IO_ERROR', message: '身份服务不可用', details: { field: 'request' } },
+            })
+          }
+          return Promise.resolve()
+            .then(function () { return rpc.call(RPC_CHANNEL, endpoint, payload, signal) })
+            .then(function (res) {
+              if (!res || typeof res !== 'object' || typeof res.ok !== 'boolean') {
+                return { ok: false, error: { code: 'STATE_IO_ERROR', message: '身份服务返回了无法识别的结果', details: { field: 'request' } } }
+              }
+              if (!res.ok && (!res.error || typeof res.error !== 'object')) {
+                return { ok: false, error: { code: 'STATE_IO_ERROR', message: '身份服务返回了无法识别的错误', details: { field: 'request' } } }
+              }
+              return res
+            })
+            .catch(function (e) {
+              if (e && (e.name === 'AbortError' || /abort/i.test(String(e.message || '')))) {
+                return { ok: false, aborted: true, error: { code: 'STATE_IO_ERROR', message: '请求已取消', details: { field: 'request' } } }
+              }
+              return { ok: false, error: { code: 'STATE_IO_ERROR', message: String((e && e.message) || e || '请求失败'), details: { field: 'request' } } }
+            })
+        }
+
+        function isAbortError(e) {
+          return !!e && (e.name === 'AbortError' || /abort/i.test(String(e.message || '')))
+        }
+
+        // ------------------------------------------------------------------
+        // Alert block
+        // ------------------------------------------------------------------
+        function AlertBlock(props) {
+          var err = props.error
+          if (!err) return null
+          var title = errorTitle(err)
+          var detail = errorDetail(err)
+          return h(
+            'div',
+            { className: 'ai-idp-alert', role: 'alert', 'aria-live': 'assertive', 'aria-atomic': 'true' },
+            h(Icon, { name: 'warn', size: 15 }),
+            h(
+              'div',
+              { className: 'ai-idp-alert-body' },
+              h('div', { className: 'ai-idp-alert-title' }, title),
+              h('div', { className: 'ai-idp-alert-detail' }, detail),
+              err.retryable || err.code === 'STATE_IO_ERROR' || props.allowRetry
+                ? h(
+                    'div',
+                    { className: 'ai-idp-alert-action' },
+                    h(
+                      'button',
+                      { type: 'button', className: 'ai-idp-retry', disabled: props.busy, onClick: props.onRetry },
+                      props.busy ? '读取中…' : '重新读取'
+                    )
+                  )
+                : null
+            )
+          )
+        }
+
+        // ------------------------------------------------------------------
+        // Picker component
+        // ------------------------------------------------------------------
+        function IdentityPicker(props) {
+          var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+          var rpc = props && props.rpc
+
+          var snapState = useState({ status: 'loading', data: null, error: null })
+          var snap = snapState[0]
+          var setSnap = snapState[1]
+          var uiState = useState({ open: false, view: 'main', busy: null, saveError: null, notice: '', creating: false, formErr: null })
+          var ui = uiState[0]
+          var setUi = uiState[1]
+          var posState = useState({ left: 12, top: 12, width: 380 })
+          var pos = posState[0]
+          var setPos = posState[1]
+          var formState = useState({ slug: '', name: '', bio: '' })
+          var form = formState[0]
+          var setForm = formState[1]
+
+          var mountedRef = useRef(true)
+          var abortRef = useRef(null)
+          var seqRef = useRef(0)
+          var rootRef = useRef(null)
+          var chipRef = useRef(null)
+          var popRef = useRef(null)
+          var viewRef = useRef(null)
+          var openRef = useRef(false)
+          var snapRef = useRef(snap)
+          var firstWsRef = useRef(true)
+          var firstViewRef = useRef(true)
+          openRef.current = ui.open
+
+          // Best-effort send-phase signal from the official InputState snapshot.
+          var inputPhase
+          try {
+            inputPhase = typeof props.useInput === 'function' ? props.useInput(function (s) { return s && s.phase }) : undefined
+          } catch (ignoredInput) {
+            inputPhase = undefined
+          }
+          var sending = !!inputPhase && inputPhase !== 'plain'
+
+          // Workspace snapshot subscription (optional; props may be absent in tests).
+          var wsSnap
+          try {
+            wsSnap = typeof props.useWorkspaces === 'function' ? props.useWorkspaces(function (s) { return s }) : undefined
+          } catch (ignoredWs) {
+            wsSnap = undefined
+          }
+
+          useEffect(
+            function () {
+              mountedRef.current = true
+              acquireStyle()
+              return function () {
+                mountedRef.current = false
+                seqRef.current++
+                if (abortRef.current) {
+                  try { abortRef.current.abort() } catch (ignored) { /* noop */ }
+                  abortRef.current = null
+                }
+                releaseStyle()
+              }
+            },
+            []
+          )
+
+          var doFetch = useCallback(
+            function (showLoading) {
+              if (!sessionId) return Promise.resolve(null)
+              seqRef.current++
+              var mySeq = seqRef.current
+              if (abortRef.current) {
+                try { abortRef.current.abort() } catch (ignored) { /* noop */ }
+              }
+              var ac = typeof AbortController === 'function' ? new AbortController() : null
+              abortRef.current = ac
+              if (showLoading) {
+                setSnap(function (prev) { return { status: 'loading', data: prev.data, error: null } })
+              }
+              return rpcCall(rpc, 'state', { sessionId: sessionId }, ac ? ac.signal : undefined).then(function (res) {
+                if (!mountedRef.current || mySeq !== seqRef.current) return res
+                if (res.ok) {
+                  setSnap({ status: 'ready', data: res.value, error: null })
+                } else if (!res.aborted) {
+                  setSnap(function (prev) { return { status: 'error', data: prev.data, error: res.error } })
+                }
+                return res
+              })
+            },
+            [sessionId, rpc]
+          )
+
+          // Initial load + reload whenever the bound session changes.
+          useEffect(
+            function () {
+              if (!sessionId) return
+              setUi(function (u) { return { open: false, view: 'main', busy: null, saveError: null, notice: '', creating: false, formErr: null } })
+              doFetch(true)
+            },
+            [sessionId, doFetch]
+          )
+
+          // Refetch silently when the workspace snapshot changes while mounted.
+          useEffect(
+            function () {
+              if (firstWsRef.current) {
+                firstWsRef.current = false
+                return
+              }
+              if (!sessionId) return
+              doFetch(false)
+            },
+            [wsSnap, sessionId, doFetch]
+          )
+
+          // Refresh on focus / visibility while the popover is open (stale guard).
+          useEffect(
+            function () {
+              if (typeof window === 'undefined' || !window.addEventListener) return undefined
+              function onFocus() {
+                if (openRef.current) doFetch(false)
+              }
+              function onVis() {
+                if (typeof document !== 'undefined' && document.visibilityState === 'visible' && openRef.current) doFetch(false)
+              }
+              window.addEventListener('focus', onFocus)
+              if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis)
+              return function () {
+                window.removeEventListener('focus', onFocus)
+                if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis)
+              }
+            },
+            [doFetch]
+          )
+
+          // Close on outside pointerdown / scroll / resize while open.
+          useEffect(
+            function () {
+              if (!ui.open || typeof document === 'undefined') return undefined
+              function onDown(e) {
+                var t = e && e.target
+                if (popRef.current && t && popRef.current.contains(t)) return
+                if (rootRef.current && t && rootRef.current.contains(t)) return
+                setUi(function (u) { return u.open ? Object.assign({}, u, { open: false, view: 'main', busy: null }) : u })
+              }
+              function onScroll(e) {
+                var t = e && e.target
+                if (popRef.current && t && t !== document && t !== window && typeof t.nodeType === 'number' && popRef.current.contains(t)) return
+                setUi(function (u) { return u.open ? Object.assign({}, u, { open: false, view: 'main', busy: null }) : u })
+              }
+              function onResize() {
+                setUi(function (u) { return u.open ? Object.assign({}, u, { open: false, view: 'main', busy: null }) : u })
+              }
+              document.addEventListener('mousedown', onDown, true)
+              document.addEventListener('touchstart', onDown, true)
+              if (window.addEventListener) {
+                window.addEventListener('scroll', onScroll, true)
+                window.addEventListener('resize', onResize)
+              }
+              return function () {
+                document.removeEventListener('mousedown', onDown, true)
+                document.removeEventListener('touchstart', onDown, true)
+                if (window.removeEventListener) {
+                  window.removeEventListener('scroll', onScroll, true)
+                  window.removeEventListener('resize', onResize)
+                }
+              }
+            },
+            [ui.open]
+          )
+
+          // Position the portal after open / whenever its content changes.
+          useEffect(
+            function () {
+              if (!ui.open || typeof window === 'undefined') return
+              var chip = chipRef.current
+              var pop = popRef.current
+              if (!chip || typeof chip.getBoundingClientRect !== 'function') return
+              var rect = chip.getBoundingClientRect()
+              var height = pop && pop.scrollHeight ? Math.min(pop.offsetHeight || pop.scrollHeight, window.innerHeight - 24) : 0
+              setPos(computePos(rect, height, window.innerWidth, window.innerHeight))
+            },
+            [ui.open, ui.view, snap.status, ui.saveError, recapKey(snap.data)]
+          )
+
+          // Focus enters the popover: first enabled option (or first focusable control).
+          useEffect(
+            function () {
+              if (!ui.open) {
+                firstViewRef.current = true
+                return
+              }
+              var pop = popRef.current
+              if (!pop) return
+              var viewKey = ui.view + '|' + snap.status
+              if (firstViewRef.current || viewRef.current !== viewKey) {
+                firstViewRef.current = false
+                viewRef.current = viewKey
+                var target = null
+                try {
+                  target =
+                    pop.querySelector('button[role="menuitemradio"]:not([disabled]):not([aria-disabled="true"])') ||
+                    pop.querySelector('button[role="menuitem"]:not([disabled])') ||
+                    pop.querySelector('input:not([disabled])') ||
+                    pop.querySelector('button:not([disabled])')
+                } catch (ignored) {
+                  target = null
+                }
+                if (target && typeof target.focus === 'function') {
+                  try { target.focus({ preventScroll: true }) } catch (ignored) { target.focus() }
+                }
+              }
+            },
+            [ui.open, ui.view, snap.status]
+          )
+
+          function focusChip() {
+            var chip = chipRef.current
+            if (chip && typeof chip.focus === 'function') {
+              try { chip.focus({ preventScroll: true }) } catch (ignored) { chip.focus() }
+            }
+          }
+
+          function closePopover(returnFocus) {
+            setUi(function (u) { return Object.assign({}, u, { open: false, view: 'main', busy: null, saveError: null, formErr: null }) })
+            if (returnFocus) focusChip()
+          }
+
+          function openPopover() {
+            if (!sessionId || props.__locked) return
+            if (sending) return
+            var chip = chipRef.current
+            var rect = chip && typeof chip.getBoundingClientRect === 'function' ? chip.getBoundingClientRect() : { left: 12, right: 100, top: 12, bottom: 40 }
+            var pop = popRef.current
+            var height = pop && pop.offsetHeight ? pop.offsetHeight : 0
+            setPos(computePos(rect, height, typeof window !== 'undefined' ? window.innerWidth : 1280, typeof window !== 'undefined' ? window.innerHeight : 800))
+            setUi(function (u) { return Object.assign({}, u, { open: true, view: 'main', busy: null, saveError: null, creating: false, formErr: null, notice: '' }) })
+            doFetch(false)
+          }
+
+          function announce(text) {
+            setUi(function (u) { return Object.assign({}, u, { notice: text }) })
+          }
+
+          function applyNewState(value, successText) {
+            setSnap({ status: 'ready', data: value, error: null })
+            var stillBad = !!(value && value.selection && value.selection.error)
+            var locked = !!(value && value.selection && value.selection.locked)
+            if (stillBad && !locked) {
+              // Keep the popover open so the new selection state (and the
+              // alert explaining why it is rejected) is visible right away.
+              setUi(function (u) { return Object.assign({}, u, { busy: null, saveError: null, creating: false, notice: '' }) })
+              return
+            }
+            setUi(function (u) {
+              return Object.assign({}, u, { busy: null, saveError: null, creating: false, formErr: null, open: false, view: 'main', notice: locked ? '身份选择已锁定' : successText })
+            })
+            focusChip()
+          }
+
+          function selectChoice(choice, successText) {
+            if (ui.busy || sending || !sessionId) return
+            seqRef.current++
+            var mySeq = seqRef.current
+            if (abortRef.current) {
+              try { abortRef.current.abort() } catch (ignored) { /* noop */ }
+            }
+            var ac = typeof AbortController === 'function' ? new AbortController() : null
+            abortRef.current = ac
+            setUi(function (u) { return Object.assign({}, u, { busy: 'save', saveError: null, notice: '', formErr: null }) })
+            rpcCall(rpc, 'select', { sessionId: sessionId, choice: choice }, ac ? ac.signal : undefined).then(function (res) {
+              if (!mountedRef.current || mySeq !== seqRef.current) return
+              if (res.ok) {
+                applyNewState(res.value, successText)
+              } else if (!res.aborted) {
+                setUi(function (u) { return Object.assign({}, u, { busy: null, saveError: res.error }) })
+              } else {
+                setUi(function (u) { return Object.assign({}, u, { busy: null }) })
+              }
+            })
+          }
+
+          function submitCreate(e) {
+            if (e && typeof e.preventDefault === 'function') e.preventDefault()
+            if (ui.busy || sending || !sessionId) return
+            var name = String(form.name || '').trim()
+            var slug = String(form.slug || '').trim()
+            var bio = String(form.bio || '').trim()
+            if (!name) {
+              setUi(function (u) { return Object.assign({}, u, { formErr: '请填写名字（显示名称）。' }) })
+              return
+            }
+            if (slug && !/^[a-z0-9][a-z0-9-]{0,47}$/.test(slug)) {
+              setUi(function (u) { return Object.assign({}, u, { formErr: 'Slug 只能包含小写字母、数字和连字符，且以字母或数字开头（最多 48 位）。' }) })
+              return
+            }
+            seqRef.current++
+            var mySeq = seqRef.current
+            if (abortRef.current) {
+              try { abortRef.current.abort() } catch (ignored) { /* noop */ }
+            }
+            var ac = typeof AbortController === 'function' ? new AbortController() : null
+            abortRef.current = ac
+            setUi(function (u) { return Object.assign({}, u, { busy: 'create', formErr: null, saveError: null }) })
+            var payload = { sessionId: sessionId, name: name }
+            if (slug) payload.slug = slug
+            if (bio) payload.bio = bio
+            rpcCall(rpc, 'createIdentity', payload, ac ? ac.signal : undefined).then(function (res) {
+              if (!mountedRef.current || mySeq !== seqRef.current) return
+              if (res.ok) {
+                var value = res.value
+                var newName = value && value.createdIdentityId ? value.createdIdentityId : name
+                var list = value && value.identities && value.identities.items ? value.identities.items : []
+                for (var i = 0; i < list.length; i++) {
+                  if (list[i] && list[i].id === value.createdIdentityId && list[i].name) newName = list[i].name
+                }
+                setForm({ slug: '', name: '', bio: '' })
+                applyNewState(value, '已创建并选中身份：' + newName)
+              } else if (!res.aborted) {
+                setUi(function (u) { return Object.assign({}, u, { busy: null, formErr: res.error }) })
+              } else {
+                setUi(function (u) { return Object.assign({}, u, { busy: null }) })
+              }
+            })
+          }
+
+          function onPopKeyDown(e) {
+            if (!e) return
+            var key = e.key
+            if (key === 'Escape') {
+              if (e.preventDefault) e.preventDefault()
+              if (e.stopPropagation) e.stopPropagation()
+              closePopover(true)
+              return
+            }
+            if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return
+            var pop = popRef.current
+            if (!pop || typeof pop.querySelectorAll !== 'function') return
+            var nodes = pop.querySelectorAll('button[role="menuitemradio"]:not([disabled]):not([aria-disabled="true"]),button[role="menuitem"]:not([disabled])')
+            if (!nodes || !nodes.length) return
+            if (e.preventDefault) e.preventDefault()
+            var list = Array.prototype.slice.call(nodes)
+            var idx = list.indexOf(document.activeElement)
+            var next = idx
+            if (key === 'ArrowDown') next = idx < 0 ? 0 : (idx + 1) % list.length
+            else if (key === 'ArrowUp') next = idx < 0 ? list.length - 1 : (idx - 1 + list.length) % list.length
+            else if (key === 'Home') next = 0
+            else if (key === 'End') next = list.length - 1
+            if (list[next] && typeof list[next].focus === 'function') list[next].focus()
+          }
+
+          if (!sessionId) return null
+
+          var status = snap.status
+          var data = snap.data
+          var chip = data ? deriveChip(data) : null
+          var locked = (data && data.selection && data.selection.locked) || (data && data.selectable === false) || status === 'locked'
+          var reading = status === 'loading' && !data
+          var failed = status === 'error'
+          var busy = ui.busy !== null
+
+          // ----------------------------------------------------------------
+          // Chip (+ note + retry + live region)
+          // ----------------------------------------------------------------
+          var chipChildren = []
+          if (reading) {
+            chipChildren.push(h(Icon, { name: 'user', size: 14 }))
+            chipChildren.push(h('span', { className: 'ai-idp-chip-soft' }, '身份'))
+            chipChildren.push(h('span', { className: 'ai-idp-chip-val' }, '…'))
+          } else if (failed || !chip) {
+            chipChildren.push(h(Icon, { name: 'warn', size: 14 }))
+            chipChildren.push(h('span', { className: 'ai-idp-chip-soft' }, '身份'))
+            chipChildren.push(h('span', { className: 'ai-idp-chip-val' }, '暂不可用'))
+          } else if (locked) {
+            chipChildren.push(h(Icon, { name: 'lock', size: 14 }))
+            chipChildren.push(h('span', { className: 'ai-idp-chip-soft' }, '身份'))
+            chipChildren.push(h('span', { className: 'ai-idp-chip-val' }, chip.value))
+          } else if (chip.tone === 'error') {
+            chipChildren.push(h(Icon, { name: 'warn', size: 14 }))
+            chipChildren.push(h('span', { className: 'ai-idp-chip-soft' }, '身份'))
+            chipChildren.push(h('span', { className: 'ai-idp-chip-val' }, chip.value))
+          } else {
+            chipChildren.push(h(Icon, { name: 'user', size: 14 }))
+            chipChildren.push(h('span', { className: 'ai-idp-chip-soft' }, '身份'))
+            chipChildren.push(h('span', { className: 'ai-idp-chip-val' }, chip.value))
+            if (!sending) chipChildren.push(h(Icon, { name: 'chevron', size: 12, className: 'ai-idp-chev' }))
+          }
+
+          var chipClass = 'ai-idp-chip'
+          if (chip && !failed && !reading) {
+            if (locked) chipClass += ' is-locked'
+            else if (chip.tone === 'error') chipClass += ' is-error'
+            else if (chip.tone === 'override') chipClass += ' is-override'
+            else if (chip.tone === 'muted') chipClass += ' is-muted'
+          }
+          var tooltip = ''
+          if (reading) tooltip = '正在读取对话身份'
+          else if (failed) tooltip = errorTitle(snap.error) + '：' + errorDetail(snap.error)
+          else if (chip) {
+            if (locked) tooltip = chip.value + ' · 已锁定'
+            else if (chip.tone === 'error') tooltip = errorTitle(chip.error) + '：' + errorDetail(chip.error)
+            else if (chip.note) tooltip = chip.note + ' · 首条消息发送后锁定'
+            else tooltip = '跟随工作区默认 · 首条消息发送后锁定'
+          }
+
+          var chipEl = null
+          if (!locked) {
+            chipEl = h(
+              'button',
+              {
+                type: 'button',
+                ref: chipRef,
+                className: chipClass,
+                'aria-haspopup': 'dialog',
+                'aria-expanded': ui.open ? 'true' : 'false',
+                'aria-controls': ui.open ? POPOVER_ID : undefined,
+                'aria-label': '对话身份：' + (chip ? chip.value : reading ? '正在读取' : '暂不可用'),
+                title: tooltip,
+                disabled: reading || sending,
+                onClick: function () {
+                  if (ui.open) closePopover(true)
+                  else openPopover()
+                },
+                onKeyDown: function (e) {
+                  if (e && e.key === 'Escape' && ui.open) {
+                    if (e.preventDefault) e.preventDefault()
+                    closePopover(true)
+                  }
+                },
+              },
+              chipChildren
+            )
+          } else {
+            chipEl = h(
+              'span',
+              {
+                ref: chipRef,
+                className: chipClass,
+                title: tooltip,
+                'aria-label': '对话身份：' + (chip ? chip.value : '') + '，已锁定',
+              },
+              chipChildren
+            )
+          }
+
+          var noteEl = null
+          if (!failed && !reading && chip && chip.note && !locked) {
+            noteEl = h('span', { className: 'ai-idp-note' + (chip.tone === 'error' ? ' is-error' : '') }, chip.note)
+          } else if (failed && !ui.open) {
+            noteEl = h('span', { className: 'ai-idp-note is-error', role: 'status' }, '请重新读取')
+          }
+
+          var retryEl = null
+          if ((failed || (chip && chip.tone === 'error' && chip.error && (chip.error.code === 'STATE_IO_ERROR' || chip.error.retryable))) && !ui.open) {
+            retryEl = h(
+              'button',
+              {
+                type: 'button',
+                className: 'ai-idp-retry',
+                disabled: busy,
+                onClick: function () { doFetch(true) },
+              },
+              '重新读取'
+            )
+          }
+
+          var liveEl = h(
+            'span',
+            { className: 'ai-idp-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' },
+            ui.notice || ''
+          )
+
+          var wrapper = h(
+            'span',
+            { className: 'ai-idp-root', ref: rootRef },
+            chipEl,
+            noteEl,
+            retryEl,
+            liveEl
+          )
+
+          // ----------------------------------------------------------------
+          // Portal popover
+          // ----------------------------------------------------------------
+          var popEl = null
+          if (ui.open) {
+            var body = null
+            var selectionError = data && data.selection && data.selection.error ? data.selection.error : null
+            var alertErr = ui.saveError || (failed ? snap.error : null) || selectionError
+            var header = null
+            var footer = null
+
+            if (ui.view === 'main') {
+              header = h(
+                'header',
+                { className: 'ai-idp-header' },
+                h(
+                  'div',
+                  { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '对话身份'),
+                  h('div', { className: 'ai-idp-subtitle' }, '默认跟随工作区，发送首条消息后锁定')
+                ),
+                h('span', { className: 'ai-idp-badge' }, data ? workspaceBadge(data) : '读取中')
+              )
+              if (failed || reading) {
+                body = failed
+                  ? h(
+                      'div',
+                      {},
+                      h(AlertBlock, { error: snap.error, allowRetry: true, busy: busy, onRetry: function () { doFetch(true) } })
+                    )
+                  : h('div', { className: 'ai-idp-loading' }, '正在读取对话身份…')
+              } else if (data) {
+                var cur = currentChecked(data)
+                var ws = data.workspace || {}
+                var items = []
+
+                // Group: 工作区
+                items.push(h('div', { key: 'gl-ws', className: 'ai-idp-group', role: 'presentation' }, '工作区'))
+                items.push(
+                  h(
+                    'button',
+                    {
+                      key: 'item-workspace',
+                      type: 'button',
+                      role: 'menuitemradio',
+                      'aria-checked': cur.kind === 'workspace' ? 'true' : 'false',
+                      className: 'ai-idp-item',
+                      disabled: busy || sending,
+                      'aria-disabled': busy || sending ? 'true' : undefined,
+                      onClick: function () { selectChoice({ mode: 'workspace' }, '已改为跟随工作区') },
+                    },
+                    h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'workspace', size: 14 })),
+                    h(
+                      'span',
+                      { className: 'ai-idp-body' },
+                      h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '跟随工作区')),
+                      h('span', { className: 'ai-idp-desc' }, defaultDescription(data))
+                    ),
+                    h(
+                      'span',
+                      { className: 'ai-idp-trail' },
+                      cur.kind === 'workspace' ? h('span', { className: 'ai-idp-tag' }, '当前') : null,
+                      cur.kind === 'workspace' ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null
+                    )
+                  )
+                )
+
+                // Group: 已有身份
+                items.push(h('div', { key: 'gl-id', className: 'ai-idp-group', role: 'presentation' }, '已有身份'))
+                var list = (data.identities && data.identities.items) || []
+                for (var i = 0; i < list.length; i++) {
+                  ;(function (it) {
+                    var active = cur.kind === 'identity' && cur.id === it.id
+                    var hue = typeof it.hue === 'number' ? it.hue : 210
+                    var avatarStyle = {
+                      color: 'hsl(' + hue + ', 60%, 78%)',
+                      background: 'hsla(' + hue + ', 55%, 60%, .14)',
+                      borderColor: 'hsla(' + hue + ', 55%, 65%, .2)',
+                    }
+                    items.push(
+                      h(
+                        'button',
+                        {
+                          key: 'id-' + it.id,
+                          type: 'button',
+                          role: 'menuitemradio',
+                          'aria-checked': active ? 'true' : 'false',
+                          className: 'ai-idp-item',
+                          disabled: busy || sending,
+                          'aria-disabled': busy || sending ? 'true' : undefined,
+                          onClick: function () { selectChoice({ mode: 'identity', identityId: it.id }, '已选择身份：' + (it.name || it.id)) },
+                        },
+                        h('span', { className: 'ai-idp-avatar', style: avatarStyle, 'aria-hidden': 'true' }, firstChar(it.name || it.id)),
+                        h(
+                          'span',
+                          { className: 'ai-idp-body' },
+                          h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, it.name || it.id)),
+                          it.summary ? h('span', { className: 'ai-idp-desc' }, it.summary) : null
+                        ),
+                        h('span', { className: 'ai-idp-trail' }, active ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
+                      )
+                    )
+                  })(list[i])
+                }
+                var invalidList = (data.identities && data.identities.invalid) || []
+                for (var j = 0; j < invalidList.length; j++) {
+                  ;(function (iv) {
+                    items.push(
+                      h(
+                        'button',
+                        {
+                          key: 'id-bad-' + iv.id,
+                          type: 'button',
+                          role: 'menuitemradio',
+                          'aria-checked': 'false',
+                          'aria-disabled': 'true',
+                          disabled: true,
+                          className: 'ai-idp-item',
+                        },
+                        h('span', { className: 'ai-idp-avatar', 'aria-hidden': 'true' }, '!'),
+                        h(
+                          'span',
+                          { className: 'ai-idp-body' },
+                          h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, iv.id)),
+                          h('span', { className: 'ai-idp-desc' }, '身份记录损坏，不可用')
+                        ),
+                        h('span', { className: 'ai-idp-trail' }, h('span', { className: 'ai-idp-tag is-warn' }, '不可用'))
+                      )
+                    )
+                  })(invalidList[j])
+                }
+
+                items.push(
+                  h(
+                    'button',
+                    {
+                      key: 'item-new',
+                      type: 'button',
+                      role: 'menuitem',
+                      className: 'ai-idp-item ai-idp-new',
+                      disabled: busy || sending,
+                      'aria-disabled': busy || sending ? 'true' : undefined,
+                      onClick: function () {
+                        setForm({ slug: '', name: '', bio: '' })
+                        setUi(function (u) { return Object.assign({}, u, { view: 'create', formErr: null, saveError: null, busy: null }) })
+                      },
+                    },
+                    h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'plus', size: 14 })),
+                    h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '新建身份…'))),
+                    h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
+                  )
+                )
+
+                items.push(h('div', { key: 'sep', className: 'ai-idp-sep', role: 'presentation' }))
+
+                items.push(
+                  h(
+                    'button',
+                    {
+                      key: 'item-none',
+                      type: 'button',
+                      role: 'menuitemradio',
+                      'aria-checked': cur.kind === 'none' ? 'true' : 'false',
+                      className: 'ai-idp-item',
+                      disabled: busy || sending,
+                      'aria-disabled': busy || sending ? 'true' : undefined,
+                      onClick: function () { selectChoice({ mode: 'none' }, '本次对话不启用身份') },
+                    },
+                    h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'none', size: 14 })),
+                    h(
+                      'span',
+                      { className: 'ai-idp-body' },
+                      h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '不启用')),
+                      h('span', { className: 'ai-idp-desc' }, '本次对话不注入人格，也不回落工作区')
+                    ),
+                    h('span', { className: 'ai-idp-trail' }, cur.kind === 'none' ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
+                  )
+                )
+
+                items.push(
+                  h(
+                    'button',
+                    {
+                      key: 'item-anchor',
+                      type: 'button',
+                      role: 'menuitem',
+                      className: 'ai-idp-item',
+                      disabled: busy || sending,
+                      'aria-disabled': busy || sending ? 'true' : undefined,
+                      onClick: function () {
+                        setUi(function (u) { return Object.assign({}, u, { view: 'anchor', formErr: null, saveError: null }) })
+                        doFetch(false)
+                      },
+                    },
+                    h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'history', size: 14 })),
+                    h(
+                      'span',
+                      { className: 'ai-idp-body' },
+                      h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '接续旧对话…')),
+                      h('span', { className: 'ai-idp-desc' }, '继承身份并记录锚点，不迁移聊天记录')
+                    ),
+                    h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
+                  )
+                )
+
+                body = h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '身份选项' }, items)
+              }
+              footer = h(
+                'footer',
+                { className: 'ai-idp-footer' },
+                h(Icon, { name: 'info', size: 12 }),
+                h('span', {}, '优先级：本次显式选择 > 工作区映射 > 不注入。改工作区不会覆盖已做的显式选择。')
+              )
+            } else if (ui.view === 'anchor') {
+              header = h(
+                'header',
+                { className: 'ai-idp-header' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'ai-idp-back',
+                    'aria-label': '返回身份选项',
+                    onClick: function () { setUi(function (u) { return Object.assign({}, u, { view: 'main', saveError: null, busy: null }) }) },
+                  },
+                  h(Icon, { name: 'back', size: 14 })
+                ),
+                h(
+                  'div',
+                  { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '接续旧对话'),
+                  h('div', { className: 'ai-idp-subtitle' }, '只继承旧对话的身份并记录锚点，不迁移聊天记录')
+                )
+              )
+              if (failed || reading) {
+                body = failed
+                  ? h(AlertBlock, { error: snap.error, allowRetry: true, busy: busy, onRetry: function () { doFetch(true) } })
+                  : h('div', { className: 'ai-idp-loading' }, '正在读取旧对话锚点…')
+              } else if (data) {
+                var anchors = data.anchors || []
+                if (!anchors.length) {
+                  body = h('div', { className: 'ai-idp-empty', role: 'status' }, '暂无已绑定旧会话')
+                } else {
+                  var curA = currentChecked(data)
+                  var rows = anchors.map(function (a) {
+                    var stale = a.status !== 'ok' || a.identityKnown === false
+                    var name = a.identityName || a.identityId || '未知身份'
+                    var title = a.title || a.label || a.shortId || a.anchorId
+                    var reasonText = '锚点不可用'
+                    if (a.reason && a.reason.code === 'ANCHOR_IDENTITY_MISSING') reasonText = '原身份已删除'
+                    else if (a.reason && a.reason.code === 'ANCHOR_IDENTITY_CONFLICT') reasonText = '接续身份冲突'
+                    else if (!a.identityKnown) reasonText = '原身份已删除'
+                    var checked = !stale && curA.kind === 'anchor' && curA.anchorId === a.anchorId
+                    return h(
+                      'button',
+                      {
+                        key: 'anchor-' + a.anchorId,
+                        type: 'button',
+                        role: 'menuitemradio',
+                        'aria-checked': checked ? 'true' : 'false',
+                        'aria-disabled': stale || busy || sending ? 'true' : undefined,
+                        disabled: stale || busy || sending,
+                        className: 'ai-idp-item ai-idp-anchor',
+                        onClick: stale
+                          ? undefined
+                          : function () {
+                              selectChoice({ mode: 'identity', identityId: a.identityId, anchorId: a.anchorId }, '已接续旧对话的身份：' + name)
+                            },
+                      },
+                      h('span', { className: 'ai-idp-avatar', 'aria-hidden': 'true' }, firstChar(name)),
+                      h(
+                        'span',
+                        { className: 'ai-idp-body' },
+                        h(
+                          'span',
+                          { className: 'ai-idp-line' },
+                          h('span', { className: 'ai-idp-item-title ai-idp-anchor-title' }, title),
+                          a.time ? h('time', { className: 'ai-idp-anchor-time', dateTime: a.time }, formatTime(a.time)) : null
+                        ),
+                        h(
+                          'span',
+                          { className: 'ai-idp-anchor-meta' },
+                          h('span', { className: 'ai-idp-mini' }, name),
+                          h('span', {}, stale ? reasonText : '身份锚点可用')
+                        ),
+                        stale && a.reason && a.reason.message
+                          ? h('span', { className: 'ai-idp-anchor-reason' }, String(a.reason.message))
+                          : stale
+                            ? h('span', { className: 'ai-idp-anchor-reason' }, '这条旧对话的锚点已不可用，无法接续。')
+                            : null,
+                        !stale && a.anchorId ? h('span', { className: 'ai-idp-anchor-reason' }, '锚点 ' + String(a.shortId || a.anchorId)) : null
+                      ),
+                      h(
+                        'span',
+                        { className: 'ai-idp-trail' },
+                        stale ? h('span', { className: 'ai-idp-tag is-warn' }, reasonText) : checked ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : h(Icon, { name: 'right', size: 13 })
+                      )
+                    )
+                  })
+                  body = h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '可接续的旧对话' }, rows)
+                }
+              }
+              footer = h(
+                'footer',
+                { className: 'ai-idp-footer' },
+                h(Icon, { name: 'info', size: 12 }),
+                h('span', {}, '新会话只继承身份并保存 anchor_id；不会复制旧聊天记录。按锚点过滤记忆需 provider 另行支持。')
+              )
+            } else {
+              // create view
+              header = h(
+                'header',
+                { className: 'ai-idp-header' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'ai-idp-back',
+                    'aria-label': '返回身份选项',
+                    disabled: ui.busy === 'create',
+                    onClick: function () { setUi(function (u) { return Object.assign({}, u, { view: 'main', formErr: null, saveError: null, busy: null }) }) },
+                  },
+                  h(Icon, { name: 'back', size: 14 })
+                ),
+                h(
+                  'div',
+                  { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '新建身份'),
+                  h('div', { className: 'ai-idp-subtitle' }, '先建立最小档案，创建后自动选中')
+                )
+              )
+              var formErr = ui.formErr
+              body = h(
+                'form',
+                { className: 'ai-idp-form', onSubmit: submitCreate, noValidate: true },
+                h(
+                  'label',
+                  { className: 'ai-idp-field' },
+                  h('span', { className: 'ai-idp-field-label' }, h('span', {}, 'Slug'), h('span', {}, '唯一标识 · 可选')),
+                  h('input', {
+                    className: 'ai-idp-input',
+                    name: 'slug',
+                    type: 'text',
+                    autoComplete: 'off',
+                    spellCheck: 'false',
+                    placeholder: '例如：reviewer（留空则由名字生成）',
+                    value: form.slug,
+                    disabled: ui.busy === 'create',
+                    'aria-invalid': formErr && formErr.field === 'slug' ? 'true' : undefined,
+                    onChange: function (e) { var v = e.target.value; setForm(function (f) { return Object.assign({}, f, { slug: v }) }) },
+                  }),
+                  h('span', { className: 'ai-idp-hint' }, '仅小写字母、数字和连字符；留空时由名字生成')
+                ),
+                h(
+                  'label',
+                  { className: 'ai-idp-field' },
+                  h('span', { className: 'ai-idp-field-label' }, h('span', {}, '名字'), h('span', {}, '显示名称 · 必填')),
+                  h('input', {
+                    className: 'ai-idp-input',
+                    name: 'name',
+                    type: 'text',
+                    autoComplete: 'off',
+                    placeholder: '例如：远',
+                    value: form.name,
+                    disabled: ui.busy === 'create',
+                    'aria-invalid': formErr && formErr.field === 'name' ? 'true' : undefined,
+                    onChange: function (e) { var v = e.target.value; setForm(function (f) { return Object.assign({}, f, { name: v }) }) },
+                  })
+                ),
+                h(
+                  'label',
+                  { className: 'ai-idp-field' },
+                  h('span', { className: 'ai-idp-field-label' }, h('span', {}, '简介'), h('span', {}, '可选')),
+                  h('input', {
+                    className: 'ai-idp-input',
+                    name: 'bio',
+                    type: 'text',
+                    autoComplete: 'off',
+                    placeholder: '一句话说明这个身份的专长',
+                    value: form.bio,
+                    disabled: ui.busy === 'create',
+                    onChange: function (e) { var v = e.target.value; setForm(function (f) { return Object.assign({}, f, { bio: v }) }) },
+                  })
+                ),
+                formErr
+                  ? h('div', { className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(formErr))
+                  : null,
+                h(
+                  'div',
+                  { className: 'ai-idp-actions' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'ai-idp-btn',
+                      disabled: ui.busy === 'create',
+                      onClick: function () { setUi(function (u) { return Object.assign({}, u, { view: 'main', formErr: null, saveError: null, busy: null }) }) },
+                    },
+                    '取消'
+                  ),
+                  h(
+                    'button',
+                    { type: 'submit', className: 'ai-idp-btn ai-idp-btn-primary', disabled: ui.busy === 'create' || sending },
+                    ui.busy === 'create' ? '创建中…' : '创建并使用'
+                  )
+                )
+              )
+              footer = h(
+                'footer',
+                { className: 'ai-idp-footer' },
+                h(Icon, { name: 'info', size: 12 }),
+                h('span', {}, '新建后自动设为本次对话的待生效身份；首条消息发送前仍可更改。')
+              )
+            }
+
+            var popChildren = []
+            if (alertErr && !(ui.view === 'main' && failed && !data)) {
+              popChildren.push(h(AlertBlock, { key: 'alert', error: alertErr }))
+            }
+            if (header) popChildren.push(header)
+            if (body) popChildren.push(body)
+            if (ui.busy === 'save') popChildren.push(h('div', { className: 'ai-idp-loading', role: 'status' }, '保存中…'))
+            if (footer) popChildren.push(footer)
+
+            popEl = h(
+              'div',
+              {
+                id: POPOVER_ID,
+                ref: popRef,
+                className: 'ai-idp-pop',
+                role: 'dialog',
+                'aria-label': '选择对话身份',
+                'aria-modal': 'false',
+                'data-view': ui.view,
+                style: { left: pos.left + 'px', top: pos.top + 'px', width: pos.width + 'px' },
+                onKeyDown: onPopKeyDown,
+              },
+              popChildren
+            )
+          }
+
+          var portalTarget = typeof document !== 'undefined' && document.body ? document.body : null
+          var popRendered = null
+          if (popEl) {
+            if (portalTarget && ReactDOM && typeof ReactDOM.createPortal === 'function') {
+              popRendered = ReactDOM.createPortal(popEl, portalTarget)
+            } else {
+              popRendered = popEl
+            }
+          }
+
+          return h(React.Fragment, null, wrapper, popRendered)
+        }
+
+        function recapKey(data) {
+          return data ? String(data.sessionId || '') + '|' + String(data.selectable) : 'none'
+        }
+
+        // ------------------------------------------------------------------
+        // Plugin surface
+        // ------------------------------------------------------------------
+        var exportsObject = {
+          inject: ['slots', 'connection'],
+          apply: function apply(ctx) {
+            if (!ctx || !ctx.slots || typeof ctx.slots.inject !== 'function' || typeof ctx.slots.register !== 'function') {
+              warn('slots service is unavailable; identity picker is not registered.')
+              return
+            }
+            try {
+              ctx.slots.inject(SLOT, function () {
+                try {
+                  return ctx.slots.register(
+                    {
+                      name: SLOT,
+                      id: SLOT_ID,
+                      order: 100,
+                      label: '身份',
+                      inject: function (sessionId) {
+                        var rpc = null
+                        try {
+                          if (ctx.connection && ctx.connection.rpc) rpc = ctx.connection.rpc
+                        } catch (ignored) {
+                          rpc = null
+                        }
+                        return { sessionId: sessionId, rpc: rpc }
+                      },
+                    },
+                    IdentityPicker
+                  )
+                } catch (error) {
+                  warn('identity picker slot registration failed', error)
+                  return function () {}
+                }
+              })
+            } catch (error) {
+              warn('cannot wait for ' + SLOT, error)
+            }
+          },
+        }
+        try {
+          Object.defineProperty(exportsObject, '__test', {
+            enumerable: false,
+            configurable: false,
+            writable: false,
+            value: {
+              deriveChip: deriveChip,
+              errorTitle: errorTitle,
+              errorDetail: errorDetail,
+              formatTime: formatTime,
+              firstChar: firstChar,
+              computePos: computePos,
+              workspaceBadge: workspaceBadge,
+              defaultDescription: defaultDescription,
+              currentChecked: currentChecked,
+              slot: SLOT,
+              slotId: SLOT_ID,
+              rpcChannel: RPC_CHANNEL,
+              styleId: STYLE_ID,
+            },
+          })
+        } catch (ignored) {
+          /* test hook is optional */
+        }
+        return exportsObject
+      },
+    })
+  } catch (error) {
+    try {
+      if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+        console.warn('[agent-identity] client bundle load failed:', error)
+      }
+    } catch (ignoredOuter) {
+      /* nothing left to contain */
+    }
+  }
+})()

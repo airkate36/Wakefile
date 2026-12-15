@@ -24,6 +24,7 @@ import {
 } from "../choice.js";
 import { recallForWake } from "../provider/index.js";
 import type { WakeResult } from "../types.js";
+import { IdentityRpcService, mountIdentityRpc } from "./identity-rpc.js";
 
 /**
  * DSH host adapter (v0.2.0).
@@ -78,6 +79,15 @@ export interface HostContextLike {
   workingDirectory?: {
     ensure(agent: unknown, signal?: AbortSignal): Promise<string>;
   };
+  /**
+   * Cordis service injection (optional in tests). The P3-beta RPC channel is
+   * registered inside `ctx.inject(['connection','webServer'], ...)` without
+   * changing the plugin's static `inject` list, so a deployment without those
+   * services keeps its wake/adapter behavior unchanged.
+   */
+  inject?(services: string[], callback: (sub: any) => unknown): unknown;
+  /** DSH agent registry (`ctx.agents.get(sessionId)`); optional in tests. */
+  agents?: { get(id: string): unknown };
 }
 
 export interface AgentLike {
@@ -1277,4 +1287,73 @@ export function apply(
       }
     };
   });
+
+  // -------------------------------------------------------------------------
+  // P3-beta: Host RPC for the new-session Identity Picker (Client half in
+  // `client/client.js`). Registered through a private `ctx.inject` so a Host
+  // without the `connection` / `webServer` services keeps working unchanged;
+  // failures are logged and never reach the wake/adapter paths above.
+  // -------------------------------------------------------------------------
+  try {
+    if (typeof ctx.inject !== "function") {
+      console.warn(
+        `${LOG_PREFIX} ctx.inject is unavailable; identity picker RPC is not registered.`
+      );
+    } else {
+      const rpcService = new IdentityRpcService({
+        config,
+        getAgent: (sessionId) => ctx.agents?.get(sessionId),
+        resolveWorkspace: {
+          mapped: () =>
+            !!config.identityByWorkspace && Object.keys(config.identityByWorkspace).length > 0,
+          match: (workspacePath) => matchWorkspaceIdentity(config, workspacePath),
+          fallbackSlug: () => {
+            const paths = selectorPaths(config);
+            if (config.identityDir) return path.resolve(config.identityDir);
+            if (config.identity) return config.identity;
+            const available = listIdentities(paths.identitiesDir);
+            return available.length === 1 ? available[0]! : null;
+          },
+          ensure: async (agent, signal) => {
+            const workingDirectory = ctx.workingDirectory;
+            if (!workingDirectory || typeof workingDirectory.ensure !== "function") {
+              throw new Error("workingDirectory service is unavailable");
+            }
+            return workingDirectory.ensure(agent, signal);
+          },
+        },
+        warn: (message) => console.warn(`${LOG_PREFIX} ${message}`),
+      });
+      ctx.inject(["connection", "webServer"], (sub: any) => {
+        try {
+          const mounted = mountIdentityRpc({
+            connection: sub,
+            service: rpcService,
+            logWarn: (message) => console.warn(`${LOG_PREFIX} ${message}`),
+          });
+          if (mounted.registered && mounted.dispose && sub && typeof sub.effect === "function") {
+            // `rpc.handle` already wires its own effect on the sub-context in
+            // 0.3.0-rc.2; chaining the returned disposer through `sub.effect`
+            // additionally covers carriers whose handle only returns a plain
+            // disposer. Disposal is idempotent on the DSH side.
+            sub.effect(() => () => {
+              try {
+                Promise.resolve(mounted.dispose!()).catch(() => {});
+              } catch {
+                /* disposal is best-effort */
+              }
+            });
+          }
+        } catch (error) {
+          console.warn(
+            `${LOG_PREFIX} identity picker RPC registration failed: ${errorMessage(error)}`
+          );
+        }
+      });
+    }
+  } catch (error) {
+    console.warn(
+      `${LOG_PREFIX} identity picker RPC setup failed: ${errorMessage(error)}`
+    );
+  }
 }

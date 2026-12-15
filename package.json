@@ -1,6 +1,6 @@
 {
   "name": "agent-identity",
-  "version": "0.3.0-alpha",
+  "version": "0.3.0-beta",
   "description": "File-first identity layer for AI agents: identity card, persona blocks, wake and pluggable memory providers.",
   "type": "module",
   "bin": {
@@ -8,16 +8,26 @@
   },
   "exports": {
     ".": "./dist/src/dsh/index.js",
+    "./client": "./client/client.js",
     "./locale/*.json": "./dsh/locale/*.json",
     "./icon": "./dsh/icon.svg"
   },
   "files": [
     "dist/src",
+    "client",
     "dsh",
     "README.md",
     "LICENSE"
   ],
   "dsh": {
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-connection"
+      ]
+    },
     "bundle": {
       "patch": "./dsh/cordis.patch.yml"
     }

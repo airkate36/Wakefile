@@ -1,0 +1,1126 @@
+import fs from "node:fs";
+import path from "node:path";
+import { resolvePaths } from "../config.js";
+import {
+  clearPendingChoice,
+  getSessionChoiceState,
+  isRetryableStateError,
+  listChoiceIdentities,
+  listRecentAnchors,
+  loadChoiceIdentity,
+  readPendingChoice,
+  toChoiceProblem,
+  validateChoice,
+  writePendingChoice,
+  type ChoiceIdentitySummary,
+  type ChoiceProblem,
+  type PendingChoice,
+  type RecentAnchor,
+  type SessionChoiceState,
+} from "../choice.js";
+import { AgentIdentityError, isAgentIdentityError } from "../errors.js";
+import { isValidSlug } from "../identity.js";
+import { loadPersona } from "../persona.js";
+import { uuidv7 } from "../util/uuid.js";
+import type { AgentIdentityPluginConfig } from "./index.js";
+
+/**
+ * P3-beta Host RPC layer for the new-session Identity Picker.
+ *
+ * Pure, runtime-agnostic logic: the DSH adapter ({@link mountIdentityRpc})
+ * wires it to `connection.rpc.handle('/agent-identity', handler)`; tests drive
+ * {@link IdentityRpcService.call} directly.
+ *
+ * Security invariants:
+ *  - Every request is validated for shape before any I/O. Unknown endpoints and
+ *    unknown payload fields are rejected with `INVALID_ARGS`.
+ *  - The Client only ever sends `sessionId` plus identity/anchor ids. It never
+ *    sends a workspace path or cwd: the workspace default always comes from
+ *    `resolveWorkspace` (Host-side `workingDirectory.ensure`).
+ *  - Identity ids are slugs only (`[a-z0-9][a-z0-9-]{0,47}`). Path-like ids
+ *    (`a/b`, `..`, absolute paths) are rejected before they reach choice.ts,
+ *    whose CLI-oriented `validateChoice` would accept explicit paths.
+ *  - Nothing here reads or writes DSH session events, profile files or any
+ *    file outside the plugin's own stateDir / identitiesDir.
+ */
+
+export const RPC_CHANNEL = "/agent-identity";
+
+export const RPC_ENDPOINTS = ["state", "select", "createIdentity"] as const;
+export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number];
+
+const RPC_METHODS = new Set<string>(RPC_ENDPOINTS);
+
+export interface RpcError {
+  code: string;
+  message: string;
+  details: object;
+}
+
+export type RpcResult<T = unknown> =
+  | { ok: true; value: T }
+  | { ok: false; error: RpcError };
+
+export type RpcHandler = (
+  endpoint: string,
+  payload: unknown,
+  signal: AbortSignal
+) => Promise<RpcResult>;
+
+/** How the Host resolves the workspace default for one agent. */
+export interface RpcWorkspaceResolver {
+  /** Resolve the workspace path for `agent`; may throw. */
+  ensure(agent: unknown, signal: AbortSignal): Promise<string>;
+  /** Map a workspace path to an identity slug/path per config; null when unmapped. */
+  match(workspacePath: string): string | null;
+  /** Fallback used when no identityByWorkspace map is configured (legacy single/configured identity). */
+  fallbackSlug(): string | null;
+  /** True when the config has an identityByWorkspace map (workspace path is consulted). */
+  mapped(): boolean;
+}
+
+export interface IdentityRpcServiceOptions {
+  config: AgentIdentityPluginConfig;
+  /** Return the live DSH agent for a session id (normally `ctx.agents.get(id)`). */
+  getAgent(sessionId: string): unknown;
+  resolveWorkspace: RpcWorkspaceResolver;
+  /** Optional logger; defaults to console.warn with the plugin prefix. */
+  warn?: (message: string) => void;
+  /** Optional clock for deterministic tests. */
+  now?: () => Date;
+}
+
+// ---------------------------------------------------------------------------
+// Payload validation helpers (pure)
+// ---------------------------------------------------------------------------
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function invalidArgs(message: string): AgentIdentityError {
+  return new AgentIdentityError("INVALID_ARGS", message);
+}
+
+function assertOnlyKeys(
+  obj: Record<string, unknown>,
+  allowed: readonly string[],
+  what: string
+): void {
+  const set = new Set(allowed);
+  for (const key of Object.keys(obj)) {
+    if (!set.has(key)) {
+      throw invalidArgs(`${what} has unknown field: ${key}`);
+    }
+  }
+}
+
+function requireSessionId(payload: Record<string, unknown>): string {
+  const sessionId = payload["sessionId"];
+  if (typeof sessionId !== "string" || sessionId.trim() === "") {
+    throw invalidArgs("sessionId must be a non-empty string.");
+  }
+  if (sessionId.length > 512) {
+    throw invalidArgs("sessionId is too long.");
+  }
+  // Session ids are opaque to the Client; a path separator or control
+  // character can never be a legitimate DSH session id. Reject before any
+  // filesystem use.
+  if (
+    sessionId.includes("\0") ||
+    sessionId.includes("/") ||
+    sessionId.includes("\\") ||
+    sessionId === "." ||
+    sessionId === ".."
+  ) {
+    throw invalidArgs("sessionId must not contain path separators.");
+  }
+  return sessionId;
+}
+
+function requireSlug(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw invalidArgs(`${field} must be a non-empty slug.`);
+  }
+  // No trim: a slug with surrounding whitespace is invalid, not silently fixed.
+  if (!isValidSlug(value)) {
+    throw invalidArgs(
+      `${field} must match [a-z0-9][a-z0-9-]{0,47}; paths and arbitrary strings are not allowed.`
+    );
+  }
+  return value;
+}
+
+function requireName(value: unknown): string {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw invalidArgs("name must be a non-empty string.");
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > 120) throw invalidArgs("name must be at most 120 characters.");
+  return trimmed;
+}
+
+function optionalBio(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw invalidArgs("bio must be a string when provided.");
+  const trimmed = value.trim();
+  if (trimmed.length > 500) throw invalidArgs("bio must be at most 500 characters.");
+  return trimmed === "" ? undefined : trimmed;
+}
+
+/**
+ * Derive an identity slug from a display name. Rule family matches the CLI
+ * `init` slug grammar (`[a-z0-9][a-z0-9-]{0,47}`): lowercase ASCII letters and
+ * digits survive, every other run becomes `-`, leading/trailing `-` removed,
+ * truncated to 48 chars. Returns null if nothing usable remains (the caller
+ * then requires an explicit slug).
+ */
+export function slugifyName(name: string): string | null {
+  if (typeof name !== "string") return null;
+  const slug = name
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48)
+    .replace(/-+$/g, "");
+  if (slug === "" || !isValidSlug(slug)) return null;
+  return slug;
+}
+
+// ---------------------------------------------------------------------------
+// Client-facing shapes
+// ---------------------------------------------------------------------------
+
+export interface ClientErrorShape {
+  code: string;
+  message: string;
+  /** Which part of the selection is at fault; the Client picks copy from it. */
+  field: "identity" | "anchor" | "workspace" | "pending" | "request";
+  retryable: boolean;
+}
+
+export interface ClientIdentity {
+  id: string;
+  name: string | null;
+  /** One-line intro: identity.description, else the first persona line; null = omit. */
+  summary: string | null;
+  /** Deterministic avatar hue (0-359) derived from the id, for the Client's glyph tint. */
+  hue: number;
+}
+
+export interface ClientInvalidIdentity {
+  id: string;
+  error: { code: string; message: string };
+}
+
+export interface ClientIdentityList {
+  items: ClientIdentity[];
+  invalid: ClientInvalidIdentity[];
+}
+
+export interface ClientAnchor {
+  anchorId: string;
+  identityId: string;
+  identityName: string | null;
+  identityKnown: boolean;
+  /** Bound time (ISO-8601 from the alpha lock record). */
+  time: string;
+  /** Short session identifier for degraded display when no title exists. */
+  shortId: string;
+  /** Alpha's label; kept for degraded views. */
+  label: string;
+  /** Reserved: null today (no DSH session-title source on the Host side). */
+  title: string | null;
+  status: "ok" | "stale";
+  reason: { code: string; message: string } | null;
+}
+
+export interface ClientSelection {
+  /** What the session's *effective* selection is right now. */
+  source: "locked" | "pending" | "workspace" | "none" | "invalid";
+  mode: "identity" | "none" | null;
+  identityId: string | null;
+  identityName: string | null;
+  anchorId: string | null;
+  anchorStatus: "ok" | "stale" | "missing" | null;
+  lockSource: "explicit" | "workspace" | "legacy" | null;
+  locked: boolean;
+  boundAt: string | null;
+  selectedAt: string | null;
+  error: ClientErrorShape | null;
+}
+
+export interface ClientWorkspaceDefault {
+  /** True when this workspace has a mapping (or the legacy configured default). */
+  mapped: boolean;
+  /** Raw configured slug/path, present even when its identity is missing. */
+  slug: string | null;
+  identityId: string | null;
+  identityName: string | null;
+  valid: boolean;
+  error: ClientErrorShape | null;
+}
+
+export interface ClientState {
+  sessionId: string;
+  /** False once the session is locked (read-only; the hero normally unmounts). */
+  selectable: boolean;
+  selection: ClientSelection;
+  workspace: ClientWorkspaceDefault;
+  /** True when an explicit identity differs from a valid workspace default. */
+  overridesWorkspace: boolean;
+  /** True when an explicit pending identity should be emphasized (blue). */
+  emphasized: boolean;
+  identities: ClientIdentityList;
+  anchors: ClientAnchor[];
+  /** Present only in the createIdentity response: the slug just created. */
+  createdIdentityId?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function errorFieldFor(code: string): ClientErrorShape["field"] {
+  if (
+    code === "ANCHOR_UNAVAILABLE" ||
+    code === "ANCHOR_IDENTITY_MISSING" ||
+    code === "ANCHOR_IDENTITY_CONFLICT"
+  ) {
+    return "anchor";
+  }
+  if (code === "PENDING_INVALID") return "pending";
+  if (code === "IDENTITY_NOT_FOUND" || code === "IDENTITY_INVALID") return "identity";
+  return "request";
+}
+
+function toClientError(error: unknown, fieldOverride?: ClientErrorShape["field"]): ClientErrorShape {
+  // choice.ts returns plain `ChoiceProblem` objects inside its state union
+  // (`{code, message}`), not Error instances — accept both that and thrown
+  // AgentIdentityError / unknown values.
+  if (isAgentIdentityError(error)) {
+    return {
+      code: error.code,
+      message: error.message,
+      field: fieldOverride ?? errorFieldFor(error.code),
+      retryable: error.code === "STATE_IO_ERROR",
+    };
+  }
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    !(error instanceof Error) &&
+    typeof (error as { code?: unknown }).code === "string" &&
+    typeof (error as { message?: unknown }).message === "string"
+  ) {
+    const p = error as ChoiceProblem;
+    return {
+      code: p.code,
+      message: p.message,
+      field: fieldOverride ?? errorFieldFor(p.code),
+      retryable: p.code === "STATE_IO_ERROR",
+    };
+  }
+  const problem = toChoiceProblem(error);
+  return {
+    code: problem.code,
+    message: problem.message,
+    field: fieldOverride ?? errorFieldFor(problem.code),
+    retryable: problem.code === "STATE_IO_ERROR",
+  };
+}
+
+function rpcFailure(error: unknown): RpcError {
+  if (isAgentIdentityError(error)) {
+    const details: Record<string, unknown> = { field: errorFieldFor(error.code) };
+    if (error.details !== undefined) details["cause"] = error.details;
+    return { code: error.code, message: error.message, details };
+  }
+  const problem = toChoiceProblem(error);
+  return {
+    code: problem.code,
+    message: problem.message,
+    details: { field: errorFieldFor(problem.code) },
+  };
+}
+
+function hueOf(id: string): number {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) {
+    h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  }
+  return h % 360;
+}
+
+function shortId(sessionId: string): string {
+  return sessionId.length > 10 ? `${sessionId.slice(0, 8)}…` : sessionId;
+}
+
+function clip(text: string, max = 96): string {
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
+/**
+ * First descriptive line of persona text. Markdown headings and empty lines
+ * are skipped; a list bullet or quote marker is stripped. Returns null when
+ * the persona carries nothing but headings — the Client then omits the line
+ * instead of showing fabricated placeholder copy.
+ */
+function firstMeaningfulLine(text: string): string | null {
+  for (const raw of text.split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    if (trimmed === "") continue;
+    if (trimmed.startsWith("#")) continue;
+    const line = trimmed.replace(/^[-*+]\s+/, "").replace(/^>\s*/, "").trim();
+    if (line === "") continue;
+    return clip(line);
+  }
+  return null;
+}
+
+/**
+ * One-line intro for an identity: `identity.json`'s `description` when set
+ * (written by the "新建身份" form's optional bio), else the first descriptive
+ * line of the loaded persona. Null when neither yields anything.
+ */
+function summaryOf(
+  identityDir: string,
+  description: string | undefined,
+  persona: string[] | undefined
+): string | null {
+  if (typeof description === "string" && description.trim() !== "") {
+    return clip(description.trim());
+  }
+  try {
+    const text = loadPersona(identityDir, persona).text;
+    return firstMeaningfulLine(text);
+  } catch {
+    return null;
+  }
+}
+
+function nameOfIdentity(identitiesDir: string, identityId: string): string | null {
+  try {
+    return loadChoiceIdentity(path.join(identitiesDir, identityId), identityId).name;
+  } catch {
+    return null;
+  }
+}
+
+function emptySelection(): ClientSelection {
+  return {
+    source: "none",
+    mode: null,
+    identityId: null,
+    identityName: null,
+    anchorId: null,
+    anchorStatus: null,
+    lockSource: null,
+    locked: false,
+    boundAt: null,
+    selectedAt: null,
+    error: null,
+  };
+}
+
+/** Strictly validate the Client's `choice` payload (pure). */
+export type ValidatedSelectChoice =
+  | { mode: "identity"; identityId: string; anchorId: string | null }
+  | { mode: "none" }
+  | { mode: "workspace" };
+
+export function validateChoiceInput(raw: unknown): ValidatedSelectChoice {
+  if (!isRecord(raw)) throw invalidArgs("choice must be an object.");
+  const mode = raw["mode"];
+  if (mode === "workspace") {
+    assertOnlyKeys(raw, ["mode"], "choice");
+    return { mode: "workspace" };
+  }
+  if (mode === "none") {
+    assertOnlyKeys(raw, ["mode"], "choice");
+    return { mode: "none" };
+  }
+  if (mode === "identity") {
+    assertOnlyKeys(raw, ["mode", "identityId", "anchorId"], "choice");
+    const identityId = requireSlug(raw["identityId"], "choice.identityId");
+    const anchorId = optionalAnchorId(raw["anchorId"]);
+    return { mode: "identity", identityId, anchorId };
+  }
+  throw invalidArgs(`choice.mode must be one of "identity", "none", "workspace".`);
+}
+
+function optionalAnchorId(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || value.trim() === "") {
+    throw invalidArgs("choice.anchorId must be null or a non-empty session id.");
+  }
+  if (value.length > 512 || /[\0\r\n/\\]/.test(value) || value === "." || value === "..") {
+    throw invalidArgs("choice.anchorId is not a valid session id.");
+  }
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// Service
+// ---------------------------------------------------------------------------
+
+export class IdentityRpcService {
+  private readonly config: AgentIdentityPluginConfig;
+  private readonly getAgent: (sessionId: string) => unknown;
+  private readonly resolveWorkspace: RpcWorkspaceResolver;
+  private readonly warn: (message: string) => void;
+  private readonly now: () => Date;
+
+  constructor(options: IdentityRpcServiceOptions) {
+    this.config = options.config;
+    this.getAgent = options.getAgent;
+    this.resolveWorkspace = options.resolveWorkspace;
+    this.warn = options.warn ?? ((message) => console.warn(message));
+    this.now = options.now ?? (() => new Date());
+  }
+
+  private dirs(): { stateDir: string; identitiesDir: string } {
+    const paths = resolvePaths({
+      identitiesDir: this.config.identitiesDir,
+      stateDir: this.config.stateDir,
+    });
+    return { stateDir: paths.stateDir, identitiesDir: paths.identitiesDir };
+  }
+
+  /** Public RPC entry: never throws; every failure becomes `{ok:false,error}`. */
+  readonly call: RpcHandler = async (endpoint, payload, signal) => {
+    try {
+      if (typeof endpoint !== "string" || !RPC_METHODS.has(endpoint)) {
+        return {
+          ok: false,
+          error: rpcFailure(
+            invalidArgs(
+              `Unknown endpoint ${JSON.stringify(endpoint)}; expected one of ${RPC_ENDPOINTS.join(", ")}.`
+            )
+          ),
+        };
+      }
+      if (!isRecord(payload)) {
+        return { ok: false, error: rpcFailure(invalidArgs("payload must be an object.")) };
+      }
+      if (endpoint === "state") return await this.handleState(payload, signal);
+      if (endpoint === "select") return await this.handleSelect(payload, signal);
+      return await this.handleCreateIdentity(payload, signal);
+    } catch (error) {
+      return { ok: false, error: rpcFailure(error) };
+    }
+  };
+
+  private ok<T>(value: T): RpcResult<T> {
+    return { ok: true, value };
+  }
+
+  // -------------------------------------------------------------------------
+  // Host-side session/workspace resolution
+  // -------------------------------------------------------------------------
+
+  /**
+   * Resolve the workspace default for a session from the Host's own view.
+   * Never accepts a Client-supplied path. Returns the raw configured slug
+   * plus whether a default is configured; the caller validates it against
+   * the identity store.
+   */
+  private async workspaceDefaultFor(
+    sessionId: string,
+    signal: AbortSignal
+  ): Promise<{ mapped: boolean; slug: string | null }> {
+    // The Host always resolves the agent; an unknown session is an error even
+    // when the workspace path itself is not consulted.
+    let agent: unknown;
+    try {
+      agent = this.getAgent(sessionId);
+    } catch {
+      agent = undefined;
+    }
+    if (agent === undefined || agent === null) {
+      throw invalidArgs(`Unknown session: ${sessionId}`);
+    }
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    if (!this.resolveWorkspace.mapped()) {
+      const fallback = this.resolveWorkspace.fallbackSlug();
+      return { mapped: fallback !== null, slug: fallback };
+    }
+    let workspacePath: string;
+    try {
+      workspacePath = await this.resolveWorkspace.ensure(agent, signal);
+    } catch (error) {
+      if (signal?.aborted) {
+        throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+      }
+      throw new AgentIdentityError(
+        "STATE_IO_ERROR",
+        `Cannot resolve workspace for session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    if (typeof workspacePath !== "string" || workspacePath.trim() === "") {
+      throw new AgentIdentityError(
+        "STATE_IO_ERROR",
+        `Workspace directory is unavailable for session ${sessionId}.`
+      );
+    }
+    const slug = this.resolveWorkspace.match(workspacePath);
+    return { mapped: slug !== null, slug };
+  }
+
+  /**
+   * Validate the raw default against the identity store using the same
+   * validator choice.ts uses for a workspace default, so the display agrees
+   * with what pre-step would actually inject.
+   */
+  private inspectWorkspaceDefault(
+    stateDir: string,
+    identitiesDir: string,
+    raw: { mapped: boolean; slug: string | null }
+  ): ClientWorkspaceDefault {
+    const def: ClientWorkspaceDefault = {
+      mapped: raw.mapped,
+      slug: raw.slug,
+      identityId: null,
+      identityName: null,
+      valid: false,
+      error: null,
+    };
+    if (raw.slug === null) return def;
+    try {
+      const validated = validateChoice({
+        stateDir,
+        identitiesDir,
+        choice: { mode: "identity", identityId: raw.slug, source: "workspace" },
+      });
+      if (validated.mode === "identity") {
+        def.identityId = validated.identityId;
+        def.identityName = validated.cfg.name;
+        def.valid = true;
+      }
+      return def;
+    } catch (error) {
+      if (isRetryableStateError(error)) throw error;
+      // Keep the configured slug as a degraded display name ("alpha").
+      def.identityId = raw.slug;
+      def.error = toClientError(error, "workspace");
+      return def;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // state
+  // -------------------------------------------------------------------------
+
+  private async handleState(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientState>> {
+    assertOnlyKeys(payload, ["sessionId"], "state payload");
+    const sessionId = requireSessionId(payload);
+    const value = await this.buildState(sessionId, signal);
+    return this.ok(value);
+  }
+
+  private async buildState(sessionId: string, signal: AbortSignal): Promise<ClientState> {
+    const { stateDir, identitiesDir } = this.dirs();
+    const rawDefault = await this.workspaceDefaultFor(sessionId, signal);
+    const workspace = this.inspectWorkspaceDefault(stateDir, identitiesDir, rawDefault);
+
+    // Alpha state: throws STATE_IO_ERROR on transient read failures.
+    const alphaState: SessionChoiceState = getSessionChoiceState({
+      stateDir,
+      identitiesDir,
+      sessionId,
+      workspaceIdentity: rawDefault.slug,
+    });
+
+    const identities = this.buildIdentities(identitiesDir);
+    const anchors = this.buildAnchors(stateDir, identitiesDir);
+
+    const selection = this.buildSelection(alphaState, workspace, stateDir, identitiesDir, sessionId);
+    const overridesWorkspace =
+      selection.source === "pending" &&
+      selection.mode === "identity" &&
+      selection.error === null &&
+      workspace.valid &&
+      selection.identityId !== workspace.identityId;
+    const emphasized =
+      selection.source === "pending" && selection.mode === "identity" && selection.error === null;
+
+    return {
+      sessionId,
+      selectable: selection.source !== "locked",
+      selection,
+      workspace,
+      overridesWorkspace,
+      emphasized,
+      identities,
+      anchors,
+    };
+  }
+
+  private buildSelection(
+    state: SessionChoiceState,
+    workspace: ClientWorkspaceDefault,
+    stateDir: string,
+    identitiesDir: string,
+    sessionId: string
+  ): ClientSelection {
+    const base = emptySelection();
+    switch (state.status) {
+      case "locked": {
+        if (state.mode === "none") {
+          return {
+            ...base,
+            source: "locked",
+            mode: "none",
+            lockSource: state.source,
+            locked: true,
+            boundAt: state.bound_at,
+          };
+        }
+        const anchorStatus: ClientSelection["anchorStatus"] =
+          state.anchor_id !== null ? (state.identity_valid ? "ok" : "stale") : null;
+        if (!state.identity_valid) {
+          const code = state.problem?.code ?? "IDENTITY_INVALID";
+          return {
+            ...base,
+            source: "locked",
+            mode: "identity",
+            identityId: state.identity_id,
+            identityName: nameOfIdentity(identitiesDir, state.identity_id),
+            anchorId: state.anchor_id,
+            anchorStatus,
+            lockSource: state.source,
+            locked: true,
+            boundAt: state.bound_at,
+            error: toClientError(
+              new AgentIdentityError(code, state.problem?.message ?? "locked identity is no longer valid"),
+              "identity"
+            ),
+          };
+        }
+        return {
+          ...base,
+          source: "locked",
+          mode: "identity",
+          identityId: state.identity_id,
+          identityName: nameOfIdentity(identitiesDir, state.identity_id),
+          anchorId: state.anchor_id,
+          anchorStatus,
+          lockSource: state.source,
+          locked: true,
+          boundAt: state.bound_at,
+        };
+      }
+      case "pending": {
+        if (state.mode === "none") {
+          return { ...base, source: "pending", mode: "none", selectedAt: state.selected_at };
+        }
+        return {
+          ...base,
+          source: "pending",
+          mode: "identity",
+          identityId: state.identity_id,
+          identityName: nameOfIdentity(identitiesDir, state.identity_id),
+          anchorId: state.anchor_id,
+          anchorStatus: state.anchor_id !== null ? "ok" : null,
+          selectedAt: state.selected_at,
+        };
+      }
+      case "workspace": {
+        return {
+          ...base,
+          source: "workspace",
+          mode: "identity",
+          identityId: state.identity_id,
+          identityName: nameOfIdentity(identitiesDir, state.identity_id),
+          lockSource: "workspace",
+        };
+      }
+      case "invalid": {
+        if (state.origin === "workspace") {
+          // The workspace default itself is broken. The workspace block carries
+          // the detailed error (field "workspace"); the selection mirrors the
+          // same reason so the Client never shows a healthy-looking default.
+          const err =
+            workspace.error ??
+            toClientError(new AgentIdentityError(state.problem.code, state.problem.message), "workspace");
+          return {
+            ...base,
+            source: "invalid",
+            identityId: workspace.identityId,
+            identityName: workspace.identityName,
+            error: { ...err, field: "workspace" },
+          };
+        }
+        // Pending record has a problem: recover its identity id/anchor when
+        // the record is still parseable, so the chip can keep the name and
+        // say "不可用" instead of losing the user's selection context.
+        let identityId: string | null = null;
+        let anchorId: string | null = null;
+        try {
+          const pending: PendingChoice | null = readPendingChoice(stateDir, sessionId);
+          if (pending !== null && pending.mode === "identity") {
+            identityId = pending.identity_id;
+            anchorId = pending.anchor_id;
+          }
+        } catch {
+          /* PENDING_INVALID etc: nothing to recover */
+        }
+        return {
+          ...base,
+          source: "invalid",
+          mode: identityId !== null ? "identity" : null,
+          identityId,
+          identityName: identityId !== null ? nameOfIdentity(identitiesDir, identityId) : null,
+          anchorId,
+          anchorStatus: anchorId !== null ? "stale" : null,
+          error: toClientError(state.problem, errorFieldFor(state.problem.code)),
+        };
+      }
+      case "none":
+      default:
+        return base;
+    }
+  }
+
+  private buildIdentities(identitiesDir: string): ClientIdentityList {
+    const summaries: ChoiceIdentitySummary[] = listChoiceIdentities({ identitiesDir });
+    const items: ClientIdentity[] = [];
+    const invalid: ClientInvalidIdentity[] = [];
+    for (const item of summaries) {
+      if (!item.valid) {
+        invalid.push({
+          id: item.id,
+          error: {
+            code: item.error?.code ?? "IDENTITY_INVALID",
+            message: item.error?.message ?? "identity record is invalid",
+          },
+        });
+        continue;
+      }
+      const dir = path.join(identitiesDir, item.id);
+      let summary: string | null = null;
+      try {
+        const cfg = loadChoiceIdentity(dir, item.id);
+        summary = summaryOf(dir, cfg.description, cfg.persona);
+      } catch {
+        summary = null;
+      }
+      items.push({ id: item.id, name: item.name, summary, hue: hueOf(item.id) });
+    }
+    return { items, invalid };
+  }
+
+  private buildAnchors(stateDir: string, identitiesDir: string): ClientAnchor[] {
+    const recent: RecentAnchor[] = listRecentAnchors({ stateDir, identitiesDir });
+    return recent.map((anchor) => {
+      const name = nameOfIdentity(identitiesDir, anchor.identity_id);
+      let status: "ok" | "stale" = anchor.status;
+      let reason: ChoiceProblem | null = anchor.reason ?? null;
+      if (status === "ok" && name === null) {
+        status = "stale";
+        reason = { code: "ANCHOR_IDENTITY_MISSING", message: "bound identity is not available" };
+      }
+      return {
+        anchorId: anchor.anchor_id,
+        identityId: anchor.identity_id,
+        identityName: name,
+        identityKnown: name !== null,
+        time: anchor.bound_at,
+        shortId: shortId(anchor.anchor_id),
+        label: anchor.label,
+        title: anchor.title,
+        status,
+        reason: reason ? { code: reason.code, message: reason.message } : null,
+      };
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // select
+  // -------------------------------------------------------------------------
+
+  private async handleSelect(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientState>> {
+    assertOnlyKeys(payload, ["sessionId", "choice"], "select payload");
+    const sessionId = requireSessionId(payload);
+    const choice = validateChoiceInput(payload["choice"]);
+    const { stateDir, identitiesDir } = this.dirs();
+    const rawDefault = await this.workspaceDefaultFor(sessionId, signal);
+
+    // Re-check lock state before writing anything: a locked session can never
+    // be changed, even if the Client holds a stale snapshot.
+    const before = getSessionChoiceState({
+      stateDir,
+      identitiesDir,
+      sessionId,
+      workspaceIdentity: rawDefault.slug,
+    });
+    if (before.status === "locked") {
+      throw new AgentIdentityError(
+        "SESSION_IDENTITY_LOCKED",
+        "This session is already locked to its identity choice."
+      );
+    }
+
+    if (choice.mode === "workspace") {
+      clearPendingChoice(stateDir, sessionId);
+    } else if (choice.mode === "none") {
+      writePendingChoice({ stateDir, identitiesDir, sessionId, choice: { mode: "none" } });
+    } else {
+      // writePendingChoice runs alpha's validateChoice first: an invalid
+      // identity or anchor throws before anything is written and any older
+      // valid pending record stays in place.
+      writePendingChoice({
+        stateDir,
+        identitiesDir,
+        sessionId,
+        choice: { mode: "identity", identityId: choice.identityId, anchorId: choice.anchorId },
+      });
+    }
+    const value = await this.buildState(sessionId, signal);
+    return this.ok(value);
+  }
+
+  // -------------------------------------------------------------------------
+  // createIdentity
+  // -------------------------------------------------------------------------
+
+  private async handleCreateIdentity(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientState>> {
+    assertOnlyKeys(payload, ["sessionId", "slug", "name", "bio"], "createIdentity payload");
+    const sessionId = requireSessionId(payload);
+    const name = requireName(payload["name"]);
+    const bio = optionalBio(payload["bio"]);
+    let slug: string;
+    if (payload["slug"] === undefined || payload["slug"] === null || payload["slug"] === "") {
+      const derived = slugifyName(name);
+      if (derived === null) {
+        throw invalidArgs(
+          "Cannot derive a slug from this name (needs ASCII letters or digits); provide an explicit slug."
+        );
+      }
+      slug = derived;
+    } else {
+      slug = requireSlug(payload["slug"], "slug");
+    }
+
+    const { stateDir, identitiesDir } = this.dirs();
+    // Lock guard first: never create/attach for a locked session. This also
+    // rejects unknown sessions and unavailable workspaces before any write.
+    const rawDefault = await this.workspaceDefaultFor(sessionId, signal);
+    const before = getSessionChoiceState({
+      stateDir,
+      identitiesDir,
+      sessionId,
+      workspaceIdentity: rawDefault.slug,
+    });
+    if (before.status === "locked") {
+      throw new AgentIdentityError(
+        "SESSION_IDENTITY_LOCKED",
+        "This session is already locked to its identity choice."
+      );
+    }
+
+    const identityDir = path.join(identitiesDir, slug);
+    try {
+      fs.mkdirSync(identitiesDir, { recursive: true });
+    } catch (error) {
+      throw new AgentIdentityError(
+        "STATE_IO_ERROR",
+        `Cannot prepare identities directory: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+
+    // Exclusive mkdir: a concurrent request for the same slug loses with
+    // IDENTITY_ID_CONFLICT instead of overwriting or rolling back our files.
+    let createdDir = false;
+    try {
+      fs.mkdirSync(identityDir);
+      createdDir = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw new AgentIdentityError(
+          "STATE_IO_ERROR",
+          `Cannot create identity directory: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+    if (!createdDir) {
+      // Directory already exists. It is a conflict when it holds an identity
+      // record; a bare leftover directory is allowed (CLI init behaves the
+      // same: only identity.json marks an existing identity) and its other
+      // files are never removed on rollback.
+      if (fs.existsSync(path.join(identityDir, "identity.json"))) {
+        throw new AgentIdentityError(
+          "IDENTITY_ID_CONFLICT",
+          `Identity ${JSON.stringify(slug)} already exists.`
+        );
+      }
+    }
+
+    const createdFiles: string[] = [];
+    const rollback = (): void => {
+      if (createdDir) {
+        try {
+          fs.rmSync(identityDir, { recursive: true, force: true });
+        } catch {
+          /* best effort */
+        }
+        return;
+      }
+      for (const file of createdFiles) {
+        try {
+          fs.rmSync(file, { force: true });
+        } catch {
+          /* best effort */
+        }
+      }
+    };
+
+    try {
+      const marker = path.join(identityDir, "identity.json");
+      const personaPath = path.join(identityDir, "persona", "00-base.md");
+      const handoffPath = path.join(identityDir, "handoff.md");
+      // Same files and content as CLI `init`, plus the optional bio stored in
+      // the existing schema's `description` field. uid/timestamps come from the
+      // same generators (uuidv7, ISO now) so wake/session logic is unchanged.
+      const identityJson =
+        JSON.stringify(
+          {
+            schema: 1,
+            uid: uuidv7(),
+            id: slug,
+            name,
+            ...(bio !== undefined ? { description: bio } : {}),
+            created_at: this.now().toISOString(),
+          },
+          null,
+          2
+        ) + "\n";
+      const writeExclusive = (file: string, content: string): void => {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        try {
+          fs.writeFileSync(file, content, { encoding: "utf8", flag: "wx" });
+          createdFiles.push(file);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            throw new AgentIdentityError(
+              "IDENTITY_ID_CONFLICT",
+              `Identity ${JSON.stringify(slug)} already exists.`
+            );
+          }
+          throw error;
+        }
+      };
+      writeExclusive(marker, identityJson);
+      writeExclusive(personaPath, `# ${slug}\n\nYou are ${slug}, a helpful AI assistant.\n`);
+      writeExclusive(handoffPath, "");
+
+      // Verify the new identity loads exactly like any other before wiring it
+      // into the session's pending selection.
+      loadChoiceIdentity(identityDir, slug);
+
+      writePendingChoice({
+        stateDir,
+        identitiesDir,
+        sessionId,
+        choice: { mode: "identity", identityId: slug, anchorId: null },
+      });
+    } catch (error) {
+      rollback();
+      if (isAgentIdentityError(error)) throw error;
+      throw new AgentIdentityError(
+        "STATE_IO_ERROR",
+        `Cannot create identity ${JSON.stringify(slug)}: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+
+    const value: ClientState = {
+      ...(await this.buildState(sessionId, signal)),
+      createdIdentityId: slug,
+    };
+    return this.ok(value);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// DSH connection wiring
+// ---------------------------------------------------------------------------
+
+/** Minimal shape of the Connection RPC registry the Host adapter calls. */
+export interface HostConnectionRpcLike {
+  handle(
+    channel: string,
+    handler: (
+      endpoint: string,
+      payload: unknown,
+      signal: AbortSignal,
+      peer?: unknown
+    ) => Promise<RpcResult>
+  ): unknown;
+}
+
+export interface MountIdentityRpcResult {
+  registered: boolean;
+  /** Disposer returned by `rpc.handle`, when it returned a function. */
+  dispose: (() => unknown) | null;
+}
+
+export interface MountIdentityRpcOptions {
+  /** Sub-context that carries `connection` (from `ctx.inject([...], cb)`), or the connection service itself. */
+  connection: unknown;
+  service: IdentityRpcService;
+  /** Log prefix caller (keeps the existing `[agent-identity]` shape). */
+  logWarn?: (message: string) => void;
+}
+
+/**
+ * Register the channel on the DSH Connection RPC registry.
+ *
+ * 0.3.0-rc.2's `connection.rpc.handle(channel, handler)` validates the channel,
+ * mounts an `auth: 'required'` prefix route on the WebServer and returns an
+ * async disposer (it is itself `owner.effect(...)`). Any missing service or
+ * registration failure is logged and swallowed so wake/adapter behavior is
+ * unaffected.
+ */
+export function mountIdentityRpc(options: MountIdentityRpcOptions): MountIdentityRpcResult {
+  const warn = options.logWarn ?? ((m: string) => console.warn(`[agent-identity] ${m}`));
+  try {
+    const candidate = options.connection as
+      | { connection?: { rpc?: HostConnectionRpcLike }; rpc?: HostConnectionRpcLike }
+      | null
+      | undefined;
+    const rpc = candidate?.connection?.rpc ?? candidate?.rpc;
+    if (!rpc || typeof rpc.handle !== "function") {
+      warn("connection.rpc.handle is unavailable; identity picker RPC is not registered.");
+      return { registered: false, dispose: null };
+    }
+    const dispose = rpc.handle(RPC_CHANNEL, (endpoint, payload, signal) => {
+      // Defensive: the 0.3.0-rc.2 handler always provides a signal, but an
+      // older/alternative carrier may omit it.
+      const effective = signal ?? new AbortController().signal;
+      return options.service.call(endpoint, payload, effective);
+    });
+    return {
+      registered: true,
+      dispose: typeof dispose === "function" ? (dispose as () => unknown) : null,
+    };
+  } catch (error) {
+    warn(
+      `identity picker RPC registration failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return { registered: false, dispose: null };
+  }
+}
+
+export type { ChoiceProblem };

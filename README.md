@@ -2,7 +2,7 @@
 
 > 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
 
-`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，原生压缩（含 `/compact`）把 wake 压掉则重建并重注同一身份；v0.2.1 补上记忆写入闭环：内置 `local` provider 可写（`remember` 追加 JSONL、幂等），MCP provider 支持 `tools.remember` 绑定（真实 `agent-memory-mcp` 的 `memory_remember`），新增 CLI `agent-id remember <id|path> "内容"` 只写当前唯一生效的 provider；`--version` 与 MCP clientInfo 统一读 `package.json` 版本。
+`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，原生压缩（含 `/compact`）把 wake 压掉则重建并重注同一身份；v0.2.1 补上记忆写入闭环：内置 `local` provider 可写（`remember` 追加 JSONL、幂等），MCP provider 支持 `tools.remember` 绑定（真实 `agent-memory-mcp` 的 `memory_remember`），新增 CLI `agent-id remember <id|path> "内容"` 只写当前唯一生效的 provider；`--version` 与 MCP clientInfo 统一读 `package.json` 版本；v0.3.0-beta 增加新会话身份选择界面（P3-beta Client）：DSH web 插件通过 Host RPC `/agent-identity` 读写待生效选择，首条消息前可在会话头部选择身份 / 不启用 / 接续旧对话，并新建身份。
 
 ---
 
@@ -178,7 +178,23 @@ node dist/src/cli.js choice clear <session-id>                                # 
 node dist/src/cli.js wake --anchor <old-session-id> --session <new-session-id> [--dry-run]
 ```
 
-Host 可复用的纯 API 在 `src/choice.ts`：`validateChoice`、`validatePendingChoice`、`writePendingChoice`、`getSessionChoiceState`、`listChoiceIdentities`、`listRecentAnchors`、`bindValidatedChoice` 等；状态目录默认 `stateDir`（CLI `--state-dir`，适配器配置同名字段）。将 API 提供给 beta Client 的路由不在 alpha 范围内。
+Host 可复用的纯 API 在 `src/choice.ts`：`validateChoice`、`validatePendingChoice`、`writePendingChoice`、`getSessionChoiceState`、`listChoiceIdentities`、`listRecentAnchors`、`bindValidatedChoice` 等；状态目录默认 `stateDir`（CLI `--state-dir`，适配器配置同名字段）。
+
+### P3-beta：身份选择界面与 Host RPC（v0.3.0-beta）
+
+**Client 加载方式。** 包 `package.json` 的 `dsh.client` 声明一个 `web` 平台客户端模块（`exports["./client"] → ./client/client.js`，`immediately: true`，包级模块图边 `@deepseek-ai/dsh-client-ui-conversation` 与 `@deepseek-ai/dsh-client-connection`）。`client/client.js` 是单文件 CJS bundle：经 `window.__ModuleLoader__.load({ id: 'agent-identity', factory(require) { ... } })` 注册，只 `require('react')`（`react-dom` 可选，用来 `createPortal` 到 `document.body`，不可用时内联渲染），不依赖任何 DSH 内部包；模块自身 `inject: ['slots', 'connection']`，在 `conversation.hero.options` 槽位（id `agent-identity.picker`，order 100，label `身份`）注册选择器。会话锁定后选择器只以只读态显示，不提供更改。
+
+**RPC 通道。** Host 在 `src/dsh/index.ts` 里 `ctx.inject(['connection', 'webServer'], ...)` 后调用 `mountIdentityRpc`，在 Connection RPC 注册通道 `/agent-identity`；Client 以 `connection.rpc.call('/agent-identity', endpoint, payload, signal)` 调用。通道有三个 endpoint，payload 与返回都是 JSON 对象，返回统一为 `{ ok: true, value } | { ok: false, error: { code, message, details: { field, retryable, ... } } }`：
+
+| endpoint | 请求 payload | 成功返回 `value` | 说明 |
+| --- | --- | --- | --- |
+| `state` | `{ sessionId }` | `ClientState` | 预检状态：`selectable`、`selection`（`source: locked / pending / workspace / none / invalid`，当前 `mode`、`identityId`、`identityName`、`anchorId`、`anchorStatus`、`lockSource`、`locked`、`boundAt`、`selectedAt`、`error`）、工作区默认 `workspace`、`identities { items, invalid }`、`anchors`（`ok` / `stale`） |
+| `select` | `{ sessionId, choice }` | `ClientState` | `choice` 形如 `{ mode: 'identity', identityId, anchorId? }`、`{ mode: 'none' }` 或 `{ mode: 'workspace' }`（回到工作区默认 = 删 pending）。已锁定会话报 `SESSION_IDENTITY_LOCKED`；无效选择由 `validateChoice` 拒绝且不写任何东西，旧的有效 pending 保留 |
+| `createIdentity` | `{ sessionId, name, slug?, bio? }` | `ClientState`（多带 `createdIdentityId`） | 最小档案：`name` 必填，`slug` 留空则由 ASCII 名字派生（派生不出时需显式 `slug`），创建后立刻作为本次会话的 pending 身份选中；会话已锁定时拒绝 |
+
+Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host 自己从会话解析，身份与锚点只来自 `identitiesDir` / `stateDir` 内的记录。错误码沿用 alpha：`IDENTITY_NOT_FOUND`、`IDENTITY_INVALID`、`ANCHOR_UNAVAILABLE`、`ANCHOR_IDENTITY_MISSING`、`ANCHOR_IDENTITY_CONFLICT`、`PENDING_INVALID`、`STATE_IO_ERROR`、`SESSION_IDENTITY_LOCKED`，以及入参校验失败的 `INVALID_ARGS`；可重试的 I/O 错误 `retryable: true`，Client 展示可重试提示而不是当作已删除。`anchor_id` 只保存对旧会话的引用，不复制旧聊天记录；按锚点过滤记忆需 provider 另行支持。
+
+**版本说明。** 当前包版本为 `0.3.0-beta`（正式号由项目负责人另行确定）。以上 P3-beta 行为以单测（`dist/test/p3-choice.test.js`、`p3-adapter-selector.test.js`、`p3-rpc.test.js`、`p3-client.test.js`）和 `npm pack --dry-run` 清单为验收依据；在真实 DSH 宿主里的加载、RPC 往返与交互体验仍需重启 DSH 并打开新会话后人工确认，本仓库的自动化测试不冒充真实宿主已验证。
 
 ---
 
