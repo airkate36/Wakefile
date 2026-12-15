@@ -1,0 +1,5 @@
+# DSH host bundle: inject the identity wake into newly created sessions.
+- insert:
+    - id: agent-identity
+      name: agent-identity
+      config: {}

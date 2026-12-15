@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent identity",
+    "description": "Injects a portable agent identity wake into each new DSH session."
+  }
+}
