@@ -194,7 +194,7 @@ Host 可复用的纯 API 在 `src/choice.ts`：`validateChoice`、`validatePendi
 
 Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host 自己从会话解析，身份与锚点只来自 `identitiesDir` / `stateDir` 内的记录。错误码沿用 alpha：`IDENTITY_NOT_FOUND`、`IDENTITY_INVALID`、`ANCHOR_UNAVAILABLE`、`ANCHOR_IDENTITY_MISSING`、`ANCHOR_IDENTITY_CONFLICT`、`PENDING_INVALID`、`STATE_IO_ERROR`、`SESSION_IDENTITY_LOCKED`，以及入参校验失败的 `INVALID_ARGS`；可重试的 I/O 错误 `retryable: true`，Client 展示可重试提示而不是当作已删除。`anchor_id` 只保存对旧会话的引用，不复制旧聊天记录；按锚点过滤记忆需 provider 另行支持。
 
-**版本说明。** 当前包版本为 `0.3.0-beta`（正式号由项目负责人另行确定）。以上 P3-beta 行为以单测（`dist/test/p3-choice.test.js`、`p3-adapter-selector.test.js`、`p3-rpc.test.js`、`p3-client.test.js`）和 `npm pack --dry-run` 清单为验收依据；在真实 DSH 宿主里的加载、RPC 往返与交互体验仍需重启 DSH 并打开新会话后人工确认，本仓库的自动化测试不冒充真实宿主已验证。
+**版本说明。** 当前包版本为 `0.3.0-beta`（正式号由项目负责人另行确定）。以上 P3-beta 行为以单测（`dist/test/p3-choice.test.js`、`p3-adapter-selector.test.js`、`p3-rpc.test.js`、`p3-client.test.js`）为验收依据。2026-12-16 05:45–05:49 在真实 DSH（Windows）里验证过（Host `21e8ecb` 经插件 disable→enable 热重载、未杀进程重启）：新会话头部显示「身份 远」；显式选「青岚」后首条回复自称青岚、会话记录里有 `# Wake — 青岚`、锁定 `source: explicit`；不选时走工作区默认（远）并写 `source: workspace`；选「不启用」时记录里没有 `# Wake —`、锁为 `mode: none`（别的记忆插件仍可能注入长期记忆，所以回复未必忘记身份）；「接续旧对话」能继承身份并把 `anchor_id` 写进锁；伪造损坏的 pending 选择会显示红色「选择记录损坏」横幅，重选后恢复。注意：热重载前已存在的空白会话没有注册 selector 状态，必须新建会话才走 P3 首轮注入；正常退出重启后都是新 Agent，不受影响。
 
 ---
 
