@@ -46,7 +46,7 @@ import { IdentityRpcService, mountIdentityRpc } from "./identity-rpc.js";
  */
 
 export const name = "agent-identity";
-export const inject = ["workingDirectory"];
+export const inject = ["workingDirectory", "agents"];
 
 export interface AgentIdentityPluginConfig {
   /** Identity slug or path. Omit to auto-select the only identity in the store. */

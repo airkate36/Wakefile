@@ -6,6 +6,7 @@ import {
   apply,
   buildWakeForAgent,
   createWakeMessage,
+  inject as pluginInject,
   resolveAdapterIdentityDir,
   resolveIdentityDirForWorkspace,
 } from "../src/dsh/index.js";
@@ -836,4 +837,13 @@ test("buildWakeForAgent and createWakeMessage produce a DSH-shaped message", asy
   } finally {
     rmrf(home);
   }
+});
+
+test("host plugin declares the agents service consumed by the picker RPC", () => {
+  // Regression: P3-beta read ctx.agents.get(sessionId) inside the RPC
+  // service, but the plugin only injected workingDirectory. Cordis exposes
+  // undeclared services as unavailable, so every state request reported
+  // "Unknown session" even though the session existed.
+  assert.ok(pluginInject.includes("agents"));
+  assert.ok(pluginInject.includes("workingDirectory"));
 });
