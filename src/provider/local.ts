@@ -1,0 +1,142 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { AgentIdentityError } from "../errors.js";
+import type {
+  MemoryItem,
+  MemoryProvider,
+  ProviderInfo,
+  RecallRequest
+} from "../types.js";
+
+/**
+ * Built-in demonstration provider: reads JSONL files from a `data_dir`
+ * (relative to the identity directory) and does case-insensitive substring
+ * matching. This is explicitly NOT a production memory engine — it has no
+ * vector search, no scoring, no decay, and no write path (remember/forget).
+ */
+export class LocalProvider implements MemoryProvider {
+  readonly #identityDir: string;
+  readonly #dataDir: string;
+
+  constructor(identityDir: string, dataDir: string) {
+    if (isAbsolute(dataDir)) {
+      throw new AgentIdentityError(
+        "SCHEMA_INVALID",
+        `local data_dir must be relative to the identity directory (got "${dataDir}")`
+      );
+    }
+    const segments = dataDir.split(/[\\/]/).filter((s) => s.length > 0);
+    if (segments.some((s) => s === "..")) {
+      throw new AgentIdentityError(
+        "SCHEMA_INVALID",
+        `local data_dir must stay inside the identity directory (got "${dataDir}")`
+      );
+    }
+    this.#identityDir = identityDir;
+    this.#dataDir = resolve(identityDir, dataDir);
+  }
+
+  info(): Promise<ProviderInfo> {
+    return Promise.resolve({
+      api: 1,
+      capabilities: ["recall"],
+      isolation: "per-identity-dir"
+    });
+  }
+
+  recall(req: RecallRequest): Promise<MemoryItem[]> {
+    if (req.signal.aborted) {
+      return Promise.reject(
+        req.signal.reason instanceof AgentIdentityError
+          ? req.signal.reason
+          : new AgentIdentityError("PROVIDER_TIMEOUT", "recall was aborted")
+      );
+    }
+
+    const needle = req.query.toLowerCase();
+    const items: MemoryItem[] = [];
+
+    let files: string[];
+    try {
+      files = readdirSync(this.#dataDir)
+        .filter((f) => f.endsWith(".jsonl"))
+        .sort();
+    } catch {
+      // Missing data_dir means no memories, matching an empty provider store.
+      return Promise.resolve(items);
+    }
+
+    for (const file of files) {
+      const abs = join(this.#dataDir, file);
+      const source = relative(this.#identityDir, abs).replace(/\\/g, "/");
+      let content: string;
+      try {
+        content = readFileSync(abs, "utf8");
+      } catch {
+        continue;
+      }
+      for (const line of content.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0) {
+          continue;
+        }
+        let obj: unknown;
+        try {
+          obj = JSON.parse(trimmed);
+        } catch {
+          continue; // skip malformed lines
+        }
+        if (
+          obj === null ||
+          typeof obj !== "object" ||
+          Array.isArray(obj)
+        ) {
+          continue;
+        }
+        const record = obj as Record<string, unknown>;
+        if (
+          typeof record.text !== "string" ||
+          record.text.trim().length === 0
+        ) {
+          continue;
+        }
+        if (!record.text.toLowerCase().includes(needle)) {
+          continue;
+        }
+        items.push(mapItem(record, source));
+      }
+    }
+
+    return Promise.resolve(items.slice(0, req.limit));
+  }
+}
+
+function mapItem(
+  record: Record<string, unknown>,
+  fileSource: string
+): MemoryItem {
+  const item: MemoryItem = { text: record.text as string };
+
+  if (record.id !== undefined && record.id !== null) {
+    item.id = String(record.id);
+  }
+  if (
+    typeof record.source === "string" &&
+    record.source.length > 0 &&
+    !isAbsolute(record.source)
+  ) {
+    item.source = record.source;
+  } else {
+    item.source = fileSource;
+  }
+  if (typeof record.created_at === "string") {
+    item.created_at = record.created_at;
+  }
+  if (typeof record.score === "number" && Number.isFinite(record.score)) {
+    item.score = record.score;
+  }
+  if (record.meta !== undefined && record.meta !== null && typeof record.meta === "object") {
+    item.meta = record.meta as Record<string, unknown>;
+  }
+  return item;
+}
