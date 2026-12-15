@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "default": "agent-memory",
+  "providers": {
+    "agent-memory": {
+      "type": "mcp",
+      "command": "agent-memory-mcp",
+      "args": [],
+      "env": {
+        "AGENT_MEMORY_HOME": "${IDENTITY_DIR}/memory/agent-memory"
+      },
+      "isolation": "per-process-env",
+      "trusted": true,
+      "timeout_ms": 5000,
+      "tools": {
+        "recall": {
+          "tool": "memory_search",
+          "args": {
+            "query": "$query",
+            "limit": "$limit"
+          }
+        }
+      }
+    }
+  }
+}

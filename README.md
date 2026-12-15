@@ -1,0 +1,98 @@
+# agent-identity
+
+> 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
+
+`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入。
+
+---
+
+## 60 秒上手
+
+```bash
+# 0. 安装与构建（Node >= 22）
+npm i
+npm test          # 编译 + 跑测试
+
+# 1. 初始化一个身份（T1 主线集成）
+agent-id init nova
+#    生成 ~/.agent-identity/identities/nova/identity.json + persona/00-base.md + handoff.md
+
+# 2. 试跑唤醒（不落盘，只打印提示词）
+agent-id wake nova --dry-run
+```
+
+> `init` / `wake` / `list` / `show` / `recall` 由 **T1 / T2 主线**集成；本分支（feat/export）实现 **`export` / `import` / `trust`**，并补齐导出导入的安全边界与测试。合并后上述命令即全链路可用。
+
+`export` / `import` / `trust` 在本分支可直接运行：
+
+```bash
+agent-id export nova                # 导出到 ./nova-identity/
+agent-id import ./nova-identity     # 导回，provider 强制不可信
+agent-id import ./nova-identity --as nova2   # 换 slug，uid 不变
+agent-id trust nova                 # 列出 provider 及 trusted 状态
+agent-id trust nova local           # 切换 local 的 trusted（true ↔ false）
+```
+
+---
+
+## 三个示例（共用同一角色 Nova，仅增量文件）
+
+| 目录 | 多了什么 | 证明什么 |
+| --- | --- | --- |
+| [`examples/01-persona-only/`](examples/01-persona-only/) | 无 provider | 纯 persona + handoff 即可唤醒 |
+| [`examples/02-local-jsonl/`](examples/02-local-jsonl/) | `providers.json` + `memory/local-memory.jsonl` | 内置 local JSONL 记忆 |
+| [`examples/03-agent-memory-mcp/`](examples/03-agent-memory-mcp/) | MCP provider 配置 | 换后端不改身份、不丢人格 |
+
+三个目录的 `identity.json`（含 `uid`）、`persona/`、`handoff.md` **完全相同**；只是记忆后端逐级升级。
+`03` 是配置示例，**不会真连网**，要跑需自行安装 `agent-memory-mcp`。
+
+---
+
+## 核心文件表
+
+| 文件 | 作用 | 谁负责 |
+| --- | --- | --- |
+| `src/cli.ts` | 入口 + 命令分发 | T1（冻结） |
+| `src/identity.ts` / `src/persona.ts` / `src/wake.ts` | 身份 / 人格 / 提示词 | T1 |
+| `src/session.ts` | 会话锁 | T1 |
+| `src/provider/` | provider 契约 + local / mcp | T2 |
+| `src/export.ts` | 导出：目录包 + manifest + 白名单 | T3 |
+| `src/import.ts` | 导入：校验 + 原子复制 + 强制不可信 | T3 |
+| `src/commands/{export,import,trust}.ts` | CLI 子命令 | T3 |
+| `test/*.test.ts` | 安全与往返测试 | T1/T2/T3 |
+| `examples/` | 三个可运行示例 | T3 |
+
+### 身份目录结构
+
+```
+identities/<id>/
+├─ identity.json      # 必需：uid（UUIDv7）、id、name、description…
+├─ persona/*.md       # 人格（预算内拼接）
+├─ handoff.md         # 交接
+├─ wake.json          # wake 配置
+├─ providers.json     # 记忆后端 + trusted
+└─ memory/            # 后端数据（永不导出）
+```
+
+---
+
+## Non-goals（v0.1 不做）
+
+- 不做 zip 打包（导出是目录包）；不做 provider 侧 export。
+- 不接 DSH adapter / 界面（留 v0.2）。
+- 不做 `skills/` 加载或执行；不做 `memory.scope` / 多租户 / 权限 / 加密 / DID / 签名。
+- 不做向量检索、反思、衰减、卷宗；不做 fork/branch、历史导入、定时任务、网络服务。
+- 不为过审引入任何运行时第三方依赖（`node:` 内置模块 + TypeScript 即可）。
+
+---
+
+## 安装 / 构建
+
+```bash
+npm i          # 无运行时依赖
+npm test       # tsc -p tsconfig.json && node scripts/run-tests.mjs
+npm run build  # 仅编译到 dist/
+```
+
+- 需要 **Node >= 22**（测试运行在 Node 24 上）。
+- 身份根目录默认 `~/.agent-identity/`，可用 `AGENT_IDENTITY_HOME` 环境变量覆盖。
