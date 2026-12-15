@@ -874,3 +874,150 @@ test("p3 adapter: clear pending before any step → workspace default applies; p
   assert.match(decision!.messages[0]!.content[0]!.text!, /^# Wake — 青岚/);
   assert.equal(readSessionLock(fx.stateDir, "session-clear-pending")?.identity_id, "beta");
 });
+
+// ---------------------------------------------------------------------------
+// Restart-restored blank draft: announced as a lifecycle source, no lock yet
+// ---------------------------------------------------------------------------
+
+test("p3 adapter: blank draft restored with source resume joins the selector path and resolves the workspace default on the first step", async (t) => {
+  const fx = fixture({ workspace: "C:\\work\\alpha" });
+  t.after(() => rmrf(fx.root));
+  const warn = silentWarn();
+  t.after(() => warn.restore());
+  const host = makeHost(fx.options.workspace);
+  apply(host.ctx as unknown as HostContextLike, {
+    identitiesDir: fx.identitiesDir,
+    stateDir: fx.stateDir,
+    identityByWorkspace: { "C:\\work\\alpha": "alpha", "C:\\work\\beta": "beta" },
+  });
+
+  const agent = makeAgent("session-restart-blank");
+  await host.ctx.emit("agent/created", { agent, source: "resume" });
+  assert.equal(agent.injected.length, 0, "resume of a blank draft must not inject eagerly");
+  assert.equal(readSessionLock(fx.stateDir, "session-restart-blank"), null);
+
+  const claimed = [userMessage("你是谁？")];
+  const decision = await host.dispatch({ agent, messages: claimed, turn: 1, step: 1 }, claimed);
+  assert.equal(decision!.kind, "enter");
+  if (decision!.kind !== "enter") return;
+  assert.equal(decision!.messages.length, 2);
+  assert.equal(decision!.messages[0]!.source.kind, "agent-identity");
+  assert.match(decision!.messages[0]!.content[0]!.text!, /^# Wake — 远/);
+  assert.equal(decision!.messages[1]!.id, claimed[0]!.id);
+
+  const lock = readSessionLock(fx.stateDir, "session-restart-blank");
+  assert.ok(lock);
+  assert.equal(lock!.mode, "identity");
+  assert.equal(lock!.identity_id, "alpha");
+  assert.equal(lock!.source, "workspace");
+  assert.equal(agent.injected.length, 0);
+});
+
+test("p3 adapter: blank clear/compact take the selector path and honour a pending choice", async (t) => {
+  const fx = fixture({ workspace: "C:\\work\\alpha" });
+  t.after(() => rmrf(fx.root));
+  const warn = silentWarn();
+  t.after(() => warn.restore());
+
+  for (const entry of [
+    { source: "clear", sessionId: "session-blank-clear", identityId: "beta", name: "青岚" },
+    { source: "compact", sessionId: "session-blank-compact", identityId: "alpha", name: "远" },
+  ] as const) {
+    const host = makeHost(fx.options.workspace);
+    apply(host.ctx as unknown as HostContextLike, {
+      identitiesDir: fx.identitiesDir,
+      stateDir: fx.stateDir,
+      identityByWorkspace: { "C:\\work\\alpha": "alpha", "C:\\work\\beta": "beta" },
+    });
+    const agent = makeAgent(entry.sessionId);
+    await host.ctx.emit("agent/created", { agent, source: entry.source });
+    assert.equal(agent.injected.length, 0);
+    writePendingChoice({
+      stateDir: fx.stateDir,
+      identitiesDir: fx.identitiesDir,
+      sessionId: entry.sessionId,
+      choice: { mode: "identity", identityId: entry.identityId },
+    });
+    const claimed = [userMessage("hi")];
+    const decision = await host.dispatch({ agent, messages: claimed, turn: 1, step: 1 }, claimed);
+    assert.equal(decision!.kind, "enter");
+    if (decision!.kind !== "enter") continue;
+    assert.equal(decision!.messages.length, 2);
+    assert.match(decision!.messages[0]!.content[0]!.text!, new RegExp(`^# Wake — ${entry.name}`));
+    const lock = readSessionLock(fx.stateDir, entry.sessionId);
+    assert.equal(lock?.mode, "identity");
+    assert.equal(lock?.identity_id, entry.identityId);
+    assert.equal(lock?.source, "explicit");
+    assert.equal(readPendingChoice(fx.stateDir, entry.sessionId), null);
+    host.ctx.dispose();
+  }
+});
+
+test("p3 adapter: resume of a session with visible messages and no lock stays on the legacy pass-through (no wake, no lock, no pending none)", async (t) => {
+  const fx = fixture({ workspace: "C:\\work\\alpha" });
+  t.after(() => rmrf(fx.root));
+  const warn = silentWarn();
+  t.after(() => warn.restore());
+  const host = makeHost(fx.options.workspace);
+  apply(host.ctx as unknown as HostContextLike, {
+    identitiesDir: fx.identitiesDir,
+    stateDir: fx.stateDir,
+    identityByWorkspace: { "C:\\work\\alpha": "alpha", "C:\\work\\beta": "beta" },
+  });
+  const agent = makeAgent("session-legacy-blank");
+  agent.session.messages.push({ id: "old-1", role: "user", content: "早先的消息", source: { kind: "user" } });
+  await host.ctx.emit("agent/created", { agent, source: "resume" });
+  assert.equal(agent.injected.length, 0);
+
+  // Even an explicit pending identity must not be applied to a legacy session.
+  writePendingChoice({
+    stateDir: fx.stateDir,
+    identitiesDir: fx.identitiesDir,
+    sessionId: "session-legacy-blank",
+    choice: { mode: "identity", identityId: "beta" },
+  });
+  const claimed = [userMessage("hi")];
+  const decision = await host.dispatch({ agent, messages: claimed, turn: 1, step: 1 }, claimed);
+  assert.equal(decision!.kind, "enter");
+  if (decision!.kind !== "enter") return;
+  assert.equal(decision!.messages.length, 1);
+  assert.equal(decision!.messages[0]!.id, claimed[0]!.id);
+  assert.equal(readSessionLock(fx.stateDir, "session-legacy-blank"), null);
+  assert.ok(readPendingChoice(fx.stateDir, "session-legacy-blank"), "pending record is left untouched");
+});
+
+test("p3 adapter: resume with an uninspectable visible surface is treated conservatively as non-blank", async (t) => {
+  const fx = fixture({ workspace: "C:\\work\\alpha" });
+  t.after(() => rmrf(fx.root));
+  const warn = silentWarn();
+  t.after(() => warn.restore());
+  const host = makeHost(fx.options.workspace);
+  apply(host.ctx as unknown as HostContextLike, {
+    identitiesDir: fx.identitiesDir,
+    stateDir: fx.stateDir,
+    identityByWorkspace: { "C:\\work\\alpha": "alpha" },
+  });
+  const broken = [
+    { id: "session-no-derive", derive: undefined },
+    { id: "session-throwing-derive", derive: () => { throw new Error("boom"); } },
+    { id: "session-non-array-derive", derive: () => undefined as unknown as readonly DshVisibleMessage[] },
+  ];
+  for (const scenario of broken) {
+    const agent = makeAgent(scenario.id);
+    (agent.session as { deriveMessages?: unknown }).deriveMessages = scenario.derive;
+    await host.ctx.emit("agent/created", { agent, source: "resume" });
+    writePendingChoice({
+      stateDir: fx.stateDir,
+      identitiesDir: fx.identitiesDir,
+      sessionId: scenario.id,
+      choice: { mode: "identity", identityId: "beta" },
+    });
+    const claimed = [userMessage("hi")];
+    const decision = await host.dispatch({ agent, messages: claimed, turn: 1, step: 1 }, claimed);
+    assert.equal(decision!.kind, "enter");
+    if (decision!.kind !== "enter") continue;
+    assert.equal(decision!.messages.length, 1, scenario.id);
+    assert.equal(readSessionLock(fx.stateDir, scenario.id), null, scenario.id);
+    assert.ok(readPendingChoice(fx.stateDir, scenario.id), scenario.id);
+  }
+});

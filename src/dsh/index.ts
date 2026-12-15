@@ -489,6 +489,24 @@ function inspectVisibleWake(
   return sawSame ? { kind: "same" } : { kind: "none" };
 }
 
+/**
+ * True only when the model-visible surface can be inspected and holds no
+ * message at all. A missing, throwing or non-array `deriveMessages()` is
+ * treated as non-blank: a legacy session must never be promoted to the
+ * selector path by a guess.
+ */
+function isSessionBlank(session: unknown): boolean {
+  if (!session || typeof session !== "object") return false;
+  const derive = (session as AgentSessionLike).deriveMessages;
+  if (typeof derive !== "function") return false;
+  try {
+    const messages = derive.call(session);
+    return Array.isArray(messages) && messages.length === 0;
+  } catch {
+    return false;
+  }
+}
+
 interface LiveAgentEntry {
   key: string;
   agent: AgentLike;
@@ -795,7 +813,17 @@ export function apply(
         );
         return;
       }
-      if (lock === null) return;
+      if (lock === null) {
+        // A blank draft restored after a DSH restart is announced with
+        // source:"resume" (no visible message, no lock). Treat it like a
+        // startup session: the first pre-step resolves pending/workspace and
+        // writes the lock. Sessions with any visible message, or whose
+        // surface cannot be inspected, keep the legacy pass-through.
+        if (isSessionBlank(agent.session)) {
+          selectorStates.set(agent, { pending: true, busy: false });
+        }
+        return;
+      }
       if (lock.mode !== "identity" || !lock.identity_id || !lock.identity_uid) return;
       const identitiesDir = resolvePaths({
         identitiesDir: config.identitiesDir,
@@ -1087,8 +1115,9 @@ export function apply(
     const state = agent ? selectorStates.get(agent) : undefined;
     const decision = await next();
     if (!agent || typeof agent.id !== "string" || agent.id.length === 0) return decision;
-    // Only agents created by the selector path (startup) are tracked here;
-    // resumed/legacy agents have no state entry and pass straight through.
+    // Only agents on the selector path (startup, or a blank unlocked draft
+    // restored via resume/clear/compact) are tracked here; legacy resumed
+    // agents have no state entry and pass straight through.
     if (!state || state.busy) return decision;
     // DSH proposes step=1 at the start of every turn. If a listener outside us
     // rejected the first step after we had prepared the wake, DSH returns the
