@@ -1,0 +1,38 @@
+export const ERROR_CODES = [
+  "SESSION_IDENTITY_LOCKED",
+  "IDENTITY_MISSING",
+  "IDENTITY_ID_CONFLICT",
+  "PATH_OUTSIDE_IDENTITY",
+  "PROVIDER_UNTRUSTED",
+  "PROVIDER_TIMEOUT",
+  "ISOLATION_UNSUPPORTED",
+  "PERSONA_OVER_BUDGET",
+  "PERSONA_UNREFERENCED_FILES",
+  "PERSONA_CHANGED",
+  "DIGEST_MISMATCH",
+  "PROVIDER_ERROR",
+  "PROVIDER_DEFAULT_MISSING",
+  "SCHEMA_INVALID",
+  "MANIFEST_MISMATCH",
+  "SESSION_STATE_CORRUPT",
+  "INVALID_ARGS",
+  "NOT_IMPLEMENTED"
+] as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+export class AgentIdentityError extends Error {
+  readonly code: ErrorCode;
+  readonly details?: unknown;
+
+  constructor(code: ErrorCode, message: string, details?: unknown) {
+    super(message);
+    this.name = "AgentIdentityError";
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export function isAgentIdentityError(value: unknown): value is AgentIdentityError {
+  return value instanceof AgentIdentityError;
+}

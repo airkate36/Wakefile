@@ -1,0 +1,88 @@
+#!/usr/bin/env node
+import { pathToFileURL } from "node:url";
+import { AgentIdentityError, isAgentIdentityError } from "./errors.js";
+
+const COMMANDS = [
+  "init",
+  "list",
+  "show",
+  "wake",
+  "recall",
+  "trust",
+  "export",
+  "import"
+] as const;
+
+type CommandModule = {
+  run?: (argv: string[]) => Promise<number | void> | number | void;
+  default?: (argv: string[]) => Promise<number | void> | number | void;
+};
+
+function printUsage(): void {
+  console.log(`agent-id — file-first identity layer for AI agents
+
+Usage:
+  agent-id init <id> [--dir <path>]
+  agent-id list                      list identities in the identities directory
+  agent-id show <id|path>
+  agent-id wake <id|path> [--session <sid>] [--dry-run] [--json] [--strict] [--expect-digest <hex>]
+  agent-id recall <id|path> [--session <sid>] "query"
+  agent-id trust <id> [provider]
+  agent-id export <id> [--out <dir>]
+  agent-id import <dir> [--as <id>]
+
+Global:
+  --help      show this help
+  --version   show version
+
+Environment:
+  AGENT_IDENTITY_HOME  override the identities root (default: ~/.agent-identity)`);
+}
+
+export async function runCli(argv: string[]): Promise<number> {
+  const [command, ...rest] = argv;
+
+  if (!command || command === "--help" || command === "-h") {
+    printUsage();
+    return 0;
+  }
+  if (command === "--version" || command === "-v") {
+    console.log("0.1.0");
+    return 0;
+  }
+  if (!(COMMANDS as readonly string[]).includes(command)) {
+    console.error(`Unknown command: ${command}\n`);
+    printUsage();
+    return 1;
+  }
+
+  try {
+    const moduleUrl = new URL(`./commands/${command}.js`, import.meta.url);
+    const mod = (await import(moduleUrl.href)) as CommandModule;
+    const run = mod.run ?? mod.default;
+    if (typeof run !== "function") {
+      throw new AgentIdentityError(
+        "NOT_IMPLEMENTED",
+        `Command "${command}" does not export a run(argv) function.`
+      );
+    }
+    const code = await run(rest);
+    return typeof code === "number" ? code : 0;
+  } catch (error) {
+    if (isAgentIdentityError(error)) {
+      console.error(`${error.code}: ${error.message}`);
+    } else if (error instanceof Error) {
+      console.error(error.message);
+    } else {
+      console.error(String(error));
+    }
+    return 1;
+  }
+}
+
+const entry = process.argv[1];
+if (entry && import.meta.url === pathToFileURL(entry).href) {
+  void runCli(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
+}

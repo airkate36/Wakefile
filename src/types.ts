@@ -1,0 +1,131 @@
+export type Isolation =
+  | "per-identity-dir"
+  | "per-process-env"
+  | "namespace-arg"
+  | "none";
+
+export type WakeInclude = "persona" | "handoff" | "provider";
+export type WakeOnError = "degrade" | "error";
+
+export interface IdentityConfig {
+  schema: 1;
+  uid: string;
+  id: string;
+  name: string;
+  description?: string;
+  persona?: string[];
+  handoff?: string;
+  wake?: string;
+  providers?: string;
+  created_at?: string;
+}
+
+export interface WakeEventConfig {
+  include?: WakeInclude[];
+  max_chars?: number;
+}
+
+export interface WakeConfig {
+  schema: 1;
+  defaults?: {
+    max_chars?: number;
+    on_error?: WakeOnError;
+  };
+  events?: Record<string, WakeEventConfig>;
+}
+
+export interface ProviderToolBinding {
+  tool: string;
+  args?: Record<string, string>;
+}
+
+export interface ProviderConfig {
+  type: "local" | "mcp";
+  data_dir?: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  isolation?: Isolation;
+  trusted?: boolean;
+  timeout_ms?: number;
+  tools?: {
+    recall?: ProviderToolBinding;
+  };
+}
+
+export interface ProvidersConfig {
+  schema: 1;
+  default?: string;
+  providers: Record<string, ProviderConfig>;
+}
+
+export interface WakeSection {
+  kind: WakeInclude;
+  chars: number;
+  truncated: boolean;
+  sources: string[];
+}
+
+export interface WakeResult {
+  identity_uid: string;
+  identity_id: string;
+  session_id?: string;
+  text: string;
+  digest: string;
+  sections: WakeSection[];
+  warnings: string[];
+}
+
+export interface Namespace {
+  identity_uid: string;
+  scope: "private";
+}
+
+export interface MemoryItem {
+  id?: string;
+  text: string;
+  source?: string;
+  created_at?: string;
+  score?: number;
+  meta?: Record<string, unknown>;
+}
+
+export type MemoryItemInput = Omit<MemoryItem, "id">;
+
+export interface ProviderInfo {
+  api: 1;
+  capabilities: Array<"recall" | "remember" | "forget">;
+  isolation: Isolation;
+}
+
+export interface RecallRequest {
+  namespace: Namespace;
+  query: string;
+  limit: number;
+  session_id?: string;
+  signal: AbortSignal;
+}
+
+export interface RememberOptions {
+  idempotencyKey: string;
+  signal: AbortSignal;
+}
+
+export interface ForgetOptions {
+  signal: AbortSignal;
+}
+
+export interface MemoryProvider {
+  info(): Promise<ProviderInfo>;
+  recall(req: RecallRequest): Promise<MemoryItem[]>;
+  remember?(
+    namespace: Namespace,
+    item: MemoryItemInput,
+    options: RememberOptions
+  ): Promise<{ id?: string } | void>;
+  forget?(
+    namespace: Namespace,
+    id: string,
+    options: ForgetOptions
+  ): Promise<void>;
+}
