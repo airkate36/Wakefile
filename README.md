@@ -37,7 +37,7 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 
 ## DSH 宿主适配器（v0.1.1 起）
 
-先构建本包（`npm run build`），再用 DSH 的 Plugins → Add plugin 选择本目录（或 `plugin_manager` 的 `install_bundle { target: "C:\\work\\agent-identity" }`）。包内 `dsh/cordis.patch.yml` 是一个 Host bundle：装好后，每个 `source = startup` 的新会话在创建完成前都会按身份目录的 `wake.json` 生成 wake，并通过 `agent.inject()` 注入。核心的 identity / persona / handoff / provider recall / 会话锁仍在 CLI 和插件之间共用。
+先构建本包（`npm run build`），再用 DSH 的 Plugins → Add plugin 选择本目录（或 `plugin_manager` 的 `install_bundle { target: "C:\\work\\projects\\agent-identity" }`）。包内 `dsh/cordis.patch.yml` 是一个 Host bundle：装好后，每个 `source = startup` 的新会话在创建完成前都会按身份目录的 `wake.json` 生成 wake，并通过 `agent.inject()` 注入。核心的 identity / persona / handoff / provider recall / 会话锁仍在 CLI 和插件之间共用。
 
 适配器配置写在 `dsh/cordis.patch.yml` 的 `config`（改完重新安装或让 DSH 重新组合；不要用文本编辑器手改 profile 的 package.json）：
 
