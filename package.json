@@ -1,6 +1,6 @@
 {
   "name": "agent-identity",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "File-first identity layer for AI agents: identity card, persona blocks, wake and pluggable memory providers.",
   "type": "module",
   "bin": {

@@ -379,7 +379,7 @@ export class McpProvider implements MemoryProvider {
           await send("initialize", {
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {},
-            clientInfo: { name: "agent-identity", version: "0.1.1" }
+            clientInfo: { name: "agent-identity", version: "0.1.2" }
           });
           try {
             child.stdin?.write(

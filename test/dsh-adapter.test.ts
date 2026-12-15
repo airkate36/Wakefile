@@ -86,6 +86,7 @@ test("adapter startup injects a wake message and binds the session", async () =>
     assert.equal(message.content.length, 1);
     assert.equal(message.content[0]!.type, "text");
     assert.match(message.content[0]!.text, /^# Wake — Nova/);
+    assert.match(message.content[0]!.text, /Identity precedence/);
     assert.match(message.content[0]!.text, /## Persona/);
     assert.match(message.content[0]!.text, /你叫 Nova。/);
     assert.match(message.content[0]!.text, /## Handoff/);

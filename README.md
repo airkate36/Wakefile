@@ -2,7 +2,7 @@
 
 > 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
 
-`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器。
+`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉。
 
 ---
 
@@ -35,7 +35,7 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 
 ---
 
-## DSH 宿主适配器（v0.1.1）
+## DSH 宿主适配器（v0.1.1 起）
 
 先构建本包（`npm run build`），再用 DSH 的 Plugins → Add plugin 选择本目录（或 `plugin_manager` 的 `install_bundle { target: "C:\\work\\agent-identity" }`）。包内 `dsh/cordis.patch.yml` 是一个 Host bundle：装好后，每个 `source = startup` 的新会话在创建完成前都会按身份目录的 `wake.json` 生成 wake，并通过 `agent.inject()` 注入。核心的 identity / persona / handoff / provider recall / 会话锁仍在 CLI 和插件之间共用。
 
@@ -55,6 +55,7 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 行为边界：
 
 - 只在 `startup` 注入；`resume` / `clear` / `compact` 当前跳过（留给后续版本）。
+- wake 头部带中英文「身份优先级」声明：若其他已注入记忆或工作区说明里的名字/角色与本会话身份冲突，以 wake 为准。实测 meow-memory 的旧长期记忆会在首轮覆盖注入身份，所以这条声明是必需的。
 - 身份选择顺序：`identityDir` → `identity` → `identitiesDir` 下唯一的身份；有多个身份时必须配置 `identity`。
 - 会话首次注入会写入状态目录的会话锁；同一会话不能跨身份切换。
 - `wake.json` 的 `include` 含 `provider` 时会按配置召回，失败遵循 `on_error` 降级并记录 warning。

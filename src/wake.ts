@@ -46,6 +46,8 @@ export interface RunWakeOptions {
   dryRun?: boolean;
   strict?: boolean;
   recallFn?: ProviderRecall;
+  /** Optional text appended to the wake header (counted against max_chars). */
+  headerNote?: string;
 }
 
 interface SectionSpec {
@@ -56,8 +58,9 @@ interface SectionSpec {
   disclaimer?: string;
 }
 
-export function renderHeader(name: string, uid: string): string {
-  return `${H_TITLE_PREFIX}${name}\n\n${COMMENT_OPEN}${uid}${COMMENT_CLOSE}`;
+export function renderHeader(name: string, uid: string, headerNote?: string): string {
+  const head = `${H_TITLE_PREFIX}${name}\n\n${COMMENT_OPEN}${uid}${COMMENT_CLOSE}`;
+  return headerNote ? `${head}\n\n${headerNote}` : head;
 }
 
 function renderSection(s: SectionSpec): string {
@@ -373,7 +376,7 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
     });
   }
 
-  const header = renderHeader(cfg.name, cfg.uid);
+  const header = renderHeader(cfg.name, cfg.uid, opts.headerNote);
   let text = header;
   let budget = settings.maxChars - codePointLength(header);
   const sections: WakeSection[] = [];
