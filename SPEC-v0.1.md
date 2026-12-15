@@ -1,7 +1,7 @@
 # agent-identity
 
 > 状态：v0.1 构想稿（2026-12-15）  
-> 位置：`C:\work\agent-identity\SPEC-v0.1.md`  
+> 位置：`C:\work\projects\agent-identity\SPEC-v0.1.md`  
 > 本项目独立于 `beta`（青岚）；青岚暂搁置，不改其代码与数据。
 
 ## 0. 一句话

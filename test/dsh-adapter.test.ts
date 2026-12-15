@@ -7,6 +7,7 @@ import {
   buildWakeForAgent,
   createWakeMessage,
   resolveAdapterIdentityDir,
+  resolveIdentityDirForWorkspace,
 } from "../src/dsh/index.js";
 import type {
   AgentCreatedPayload,
@@ -107,6 +108,94 @@ test("adapter auto-selects the only identity when no identity is configured", ()
       { ...process.env, AGENT_IDENTITY_HOME: home }
     );
     assert.equal(path.resolve(resolved), path.resolve(identityDir));
+  } finally {
+    rmrf(home);
+  }
+});
+
+test("workspace mapping selects the identity for a workspace and skips others", () => {
+  const home = makeTempDir();
+  try {
+    const identitiesDir = path.join(home, "identities");
+    const alphaDir = writeIdentityFixture(identitiesDir, "alpha");
+    writeIdentityFixture(identitiesDir, "beta");
+    const workspaceRoot = path.join(home, "workspaces");
+    const alphaWorkspace = path.join(workspaceRoot, "alpha");
+    const otherWorkspace = path.join(workspaceRoot, "other");
+    const env = { ...process.env, AGENT_IDENTITY_HOME: home };
+    const config = {
+      identitiesDir,
+      identityByWorkspace: {
+        [alphaWorkspace]: "alpha",
+        [path.join(workspaceRoot, "beta")]: "beta",
+      },
+    };
+    assert.equal(
+      path.resolve(resolveIdentityDirForWorkspace(config, alphaWorkspace, env)!),
+      path.resolve(alphaDir)
+    );
+    assert.equal(
+      path.resolve(resolveIdentityDirForWorkspace(config, path.join(alphaWorkspace, "nested"), env)!),
+      path.resolve(alphaDir)
+    );
+    assert.equal(resolveIdentityDirForWorkspace(config, otherWorkspace, env), null);
+  } finally {
+    rmrf(home);
+  }
+});
+
+test("adapter uses workingDirectory.ensure when a workspace map is configured", async () => {
+  const home = makeTempDir();
+  try {
+    const identitiesDir = path.join(home, "identities");
+    writeIdentityFixture(identitiesDir, "alpha", {
+      name: "远",
+      persona: "你叫远。\n",
+    });
+    const workspaceRoot = path.join(home, "workspaces");
+    const alphaWorkspace = path.join(workspaceRoot, "alpha");
+    const otherWorkspace = path.join(workspaceRoot, "other");
+    const workspaceById = new Map([
+      ["session-alpha", alphaWorkspace],
+      ["session-other", otherWorkspace],
+    ]);
+    const ctx = makeCtx();
+    let ensureCalls = 0;
+    ctx.workingDirectory = {
+      async ensure(agent: unknown): Promise<string> {
+        ensureCalls += 1;
+        const id = (agent as { id: string }).id;
+        const workspace = workspaceById.get(id);
+        if (!workspace) throw new Error("no workspace");
+        return workspace;
+      },
+    };
+    apply(ctx, {
+      identitiesDir,
+      stateDir: path.join(home, "state"),
+      identityByWorkspace: { [alphaWorkspace]: "alpha", [path.join(workspaceRoot, "beta")]: "beta" },
+    });
+
+    const injected: DshWakeMessage[] = [];
+    const makeAgent = (id: string) => ({
+      id,
+      inject(message: DshWakeMessage): void {
+        injected.push(message);
+      },
+    });
+    await ctx.emit("agent/created", { agent: makeAgent("session-alpha"), source: "startup" });
+    await ctx.emit("agent/created", { agent: makeAgent("session-other"), source: "startup" });
+
+    assert.equal(ensureCalls, 2);
+    assert.equal(injected.length, 1);
+    assert.match(injected[0]!.content[0]!.text, /# Wake — 远/);
+    assert.match(injected[0]!.content[0]!.text, /你叫远。/);
+    assert.ok(!injected[0]!.content[0]!.text.includes("nova"));
+    assert.equal(
+      (await import("../src/session.js")).readSessionLock(path.join(home, "state"), "session-alpha")
+        ?.identity_id,
+      "alpha"
+    );
   } finally {
     rmrf(home);
   }

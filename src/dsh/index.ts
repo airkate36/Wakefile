@@ -21,6 +21,7 @@ import type { WakeResult } from "../types.js";
  */
 
 export const name = "agent-identity";
+export const inject = ["workingDirectory"];
 
 export interface AgentIdentityPluginConfig {
   /** Identity slug or path. Omit to auto-select the only identity in the store. */
@@ -31,11 +32,20 @@ export interface AgentIdentityPluginConfig {
   identitiesDir?: string;
   /** Override the session-lock state directory. */
   stateDir?: string;
+  /**
+   * Map workspace directories to identity slugs. When set, only sessions whose
+   * workspace matches a key receive an identity wake; unmatched workspaces are
+   * left alone. Longest matching directory prefix wins.
+   */
+  identityByWorkspace?: Record<string, string>;
 }
 
 export interface HostContextLike {
   effect(callback: () => (() => void) | void): (() => void) | void;
   on(event: string, listener: (...args: any[]) => unknown): () => void;
+  workingDirectory?: {
+    ensure(agent: unknown, signal?: AbortSignal): Promise<string>;
+  };
 }
 
 export interface AgentLike {
@@ -67,6 +77,7 @@ const CONFIG_KEYS = new Set([
   "identityDir",
   "identitiesDir",
   "stateDir",
+  "identityByWorkspace",
 ]);
 
 function errorMessage(error: unknown): string {
@@ -85,12 +96,77 @@ function normalizeConfig(raw: unknown): AgentIdentityPluginConfig {
       throw new Error(`agent-identity config has unknown field: ${key}`);
     }
     if (value === undefined) continue;
+    if (key === "identityByWorkspace") {
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("agent-identity config.identityByWorkspace must be an object.");
+      }
+      const map: Record<string, string> = {};
+      for (const [workspacePath, identity] of Object.entries(
+        value as Record<string, unknown>
+      )) {
+        if (workspacePath.trim() === "") {
+          throw new Error(
+            "agent-identity config.identityByWorkspace keys must be non-empty paths."
+          );
+        }
+        if (typeof identity !== "string" || identity.trim() === "") {
+          throw new Error(
+            `agent-identity config.identityByWorkspace[${JSON.stringify(workspacePath)}] must be a non-empty identity slug.`
+          );
+        }
+        map[workspacePath.trim()] = identity.trim();
+      }
+      out.identityByWorkspace = map;
+      continue;
+    }
     if (typeof value !== "string" || value.trim() === "") {
       throw new Error(`agent-identity config.${key} must be a non-empty string.`);
     }
-    out[key as keyof AgentIdentityPluginConfig] = value.trim();
+    (out as Record<string, unknown>)[key] = value.trim();
   }
   return out;
+}
+
+function normalizeWorkspacePath(value: string): string {
+  const resolved = path.resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Resolve an identity for a DSH workspace directory. Without an
+ * identityByWorkspace map this keeps the legacy identity/auto-selection
+ * behavior. With a map, unmatched workspaces return null: no identity wake is
+ * injected there (the caller should skip silently, not fall back to a guess).
+ */
+export function resolveIdentityDirForWorkspace(
+  config: AgentIdentityPluginConfig,
+  workspacePath: string,
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const mapping = config.identityByWorkspace;
+  if (!mapping || Object.keys(mapping).length === 0) {
+    return resolveAdapterIdentityDir(config, env);
+  }
+  if (typeof workspacePath !== "string" || workspacePath.trim() === "") {
+    return null;
+  }
+  const target = normalizeWorkspacePath(workspacePath);
+  let matched: { length: number; identity: string } | undefined;
+  for (const [dir, identity] of Object.entries(mapping)) {
+    const candidate = normalizeWorkspacePath(dir);
+    const isExact = target === candidate;
+    const isChild = target.startsWith(candidate + path.sep);
+    if ((isExact || isChild) && (!matched || candidate.length > matched.length)) {
+      matched = { length: candidate.length, identity };
+    }
+  }
+  if (!matched) return null;
+  const paths = resolvePaths({
+    env,
+    identitiesDir: config.identitiesDir,
+    stateDir: config.stateDir,
+  });
+  return resolveIdentityDir(matched.identity, paths.identitiesDir);
 }
 
 /**
@@ -196,9 +272,40 @@ export function apply(
       return;
     }
 
+    let effectiveConfig = config;
+    if (config.identityByWorkspace && Object.keys(config.identityByWorkspace).length > 0) {
+      const workingDirectory = ctx.workingDirectory;
+      if (!workingDirectory || typeof workingDirectory.ensure !== "function") {
+        console.warn(
+          `${LOG_PREFIX} workingDirectory service is unavailable; skipped session ${agent.id}.`
+        );
+        return;
+      }
+      let workspacePath: string;
+      try {
+        workspacePath = await workingDirectory.ensure(agent, payload.signal);
+      } catch (error) {
+        console.warn(
+          `${LOG_PREFIX} cannot resolve workspace for session ${agent.id}: ${errorMessage(error)}`
+        );
+        return;
+      }
+      let identityDir: string | null;
+      try {
+        identityDir = resolveIdentityDirForWorkspace(config, workspacePath);
+      } catch (error) {
+        console.warn(
+          `${LOG_PREFIX} workspace identity lookup failed for session ${agent.id}: ${errorMessage(error)}`
+        );
+        return;
+      }
+      if (!identityDir) return;
+      effectiveConfig = { ...config, identityDir };
+    }
+
     let result: WakeResult;
     try {
-      result = await buildWakeForAgent(agent.id, config);
+      result = await buildWakeForAgent(agent.id, effectiveConfig);
     } catch (error) {
       console.warn(`${LOG_PREFIX} wake skipped for session ${agent.id}: ${errorMessage(error)}`);
       return;

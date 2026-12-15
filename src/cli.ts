@@ -47,7 +47,7 @@ export async function runCli(argv: string[]): Promise<number> {
     return 0;
   }
   if (command === "--version" || command === "-v") {
-    console.log("0.1.2");
+  console.log("0.1.3");
     return 0;
   }
   if (!(COMMANDS as readonly string[]).includes(command)) {
