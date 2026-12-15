@@ -2,7 +2,7 @@
 
 > 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
 
-`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，压缩（含真实 `/compact`）把 wake 压掉则重建并重注同一身份。
+`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，压缩（含真实 `/compact`）把 wake 压掉则重建并重注同一身份；v0.2.1 补上记忆写入闭环：内置 `local` provider 可写（`remember` 追加 JSONL、幂等），MCP provider 支持 `tools.remember` 绑定（真实 `agent-memory-mcp` 的 `memory_remember`），新增 CLI `agent-id remember <id|path> "内容"` 只写当前唯一生效的 provider；`--version` 与 MCP clientInfo 统一读 `package.json` 版本。
 
 ---
 
@@ -19,9 +19,12 @@ node dist/src/cli.js init nova
 
 # 2. 试跑唤醒（不落盘，只打印提示词）
 node dist/src/cli.js wake nova --dry-run
+
+# 3. 写入一条记忆（需要 providers.json；格式见 examples/02-local-jsonl）
+node dist/src/cli.js remember nova "用户偏好中文回答"
 ```
 
-> v0.1 的 `init` / `wake` / `list` / `show` / `recall` / `export` / `import` / `trust` 已全部合并到 main，可直接运行。若想用 `agent-id` 这个命令名，可在本目录执行 `npm link`。
+> `init` / `wake` / `list` / `show` / `recall` / `remember` / `export` / `import` / `trust` 已全部合并到 main，可直接运行。若想用 `agent-id` 这个命令名，可在本目录执行 `npm link`。`remember` 只写 `providers.json` 当前生效的那一个 provider（`default`，或仅有一个 provider 时的那个）；没有 provider、或该 provider 不支持 remember 时失败退出（非零），不会假装成功。
 
 导出 / 导入 / 信任管理（未 `npm link` 时把 `agent-id` 换成 `node dist/src/cli.js`）：
 
@@ -79,11 +82,11 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 | 目录 | 多了什么 | 证明什么 |
 | --- | --- | --- |
 | [`examples/01-persona-only/`](examples/01-persona-only/) | 无 provider | 纯 persona + handoff 即可唤醒 |
-| [`examples/02-local-jsonl/`](examples/02-local-jsonl/) | `providers.json` + `memory/local-memory.jsonl` | 内置 local JSONL 记忆 |
-| [`examples/03-agent-memory-mcp/`](examples/03-agent-memory-mcp/) | MCP provider 配置 | 换后端不改身份、不丢人格 |
+| [`examples/02-local-jsonl/`](examples/02-local-jsonl/) | `providers.json` + `memory/local-memory.jsonl` | 内置 local JSONL 记忆可召回、可 `remember` 追加写入 |
+| [`examples/03-agent-memory-mcp/`](examples/03-agent-memory-mcp/) | MCP provider 配置（`memory_search` 召回 + `memory_remember` 写入） | 换后端不改身份、不丢人格；需先安装后可真连 |
 
-三个目录的 `identity.json`（含 `uid`）、`persona/`、`handoff.md` **完全相同**；只是记忆后端逐级升级。
-`03` 是配置示例，**不会真连网**，要跑需自行安装 `agent-memory-mcp`。
+三个目录的 `identity.json`（含 `uid`）、`persona/`、`handoff.md` **完全相同**；只是记忆后端逐级升级。`02` 与 `03` 带 `wake.json`（`session_start` 包含 `provider`）；`01` 没有 `providers.json` 和 `wake.json`，只注入 persona + handoff。
+`02` 开箱即跑（`local` 是内置演示级后端：追加 JSONL + 大小写不敏感子串召回，**没有**向量检索/衰减/并发或多进程写锁）。`03` 是真实 MCP 路径：需先安装 `agent-memory-mcp`（`pip install agent-memory-mcp`，或临时副本里把 `command` 指向 Python 并用 `-m agent_memory_mcp` + `PYTHONPATH`）；配置里的 env 值只允许字面量或 `${IDENTITY_DIR}`，不能引用宿主环境变量。
 
 ---
 
@@ -95,9 +98,12 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 | `src/identity.ts` / `src/persona.ts` / `src/wake.ts` | 身份 / 人格 / 提示词 | T1 |
 | `src/session.ts` | 会话锁 | T1 |
 | `src/provider/` | provider 契约 + local / mcp | T2 |
+| `src/commands/remember.ts` | `remember` 子命令：写当前唯一生效的 provider（v0.2.1） | T2 |
 | `src/export.ts` | 导出：目录包 + manifest + 白名单 | T3 |
 | `src/import.ts` | 导入：校验 + 原子复制 + 强制不可信 | T3 |
 | `src/commands/{export,import,trust}.ts` | CLI 子命令 | T3 |
+| `src/commands/{init,wake,recall}.ts` | CLI 子命令 | T1/T2 |
+| `src/version.ts` | 版本单一来源：读 `package.json`（`--version` 与 MCP clientInfo 共用） | v0.2.1 |
 | `src/dsh/index.ts` / `dsh/cordis.patch.yml` | DSH host 适配器：生命周期 wake 注入（startup；resume/clear/compact 去重保持；真实 `/compact` 经 `compaction/end` 补注） | v0.2.0 |
 | `test/*.test.ts` | 安全与往返测试 | T1/T2/T3 |
 | `examples/` | 三个可运行示例 | T3 |

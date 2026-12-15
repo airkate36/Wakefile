@@ -1,18 +1,32 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync
+} from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { AgentIdentityError } from "../errors.js";
 import type {
   MemoryItem,
+  MemoryItemInput,
   MemoryProvider,
+  Namespace,
   ProviderInfo,
-  RecallRequest
+  RecallRequest,
+  RememberOptions
 } from "../types.js";
+
+const LOCAL_MEMORY_FILE = "local-memory.jsonl";
 
 /**
  * Built-in demonstration provider: reads JSONL files from a `data_dir`
  * (relative to the identity directory) and does case-insensitive substring
- * matching. This is explicitly NOT a production memory engine — it has no
- * vector search, no scoring, no decay, and no write path (remember/forget).
+ * matching. `remember` appends one JSON object per line to
+ * `local-memory.jsonl` (with sequential idempotency by `idempotency_key`).
+ * This is explicitly NOT a production memory engine — it has no vector
+ * search, no scoring, no decay, and no concurrent/multi-process write lock.
  */
 export class LocalProvider implements MemoryProvider {
   readonly #identityDir: string;
@@ -39,7 +53,7 @@ export class LocalProvider implements MemoryProvider {
   info(): Promise<ProviderInfo> {
     return Promise.resolve({
       api: 1,
-      capabilities: ["recall"],
+      capabilities: ["recall", "remember"],
       isolation: "per-identity-dir"
     });
   }
@@ -108,6 +122,84 @@ export class LocalProvider implements MemoryProvider {
     }
 
     return Promise.resolve(items.slice(0, req.limit));
+  }
+
+  async remember(
+    namespace: Namespace,
+    item: MemoryItemInput,
+    options: RememberOptions
+  ): Promise<{ id?: string } | void> {
+    void namespace;
+    if (options.signal.aborted) {
+      throw options.signal.reason instanceof AgentIdentityError
+        ? options.signal.reason
+        : new AgentIdentityError("PROVIDER_TIMEOUT", "remember was aborted");
+    }
+    if (typeof item.text !== "string" || item.text.trim().length === 0) {
+      throw new AgentIdentityError(
+        "INVALID_ARGS",
+        "Memory text must not be empty."
+      );
+    }
+
+    const file = join(this.#dataDir, LOCAL_MEMORY_FILE);
+    try {
+      mkdirSync(this.#dataDir, { recursive: true });
+      // Sequential idempotency: scan every JSONL file the recall side can see.
+      for (const name of readdirSync(this.#dataDir)
+        .filter((f) => f.endsWith(".jsonl"))
+        .sort()) {
+        const content = readFileSync(join(this.#dataDir, name), "utf8");
+        for (const line of content.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (trimmed.length === 0) continue;
+          let record: unknown;
+          try {
+            record = JSON.parse(trimmed);
+          } catch {
+            continue; // ignore malformed lines, same as recall
+          }
+          if (record === null || typeof record !== "object" || Array.isArray(record)) {
+            continue;
+          }
+          const obj = record as Record<string, unknown>;
+          const meta =
+            obj.meta !== null && typeof obj.meta === "object"
+              ? (obj.meta as Record<string, unknown>)
+              : undefined;
+          const key = obj.idempotency_key ?? meta?.idempotency_key;
+          if (key !== options.idempotencyKey) continue;
+          return typeof obj.id === "string" && obj.id.length > 0
+            ? { id: obj.id }
+            : {};
+        }
+      }
+
+      const record: Record<string, unknown> = {
+        id: randomUUID(),
+        text: item.text,
+        source: item.source ?? "local",
+        created_at: item.created_at ?? new Date().toISOString(),
+        meta: item.meta ?? {},
+        idempotency_key: options.idempotencyKey
+      };
+      let prefix = "";
+      if (existsSync(file)) {
+        const existing = readFileSync(file, "utf8");
+        if (existing.length > 0 && !existing.endsWith("\n")) {
+          prefix = "\n";
+        }
+      }
+      appendFileSync(file, prefix + JSON.stringify(record) + "\n", "utf8");
+      return { id: record.id as string };
+    } catch (error) {
+      if (error instanceof AgentIdentityError) throw error;
+      throw new AgentIdentityError(
+        "PROVIDER_ERROR",
+        `failed to write local memory: ${error instanceof Error ? error.message : String(error)}`,
+        error
+      );
+    }
   }
 }
 

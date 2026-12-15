@@ -50,6 +50,7 @@ export interface ProviderConfig {
   timeout_ms?: number;
   tools?: {
     recall?: ProviderToolBinding;
+    remember?: ProviderToolBinding;
   };
 }
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { pathToFileURL } from "node:url";
 import { AgentIdentityError, isAgentIdentityError } from "./errors.js";
+import { VERSION } from "./version.js";
 
 const COMMANDS = [
   "init",
@@ -8,6 +9,7 @@ const COMMANDS = [
   "show",
   "wake",
   "recall",
+  "remember",
   "trust",
   "export",
   "import"
@@ -27,6 +29,7 @@ Usage:
   agent-id show <id|path>
   agent-id wake <id|path> [--session <sid>] [--dry-run] [--json] [--strict] [--expect-digest <hex>]
   agent-id recall <id|path> [--session <sid>] "query"
+  agent-id remember <id|path> [--session <sid>] [--identities-dir <dir>] [--state-dir <dir>] "text"
   agent-id trust <id> [provider]
   agent-id export <id> [--out <dir>]
   agent-id import <dir> [--as <id>]
@@ -47,7 +50,7 @@ export async function runCli(argv: string[]): Promise<number> {
     return 0;
   }
   if (command === "--version" || command === "-v") {
-  console.log("0.1.3");
+    console.log(VERSION);
     return 0;
   }
   if (!(COMMANDS as readonly string[]).includes(command)) {

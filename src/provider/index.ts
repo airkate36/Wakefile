@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { AgentIdentityError } from "../errors.js";
 import type { MemoryItem } from "../types.js";
@@ -24,6 +25,18 @@ export interface ProviderWakeOutput {
   sources: string[];
   warnings: string[];
   providerName?: string;
+}
+
+export interface ProviderRememberInput {
+  identityDir: string;
+  uid: string;
+  text: string;
+  timeoutMs?: number;
+}
+
+export interface ProviderRememberOutput {
+  providerName: string;
+  id?: string;
 }
 
 export type { MemoryItem, MemoryProvider, ProviderInfo, RecallRequest } from "../types.js";
@@ -118,4 +131,63 @@ function collectSources(items: MemoryItem[]): string[] {
     seen.add(source);
   }
   return [...seen];
+}
+
+/**
+ * Writes one memory to the single active provider (same selection as recall:
+ * `default`, or the only configured provider). Never fans out to other
+ * providers. A missing provider or one without `remember` is a hard error —
+ * callers must not pretend the write succeeded.
+ */
+export async function rememberWithProvider(
+  input: ProviderRememberInput
+): Promise<ProviderRememberOutput> {
+  if (typeof input.text !== "string" || input.text.trim().length === 0) {
+    throw new AgentIdentityError("INVALID_ARGS", "Memory text must not be empty.");
+  }
+  const config = loadProvidersFile(input.identityDir);
+  if (config === null || Object.keys(config.providers).length === 0) {
+    throw new AgentIdentityError("PROVIDER_ERROR", "未配置 provider: cannot remember");
+  }
+  const name = selectProviderName(config);
+  if (name === null) {
+    throw new AgentIdentityError("PROVIDER_ERROR", "未配置 provider: cannot remember");
+  }
+  const provider = buildProvider(input.identityDir, name, config);
+  const info = await provider.info();
+  if (typeof provider.remember !== "function" || !info.capabilities.includes("remember")) {
+    throw new AgentIdentityError(
+      "PROVIDER_ERROR",
+      `provider "${name}" does not support remember (capabilities: ${info.capabilities.join(", ") || "none"})`
+    );
+  }
+
+  const timeoutMs =
+    input.timeoutMs ??
+    config.providers[name]?.timeout_ms ??
+    DEFAULT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(
+      new AgentIdentityError(
+        "PROVIDER_TIMEOUT",
+        `provider "${name}" timed out after ${timeoutMs}ms`
+      )
+    );
+  }, timeoutMs);
+
+  try {
+    const result = await provider.remember(
+      { identity_uid: input.uid, scope: "private" },
+      { text: input.text },
+      { idempotencyKey: randomUUID(), signal: controller.signal }
+    );
+    const out: ProviderRememberOutput = { providerName: name };
+    if (result && typeof result.id === "string") {
+      out.id = result.id;
+    }
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
 }

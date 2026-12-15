@@ -1,12 +1,16 @@
 import { spawn } from "node:child_process";
 import { AgentIdentityError } from "../errors.js";
+import { VERSION } from "../version.js";
 import type {
   Isolation,
   MemoryItem,
+  MemoryItemInput,
   MemoryProvider,
+  Namespace,
   ProviderConfig,
   ProviderInfo,
-  RecallRequest
+  RecallRequest,
+  RememberOptions
 } from "../types.js";
 
 /**
@@ -122,6 +126,8 @@ export class McpProvider implements MemoryProvider {
   readonly #env: Record<string, string>;
   readonly #tool: string;
   readonly #bindingArgs: Record<string, string>;
+  readonly #rememberTool: string | undefined;
+  readonly #rememberArgs: Record<string, string>;
 
   constructor(identityDir: string, name: string, cfg: ProviderConfig) {
     if (cfg.trusted !== true) {
@@ -165,17 +171,91 @@ export class McpProvider implements MemoryProvider {
         this.#bindingArgs[key] = expandValue(value, identityDir);
       }
     }
+
+    this.#rememberTool = undefined;
+    this.#rememberArgs = {};
+    const rememberBinding = cfg.tools?.remember;
+    if (rememberBinding !== undefined) {
+      const rememberTool = rememberBinding.tool;
+      if (typeof rememberTool !== "string" || rememberTool.trim().length === 0) {
+        throw new AgentIdentityError(
+          "SCHEMA_INVALID",
+          `mcp provider "${name}" has an empty "tools.remember.tool"`
+        );
+      }
+      const rememberArgs: Record<string, string> = {};
+      for (const [key, value] of Object.entries(rememberBinding.args ?? {})) {
+        // remember bindings only understand "$text"; any other $-variable is a
+        // mistake and is rejected by expandValue instead of leaking through.
+        rememberArgs[key] = value === "$text" ? value : expandValue(value, identityDir);
+      }
+      this.#rememberTool = rememberTool;
+      this.#rememberArgs = rememberArgs;
+    }
   }
 
   info(): Promise<ProviderInfo> {
+    const capabilities: ProviderInfo["capabilities"] = this.#rememberTool
+      ? ["recall", "remember"]
+      : ["recall"];
     return Promise.resolve({
       api: 1,
-      capabilities: ["recall"],
+      capabilities,
       isolation: "per-process-env"
     });
   }
 
   recall(req: RecallRequest): Promise<MemoryItem[]> {
+    const recallArgs: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(this.#bindingArgs)) {
+      if (value === "$query") {
+        recallArgs[key] = req.query;
+      } else if (value === "$limit") {
+        recallArgs[key] = req.limit;
+      } else {
+        recallArgs[key] = value;
+      }
+    }
+    return this.#callTool(this.#tool, recallArgs, req.signal);
+  }
+
+  remember(
+    namespace: Namespace,
+    item: MemoryItemInput,
+    options: RememberOptions
+  ): Promise<{ id?: string } | void> {
+    void namespace;
+    const rememberTool = this.#rememberTool;
+    if (rememberTool === undefined) {
+      return Promise.reject(
+        new AgentIdentityError(
+          "PROVIDER_ERROR",
+          'mcp provider has no "tools.remember" binding; cannot remember'
+        )
+      );
+    }
+    if (typeof item.text !== "string" || item.text.trim().length === 0) {
+      return Promise.reject(
+        new AgentIdentityError("INVALID_ARGS", "Memory text must not be empty.")
+      );
+    }
+    const rememberArgs: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(this.#rememberArgs)) {
+      rememberArgs[key] = value === "$text" ? item.text : value;
+    }
+    return this.#callTool(rememberTool, rememberArgs, options.signal).then(() => ({}));
+  }
+
+  /**
+   * Shared stdio lifecycle for recall and remember: spawn → initialize →
+   * notifications/initialized → tools/list → tools/call → clean up. Each call
+   * spawns a fresh child and there is no retry.
+   */
+  #callTool(
+    toolName: string,
+    toolArgs: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<MemoryItem[]> {
     return new Promise<MemoryItem[]>((resolve, reject) => {
       let child: ReturnType<typeof spawn>;
       try {
@@ -208,7 +288,7 @@ export class McpProvider implements MemoryProvider {
           return;
         }
         settled = true;
-        req.signal.removeEventListener("abort", onAbort);
+        signal.removeEventListener("abort", onAbort);
         for (const entry of pending.values()) {
           entry.reject(error);
         }
@@ -226,7 +306,7 @@ export class McpProvider implements MemoryProvider {
           return;
         }
         settled = true;
-        req.signal.removeEventListener("abort", onAbort);
+        signal.removeEventListener("abort", onAbort);
         try {
           child.stdin?.end();
         } catch {
@@ -241,7 +321,7 @@ export class McpProvider implements MemoryProvider {
       }
 
       function onAbort(): void {
-        const reason = req.signal.reason;
+        const reason = signal.reason;
         fail(
           reason instanceof AgentIdentityError
             ? reason
@@ -249,11 +329,11 @@ export class McpProvider implements MemoryProvider {
         );
       }
 
-      if (req.signal.aborted) {
+      if (signal.aborted) {
         onAbort();
         return;
       }
-      req.signal.addEventListener("abort", onAbort, { once: true });
+      signal.addEventListener("abort", onAbort, { once: true });
 
       child.on("error", (error) => {
         fail(
@@ -359,27 +439,12 @@ export class McpProvider implements MemoryProvider {
         });
       }
 
-      const bindingArgs = this.#bindingArgs;
-      const buildArgs = (query: string, limit: number): Record<string, unknown> => {
-        const out: Record<string, unknown> = {};
-        for (const [key, value] of Object.entries(bindingArgs)) {
-          if (value === "$query") {
-            out[key] = query;
-          } else if (value === "$limit") {
-            out[key] = limit;
-          } else {
-            out[key] = value;
-          }
-        }
-        return out;
-      };
-
       void (async () => {
         try {
           await send("initialize", {
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {},
-            clientInfo: { name: "agent-identity", version: "0.1.2" }
+            clientInfo: { name: "agent-identity", version: VERSION }
           });
           try {
             child.stdin?.write(
@@ -397,16 +462,16 @@ export class McpProvider implements MemoryProvider {
             list && typeof list === "object" && Array.isArray((list as { tools?: unknown }).tools)
               ? ((list as { tools: Array<{ name?: unknown }> }).tools)
               : [];
-          if (!tools.some((tool) => tool && tool.name === this.#tool)) {
+          if (!tools.some((tool) => tool && tool.name === toolName)) {
             throw new AgentIdentityError(
               "PROVIDER_ERROR",
-              `mcp server does not expose tool "${this.#tool}"`
+              `mcp server does not expose tool "${toolName}"`
             );
           }
 
           const result = await send("tools/call", {
-            name: this.#tool,
-            arguments: buildArgs(req.query, req.limit)
+            name: toolName,
+            arguments: toolArgs
           });
           if (
             result &&
@@ -419,7 +484,7 @@ export class McpProvider implements MemoryProvider {
             );
           }
 
-          succeed(mapContent(result, this.#tool));
+          succeed(mapContent(result, toolName));
         } catch (error) {
           if (error instanceof AgentIdentityError) {
             fail(error);

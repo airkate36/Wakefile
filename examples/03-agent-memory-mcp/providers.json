@@ -19,6 +19,12 @@
             "query": "$query",
             "limit": "$limit"
           }
+        },
+        "remember": {
+          "tool": "memory_remember",
+          "args": {
+            "text": "$text"
+          }
         }
       }
     }

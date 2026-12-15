@@ -8,11 +8,15 @@
  *   bad-json      emit a non-JSON line on every request (illegal response)
  *   bad-after-init  answer initialize (and count it), then emit non-JSON
  *   exit-nonzero  exit(3) immediately (non-zero exit)
+ *   missing-remember-tool  tools/list omits memory_remember
+ *   remember-iserror       memory_remember returns a tool error (isError: true)
  *
  * Env (all optional):
  *   FIXTURE_PID_FILE      writes its PID (for kill verification)
  *   FIXTURE_PROBE_FILE    writes selected process.env for env-whitelist tests
  *   FIXTURE_COUNT_FILE    appends one line per `initialize` (no-retry check)
+ *   FIXTURE_INIT_FILE     appends the clientInfo received on initialize
+ *   FIXTURE_REMEMBER_FILE writes the arguments of a memory_remember call
  */
 import { appendFileSync, writeFileSync } from "node:fs";
 
@@ -56,6 +60,16 @@ const TOOLS = [
     name: "echo_args",
     description: "Echo the received arguments verbatim",
     inputSchema: { type: "object" }
+  },
+  {
+    name: "memory_remember",
+    description: "Store one memory",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string" }
+      }
+    }
   }
 ];
 
@@ -85,6 +99,12 @@ function handleLine(line: string): void {
     if (process.env.FIXTURE_COUNT_FILE) {
       appendFileSync(process.env.FIXTURE_COUNT_FILE, "init\n");
     }
+    if (process.env.FIXTURE_INIT_FILE) {
+      appendFileSync(
+        process.env.FIXTURE_INIT_FILE,
+        JSON.stringify(msg.params?.clientInfo ?? null) + "\n"
+      );
+    }
     send({
       jsonrpc: "2.0",
       id: msg.id,
@@ -107,7 +127,16 @@ function handleLine(line: string): void {
   }
 
   if (msg.method === "tools/list") {
-    send({ jsonrpc: "2.0", id: msg.id, result: { tools: TOOLS } });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        tools:
+          mode === "missing-remember-tool"
+            ? TOOLS.filter((t) => t.name !== "memory_remember")
+            : TOOLS
+      }
+    });
     return;
   }
 
@@ -133,6 +162,34 @@ function handleLine(line: string): void {
         jsonrpc: "2.0",
         id: msg.id,
         result: { content: [{ type: "text", text: JSON.stringify(args) }] }
+      });
+      return;
+    }
+
+    if (name === "memory_remember") {
+      if (mode === "remember-iserror") {
+        send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            content: [{ type: "text", text: "memory store failed" }],
+            isError: true
+          }
+        });
+        return;
+      }
+      if (process.env.FIXTURE_REMEMBER_FILE) {
+        appendFileSync(
+          process.env.FIXTURE_REMEMBER_FILE,
+          JSON.stringify({ name, arguments: args }) + "\n"
+        );
+      }
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          content: [{ type: "text", text: `remembered: ${String(args.text ?? "")}` }]
+        }
       });
       return;
     }
