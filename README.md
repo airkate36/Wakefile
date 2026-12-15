@@ -2,7 +2,7 @@
 
 > 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
 
-`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，原生压缩（含 `/compact`）把 wake 压掉则重建并重注同一身份；v0.2.1 补上记忆写入闭环：内置 `local` provider 可写（`remember` 追加 JSONL、幂等），MCP provider 支持 `tools.remember` 绑定（真实 `agent-memory-mcp` 的 `memory_remember`），新增 CLI `agent-id remember <id|path> "内容"` 只写当前唯一生效的 provider；`--version` 与 MCP clientInfo 统一读 `package.json` 版本；v0.3.0-beta 增加新会话身份选择界面（P3-beta Client）：DSH web 插件通过 Host RPC `/agent-identity` 读写待生效选择，首条消息前可在会话头部选择身份 / 不启用 / 接续旧对话，并新建身份。
+`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，原生压缩（含 `/compact`）把 wake 压掉则重建并重注同一身份；v0.2.1 补上记忆写入闭环：内置 `local` provider 可写（`remember` 追加 JSONL、幂等），MCP provider 支持 `tools.remember` 绑定（真实 `agent-memory-mcp` 的 `memory_remember`），新增 CLI `agent-id remember <id|path> "内容"` 只写当前唯一生效的 provider；`--version` 与 MCP clientInfo 统一读 `package.json` 版本；v0.3.1 增加新会话身份选择界面（P3-beta Client）：DSH web 插件通过 Host RPC `/agent-identity` 读写待生效选择，首条消息前可在会话头部选择身份 / 不启用 / 接续旧对话，并新建身份。
 
 ---
 
@@ -180,7 +180,7 @@ node dist/src/cli.js wake --anchor <old-session-id> --session <new-session-id> [
 
 Host 可复用的纯 API 在 `src/choice.ts`：`validateChoice`、`validatePendingChoice`、`writePendingChoice`、`getSessionChoiceState`、`listChoiceIdentities`、`listRecentAnchors`、`bindValidatedChoice` 等；状态目录默认 `stateDir`（CLI `--state-dir`，适配器配置同名字段）。
 
-### P3-beta：身份选择界面与 Host RPC（v0.3.0-beta）
+### P3-beta：身份选择界面与 Host RPC（v0.3.1）
 
 **Client 加载方式。** 包 `package.json` 的 `dsh.client` 声明一个 `web` 平台客户端模块（`exports["./client"] → ./client/client.js`，`immediately: true`，包级模块图边 `@deepseek-ai/dsh-client-ui-conversation` 与 `@deepseek-ai/dsh-client-connection`）。`client/client.js` 是单文件 CJS bundle：经 `window.__ModuleLoader__.load({ id: 'agent-identity', factory(require) { ... } })` 注册，只 `require('react')`（`react-dom` 可选，用来 `createPortal` 到 `document.body`，不可用时内联渲染），不依赖任何 DSH 内部包；模块自身 `inject: ['slots', 'connection']`，在 `conversation.hero.options` 槽位（id `agent-identity.picker`，order 100，label `身份`）注册选择器。会话锁定后选择器只以只读态显示，不提供更改。
 
@@ -194,7 +194,7 @@ Host 可复用的纯 API 在 `src/choice.ts`：`validateChoice`、`validatePendi
 
 Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host 自己从会话解析，身份与锚点只来自 `identitiesDir` / `stateDir` 内的记录。错误码沿用 alpha：`IDENTITY_NOT_FOUND`、`IDENTITY_INVALID`、`ANCHOR_UNAVAILABLE`、`ANCHOR_IDENTITY_MISSING`、`ANCHOR_IDENTITY_CONFLICT`、`PENDING_INVALID`、`STATE_IO_ERROR`、`SESSION_IDENTITY_LOCKED`，以及入参校验失败的 `INVALID_ARGS`；可重试的 I/O 错误 `retryable: true`，Client 展示可重试提示而不是当作已删除。`anchor_id` 只保存对旧会话的引用，不复制旧聊天记录；按锚点过滤记忆需 provider 另行支持。
 
-**版本说明。** 当前包版本为 `0.3.0-beta`（正式号由项目负责人另行确定）。以上 P3-beta 行为以单测（`dist/test/p3-choice.test.js`、`p3-adapter-selector.test.js`、`p3-rpc.test.js`、`p3-client.test.js`）为验收依据。2026-12-16 05:45–05:49 在真实 DSH（Windows）里验证过（Host `21e8ecb` 经插件 disable→enable 热重载、未杀进程重启）：新会话头部显示「身份 远」；显式选「青岚」后首条回复自称青岚、会话记录里有 `# Wake — 青岚`、锁定 `source: explicit`；不选时走工作区默认（远）并写 `source: workspace`；选「不启用」时记录里没有 `# Wake —`、锁为 `mode: none`（别的记忆插件仍可能注入长期记忆，所以回复未必忘记身份）；「接续旧对话」能继承身份并把 `anchor_id` 写进锁；伪造损坏的 pending 选择会显示红色「选择记录损坏」横幅，重选后恢复。注意：热重载前已存在的空白会话没有注册 selector 状态，必须新建会话才走 P3 首轮注入；正常退出重启后都是新 Agent，不受影响。
+**版本说明。** 当前包版本为 `0.3.1`（用户 2026-12-16 定）。以上 P3-beta 行为以单测（`dist/test/p3-choice.test.js`、`p3-adapter-selector.test.js`、`p3-rpc.test.js`、`p3-client.test.js`）为验收依据。2026-12-16 05:45–05:49 在真实 DSH（Windows）里观察到（Host `21e8ecb` 经插件 disable→enable 热重载、未杀进程重启）：新会话头部显示「身份 远」；显式选「青岚」后首条回复自称青岚、会话记录里有 `# Wake — 青岚`、锁定 `source: explicit`；不选时走工作区默认（远）并写 `source: workspace`；选「不启用」时记录里没有 `# Wake —`、锁为 `mode: none`（别的记忆插件仍可能注入长期记忆，所以回复未必忘记身份）；「接续旧对话」能继承身份并把 `anchor_id` 写进锁；伪造损坏的 pending 选择会显示红色「选择记录损坏」横幅，重选后恢复。注意：热重载前已存在的空白会话没有注册 selector 状态，必须新建会话才走 P3 首轮注入；正常退出重启后都是新 Agent，不受影响。**以上热重载观察只算过程证据，不等于 0.3.1 最终验收**；用户 2026-12-16 要求：完全退出重启后逐个场景在真机手工演示，再让子代理扮演用户验收找 bug——通过之前不宣称 0.3.1 验收完成。
 
 ---
 
