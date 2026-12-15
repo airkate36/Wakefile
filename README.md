@@ -2,7 +2,7 @@
 
 > 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
 
-`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，压缩（含真实 `/compact`）把 wake 压掉则重建并重注同一身份；v0.2.1 补上记忆写入闭环：内置 `local` provider 可写（`remember` 追加 JSONL、幂等），MCP provider 支持 `tools.remember` 绑定（真实 `agent-memory-mcp` 的 `memory_remember`），新增 CLI `agent-id remember <id|path> "内容"` 只写当前唯一生效的 provider；`--version` 与 MCP clientInfo 统一读 `package.json` 版本。
+`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，原生压缩（含 `/compact`）把 wake 压掉则重建并重注同一身份；v0.2.1 补上记忆写入闭环：内置 `local` provider 可写（`remember` 追加 JSONL、幂等），MCP provider 支持 `tools.remember` 绑定（真实 `agent-memory-mcp` 的 `memory_remember`），新增 CLI `agent-id remember <id|path> "内容"` 只写当前唯一生效的 provider；`--version` 与 MCP clientInfo 统一读 `package.json` 版本。
 
 ---
 
@@ -66,7 +66,7 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
   - 注入前用 `agent.session.deriveMessages()` 检查当前 model-visible surface：已有 `source.kind === 'agent-identity'` 且 uid 与本次解析身份相同的 wake → 不注入、不重新生成、不写会话锁；存在别的身份的 wake、或会话锁指向别的身份 → warn 并跳过；可见消息里没有 identity wake → 才重建 wake 并 `agent.inject()`。
   - 缺失或抛错的 `deriveMessages()` 视为「无法判断」，非 `startup` 保守跳过（warn），不冒险制造重复；`startup` 不依赖它，行为不变。
   - 说明：当前 DSH 只发射 `startup` / `resume` 两种 `agent/created` source；`clear` / `compact` source 属预留（联合类型里有，但尚无发射点），适配器已支持并有单测。
-- 真实 `/compact`（v0.2.0）：当前 DSH 的手动/自动压缩不重建 agent、不触发 `agent/created`，所以适配器另监听 `session/event` 的 `compaction/end`（不是 `agent/created`）。仅在 `compaction/end` 不带 `error`（成功、post-commit、替换后的 surface 已生效）时处理：按 session 找到创建时登记的 live agent，用登记时的 `effectiveConfig`；若压缩后可见消息里仍有同 uid wake → 不注入；若 wake 被压掉 → 重建同一身份 wake 并 `agent.inject()`。未登记的 session、失败压缩、其他事件、已 `agent/disposed` 的 agent 都忽略。`agent/disposed` / `session/disposed` 会清掉内存登记。
+- DSH 原生压缩（v0.2.0）：DSH 自己的手动/自动压缩不重建 agent、不触发 `agent/created`，所以适配器另监听 `session/event` 的 `compaction/end`（不是 `agent/created`）。仅在 `compaction/end` 不带 `error`（成功、post-commit、替换后的 surface 已生效）时处理：按 session 找到创建时登记的 live agent，用登记时的 `effectiveConfig`；若压缩后可见消息里仍有同 uid wake → 不注入；若 wake 被压掉 → 重建同一身份 wake 并 `agent.inject()`。未登记的 session、失败压缩、其他事件、已 `agent/disposed` 的 agent 都忽略。`agent/disposed` / `session/disposed` 会清掉内存登记。（若 profile 由 billion-context 接管压缩，DSH 原生 `/compact` 会被它关闭，见下节；此时不触发本路径。）
 - 同一 agent 的压缩重注有 per-entry 并发保护：一次构建/注入进行中时再来 `compaction/end` 先跳过，结束（含失败）后清标志，因此不会因重复/并发事件注入两针；若观测到压缩后的历史已经不再保留旧 wake，后续再次成功压缩可在下一轮补注。
 - wake 头部带中英文「身份优先级」声明：若其他已注入记忆或工作区说明里的名字/角色与本会话身份冲突，以 wake 为准。实测 meow-memory 的旧长期记忆会在首轮覆盖注入身份，所以这条声明是必需的。
 - 身份选择顺序：`identityDir` → `identity` → `identitiesDir` 下唯一的身份；有多个身份时必须配置 `identity`。
@@ -74,6 +74,24 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 - 会话首次注入会写入状态目录的会话锁；同一会话不能跨身份切换。
 - `wake.json` 的 `include` 含 `provider` 时会按配置召回，失败遵循 `on_error` 降级并记录 warning。
 - 身份缺失、锁冲突、注入失败、压缩重注失败、可见消息不可读只打印 `[agent-identity]` warning 并跳过，不阻塞 DSH 创建会话，也不向 `session/event` 外抛错。
+
+### 与 billion-context 共存（实测 v0.2.1）
+
+当 profile 由 `billion-context`（bili）接管上下文压缩时，它的 bundle 会关闭 DSH 原生 `compaction-basic` 自动压缩与 `command-compact`（`/compact`）；压缩由 bili 在出站请求上完成，只改发给模型的内容，不改 DSH 会话文件。因此：
+
+- 上节的 `compaction/end` 补注不会触发；此时靠 bili 的保护配置让 wake 永不被折叠。
+- 在 bili 配置文件（Windows 为 `C:\Users\<你>\.config\billion-context\billion-context.json`）加入：
+
+```json
+{
+  "compress": {
+    "protectedUserPatterns": ["<!-- agent-identity:"]
+  }
+}
+```
+
+  然后热重载 bili 配置，例如 `POST http://127.0.0.1:18787/__bili/config/reload`（端口按 `~/.local/state/billion-context/port-zone.json`；本机 dsh 车道是 18787），或下一次启动时生效。wake 头部固定带 `<!-- agent-identity: <uid> -->`，bili 会把命中的用户消息标为 PROTECTED、不参与折叠。
+- 2026-12-16 实测（bili 0.1.219）：配置后在新 alpha 会话里调用 `compress` 折叠早期消息为 b1；原 wake `m00001`（689 token）在 `acp_status` 中仍为 PROTECTED、不在 b1 内；压缩后的回答仍是「我是远（alpha），example 工程的项目总监」。该配置是 bili 侧设置，本包不会自动改你的 bili 配置；没装 bili 或 bili 未启用时不需要它。
 
 ---
 
