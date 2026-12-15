@@ -530,6 +530,24 @@ export function writePendingChoice(input: {
   if (typeof sessionId !== "string" || sessionId === "") {
     throw problem("INVALID_ARGS", "Session id is required.");
   }
+  if (
+    choice.mode === "identity" &&
+    typeof choice.identityId === "string" &&
+    (path.isAbsolute(choice.identityId) ||
+      choice.identityId.includes("/") ||
+      choice.identityId.includes("\\"))
+  ) {
+    throw problem("INVALID_ARGS", "identityId must be a non-empty slug.");
+  }
+  let existingLock: SessionLock | null;
+  try {
+    existingLock = readSessionLock(stateDir, sessionId);
+  } catch (error) {
+    throw problem("STATE_IO_ERROR", `Cannot read session lock: ${(error as Error).message}`);
+  }
+  if (existingLock !== null) {
+    throw problem("SESSION_IDENTITY_LOCKED", "This session is already locked to its identity choice.");
+  }
   const validated = validateChoice({
     stateDir,
     identitiesDir,

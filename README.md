@@ -170,6 +170,7 @@ CLI：
 
 ```bash
 node dist/src/cli.js choice state <session-id> [--workspace <identity-id>]   # 预检状态（none/workspace/pending/locked/invalid）
+node dist/src/cli.js choice pending <session-id>                              # 读取该会话的 pending 选择记录
 node dist/src/cli.js choice identities                                        # 列出身份及 valid/error
 node dist/src/cli.js choice anchors [--limit <n>]                             # 可作为 --anchor 的近期已绑定会话（ok/stale）
 node dist/src/cli.js choice set <session-id> identity <identity-id> [--anchor <old-session-id>]

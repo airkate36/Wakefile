@@ -933,3 +933,36 @@ test("p3 errors: toChoiceProblem maps AgentIdentityError codes and unknown error
   const w = writePendingRecord.length; // keep import used
   assert.equal(typeof w, "number");
 });
+
+test("p3 choice: path-like identityId is rejected and leaves no pending", (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  assert.throws(
+    () =>
+      writePendingChoice({
+        stateDir: fx.stateDir,
+        identitiesDir: fx.identitiesDir,
+        sessionId: "session-path-id",
+        choice: { mode: "identity", identityId: "..\\outside\\beta" },
+      }),
+    (error: unknown) => isAgentIdentityError(error) && error.code === "INVALID_ARGS"
+  );
+  assert.equal(fs.existsSync(pendingPath(fx.stateDir, "session-path-id")), false);
+});
+
+test("p3 choice: pending write is rejected for a locked session", (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bindOldSession(fx, "session-already-locked", "alpha");
+  assert.throws(
+    () =>
+      writePendingChoice({
+        stateDir: fx.stateDir,
+        identitiesDir: fx.identitiesDir,
+        sessionId: "session-already-locked",
+        choice: { mode: "identity", identityId: "beta" },
+      }),
+    (error: unknown) => isAgentIdentityError(error) && error.code === "SESSION_IDENTITY_LOCKED"
+  );
+  assert.equal(fs.existsSync(pendingPath(fx.stateDir, "session-already-locked")), false);
+});
