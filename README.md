@@ -159,7 +159,8 @@ node dist/src/cli.js define revert nova 0 --author user --expect-version 4   # �
 ```bash
 node dist/src/cli.js export nova                # 导出到 ./nova-identity/
 node dist/src/cli.js import ./nova-identity     # 导回，provider 强制不可信
-node dist/src/cli.js import ./nova-identity --as nova2   # 换 slug，uid 不变
+node dist/src/cli.js import ./nova-identity --as nova2   # 换 slug，uid 不变；原 uid 仍被别的 slug 占用则报 IDENTITY_UID_CONFLICT
+node dist/src/cli.js import ./nova-identity --as nova2 --keep-uid   # 显式故意克隆同一 uid（共用会话锁/记忆命名空间，风险自担）
 node dist/src/cli.js trust nova                 # 列出 provider 及 trusted 状态
 node dist/src/cli.js trust nova local           # 切换 local 的 trusted（true ↔ false）
 ```

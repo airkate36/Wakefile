@@ -57,7 +57,9 @@ Usage:
       delete an identity (preview by default; --yes to delete; --force detaches pending only; --detach-sessions explicitly detaches locked sessions after backup) / restore a backup / rebind one session lock from a backup
   agent-id trust <id> [provider]
   agent-id export <id> [--out <dir>]
-  agent-id import <dir> [--as <id>]
+  agent-id import <dir> [--as <id>] [--keep-uid]
+      import refuses when the uid is already used by another slug (IDENTITY_UID_CONFLICT);
+      --keep-uid allows a deliberate clone sharing that uid (same session locks / memory namespace)
 
 Global:
   --help      show this help

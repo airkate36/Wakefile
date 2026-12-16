@@ -33,6 +33,13 @@ import {
 
 export interface ImportOptions {
   as?: string;
+  /**
+   * Allow importing an identity whose uid is already used by another slug.
+   * Default: refuse with IDENTITY_UID_CONFLICT. With this flag, two slugs
+   * share one uid (and therefore one session-lock / memory namespace) — only
+   * for deliberate clones; never the default.
+   */
+  keepUid?: boolean;
   env?: Env;
 }
 
@@ -239,6 +246,54 @@ export function importIdentity(packagePath: string, opts: ImportOptions = {}): I
   const target = join(root, finalId);
   if (existsSync(target)) {
     throw new AgentIdentityError("IDENTITY_ID_CONFLICT", `身份 id 已存在: ${finalId}`);
+  }
+
+  // Scan every existing identity directory for the same uid. Two slugs sharing
+  // one uid are treated as the same identity by session locks / anchors /
+  // memory namespaces, so a plain import (or `--as`) must not silently create a
+  // duplicate; `--keep-uid` is the explicit opt-in for deliberate clones.
+  if (!opts.keepUid) {
+    for (const name of readdirSync(root).sort()) {
+      if (name === finalId || name.startsWith(".")) continue;
+      const dir = join(root, name);
+      let st;
+      try {
+        st = lstatSync(dir);
+      } catch {
+        continue;
+      }
+      if (!st.isDirectory() || st.isSymbolicLink()) continue;
+      const file = join(dir, "identity.json");
+      if (!existsSync(file)) continue;
+      let raw: string;
+      try {
+        raw = readFileSync(file, "utf8");
+      } catch {
+        throw new AgentIdentityError(
+          "IDENTITY_INVALID",
+          `无法读取已有身份的 identity.json 以检查 uid 冲突: ${file}`
+        );
+      }
+      let other: unknown;
+      try {
+        other = JSON.parse(raw.replace(/^\uFEFF/, ""));
+      } catch {
+        throw new AgentIdentityError(
+          "IDENTITY_INVALID",
+          `已有身份的 identity.json 不是合法 JSON，无法检查 uid 冲突: ${file}`
+        );
+      }
+      const otherUid =
+        typeof other === "object" && other !== null && !Array.isArray(other)
+          ? (other as Record<string, unknown>).uid
+          : undefined;
+      if (otherUid === identityObj.uid) {
+        throw new AgentIdentityError(
+          "IDENTITY_UID_CONFLICT",
+          `uid ${String(identityObj.uid)} 已被另一个身份 ${name} 使用；默认拒绝导入。确认要故意克隆同一 uid（共用会话锁与记忆命名空间）时，加 --keep-uid 显式放行。`
+        );
+      }
+    }
   }
 
   const newIdentity: Record<string, unknown> = { ...identityObj };

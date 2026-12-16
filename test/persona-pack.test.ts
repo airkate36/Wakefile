@@ -853,7 +853,7 @@ test("D2 导出：带 persona-packs 的身份完整导出（manifest 含 pack.js
     assert.equal(f.bytes, buf.length, `bytes mismatch ${f.path}`);
   }
 
-  const imported = importIdentity(exported.packageDir, { as: "copy", env });
+  const imported = importIdentity(exported.packageDir, { as: "copy", keepUid: true, env });
   const copyDir = imported.identityDir;
   assert.equal(copyDir, path.join(idsDir, "copy"));
   const cfg = loadIdentity(copyDir);

@@ -13,10 +13,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { AgentIdentityError } from "../src/errors.js";
 import { exportIdentity, type ExportManifest } from "../src/export.js";
 import { importIdentity } from "../src/import.js";
 
+const CLI = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const UID = "0195d0e0-7a5a-7a40-9f42-3e9b0a3c8d11";
 
 function makeHome(): string {
@@ -320,4 +323,83 @@ test("失败导入不留半成品目录", (t) => {
     const names = readdirSync(idRoot);
     assert.deepEqual(names, [], "失败导入不得残留临时/目标目录");
   }
+});
+
+test("uid 已被另一个 slug 使用时 --as 默认拒导（IDENTITY_UID_CONFLICT），--keep-uid 显式放行", (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  buildIdentity(home, "nova");
+  const { packageDir } = buildAndExport(home, "nova");
+
+  // Same home: uid already owned by "nova".
+  assert.throws(
+    () => importIdentity(packageDir, { as: "clone", env: { AGENT_IDENTITY_HOME: home } }),
+    (err: unknown) =>
+      err instanceof AgentIdentityError &&
+      err.code === "IDENTITY_UID_CONFLICT" &&
+      /nova/.test(err.message)
+  );
+  assert.equal(existsSync(join(home, "identities", "clone")), false, "冲突失败不得留下目标目录");
+  assert.deepEqual(readdirSync(join(home, "identities")), ["nova"]);
+  // The original identity is untouched.
+  assert.equal((readJson(join(home, "identities", "nova", "identity.json")) as Record<string, unknown>).uid, UID);
+
+  // Explicit opt-in allows the deliberate duplicate-uid clone, and the clone
+  // keeps the uid while taking the new slug.
+  const cloned = importIdentity(packageDir, {
+    as: "clone",
+    keepUid: true,
+    env: { AGENT_IDENTITY_HOME: home },
+  });
+  assert.equal(cloned.id, "clone");
+  assert.equal(cloned.uid, UID);
+  const cloneJson = readJson(join(cloned.identityDir, "identity.json")) as Record<string, unknown>;
+  assert.equal(cloneJson.uid, UID);
+  assert.equal(cloneJson.id, "clone");
+
+  // Importing a different-uid identity while another slug exists is unaffected.
+  const otherHome = makeHome();
+  t.after(() => rmSync(otherHome, { recursive: true, force: true }));
+  buildIdentity(otherHome, "other", { uid: "0195d0e0-7a5a-7a40-9f42-3e9b0a3c8d22", id: "other" });
+  const ok = importIdentity(packageDir, { env: { AGENT_IDENTITY_HOME: otherHome } });
+  assert.equal(ok.uid, UID);
+  assert.equal(ok.id, "nova");
+});
+
+test("CLI import: 默认拒 uid 冲突并退出非 0，--keep-uid 才成功", (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  buildIdentity(home, "nova");
+  const { packageDir } = buildAndExport(home, "nova");
+  const env = { AGENT_IDENTITY_HOME: home };
+  const refused = spawnSync(
+    process.execPath,
+    [CLI, "import", packageDir, "--as", "copy"],
+    { encoding: "utf8", env: { ...process.env, ...env } }
+  );
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /IDENTITY_UID_CONFLICT/);
+  assert.equal(existsSync(join(home, "identities", "copy")), false);
+
+  const accepted = spawnSync(
+    process.execPath,
+    [CLI, "import", packageDir, "--as", "copy", "--keep-uid"],
+    { encoding: "utf8", env: { ...process.env, ...env } }
+  );
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.ok(existsSync(join(home, "identities", "copy", "identity.json")));
+
+  // Plain `import <dir>` (id taken from the package) also refuses when the uid
+  // is already owned by a different slug.
+  const otherHome = makeHome();
+  t.after(() => rmSync(otherHome, { recursive: true, force: true }));
+  buildIdentity(otherHome, "other", { uid: UID, id: "other" });
+  const bad = spawnSync(
+    process.execPath,
+    [CLI, "import", packageDir],
+    { encoding: "utf8", env: { ...process.env, AGENT_IDENTITY_HOME: otherHome } }
+  );
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /IDENTITY_UID_CONFLICT/);
+  assert.equal(existsSync(join(otherHome, "identities", "nova")), false);
 });
