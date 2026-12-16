@@ -30,6 +30,7 @@ import {
   type ManifestFile,
   type MinimalIdentity
 } from "./export.js";
+import { parseJsonText, stripBom } from "./util/fs.js";
 
 export interface ImportOptions {
   as?: string;
@@ -65,7 +66,7 @@ function readManifest(packageDir: string): ExportManifest {
   const raw = readFileSync(abs, "utf8");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = parseJsonText(raw);
   } catch {
     throw new AgentIdentityError("SCHEMA_INVALID", "manifest.json 不是合法 JSON");
   }
@@ -140,7 +141,7 @@ function walkPackageFiles(packageDir: string): string[] {
 function forceUntrusted(raw: string): string {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = parseJsonText(raw);
   } catch {
     throw new AgentIdentityError("SCHEMA_INVALID", "providers.json 不是合法 JSON");
   }

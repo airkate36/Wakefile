@@ -5,6 +5,7 @@ import { AgentIdentityError } from "./errors.js";
 import { isValidSlug } from "./identity.js";
 import { sessionLockPath } from "./session.js";
 import { writeTextFileAtomic } from "./util/fs.js";
+import { parseJsonText, stripBom } from "./util/fs.js";
 
 /**
  * v0.4.4 / P0-2+P0-3 identity deletion (Host-side core).
@@ -154,7 +155,7 @@ function readJsonRecord(file: string): Record<string, unknown> | null {
     throw new AgentIdentityError("STATE_IO_ERROR", `Cannot read reference file: ${errorText(err)}`);
   }
   try {
-    const value: unknown = JSON.parse(raw);
+    const value: unknown = parseJsonText(raw);
     if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
     return value as Record<string, unknown>;
   } catch {
@@ -175,7 +176,7 @@ function detectExternalProvider(identityDir: string): boolean {
   // fail closed rather than deleting a possibly configured provider.
   let value: unknown;
   try {
-    value = JSON.parse(raw);
+    value = parseJsonText(raw);
   } catch {
     return true;
   }
@@ -190,7 +191,7 @@ function detectLocalMemory(identityDir: string): boolean {
     const providersFile = path.join(identityDir, "providers.json");
     let dataDir = "memory";
     if (fs.existsSync(providersFile)) {
-      const cfg = JSON.parse(fs.readFileSync(providersFile, "utf8")) as { providers?: Record<string, { data_dir?: string }> };
+      const cfg = parseJsonText(fs.readFileSync(providersFile, "utf8")) as { providers?: Record<string, { data_dir?: string }> };
       for (const p of Object.values(cfg.providers ?? {})) {
         if (p && typeof p.data_dir === "string" && p.data_dir.trim() !== "") {
           dataDir = p.data_dir;
@@ -274,7 +275,7 @@ function loadTarget(identitiesDir: string, slug: string): { dir: string; uid: st
   }
   let cfg: Record<string, unknown>;
   try {
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = parseJsonText(raw);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
     cfg = parsed as Record<string, unknown>;
   } catch {
@@ -552,7 +553,7 @@ export function resolveBackupDir(input: { backup: string; stateDir: string }): s
 function readBackupManifest(backupDir: string): IdentityDeleteManifest {
   const manifestPath = path.join(backupDir, "manifest.json");
   try {
-    const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as IdentityDeleteManifest;
+    const parsed = parseJsonText(fs.readFileSync(manifestPath, "utf8")) as IdentityDeleteManifest;
     if (!parsed || parsed.schema !== 1 || !isValidSlug(parsed.slug) || typeof parsed.uid !== "string") throw new Error("bad manifest");
     return parsed;
   } catch (err) {
@@ -567,7 +568,7 @@ function verifyBackedIdentity(backupDir: string, manifest: IdentityDeleteManifes
   }
   // Verify the backup's identity.json matches the manifest uid.
   try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(backedIdentity, "identity.json"), "utf8")) as { uid?: string };
+    const cfg = parseJsonText(fs.readFileSync(path.join(backedIdentity, "identity.json"), "utf8")) as { uid?: string };
     if (cfg.uid !== manifest.uid) throw new Error("uid mismatch");
   } catch (err) {
     throw new AgentIdentityError("IDENTITY_RESTORE_INVALID", `备份中的 identity.json 与 manifest 不一致：${errorText(err)}`);
@@ -590,7 +591,7 @@ function clearDetachedSessionRecord(stateDir: string, sessionId: string, backupI
   }
   let record: Record<string, unknown> | null = null;
   try {
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = parseJsonText(raw);
     if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) record = parsed as Record<string, unknown>;
   } catch {
     record = null;
@@ -622,7 +623,7 @@ export function restoreIdentity(input: { backup: string; identitiesDir: string; 
     }
     let existingUid: string | null = null;
     try {
-      const cfg = JSON.parse(fs.readFileSync(path.join(dest, "identity.json"), "utf8")) as { uid?: unknown };
+      const cfg = parseJsonText(fs.readFileSync(path.join(dest, "identity.json"), "utf8")) as { uid?: unknown };
       if (typeof cfg.uid === "string") existingUid = cfg.uid;
     } catch { existingUid = null; }
     if (existingUid !== null && existingUid !== manifest.uid) {
@@ -661,7 +662,7 @@ export function restoreIdentity(input: { backup: string; identitiesDir: string; 
           // Clear the detached trace for each restored session, scoped to this backup.
           let sessionId: string | null = null;
           try {
-            const parsed: unknown = JSON.parse(fs.readFileSync(src, "utf8"));
+            const parsed: unknown = parseJsonText(fs.readFileSync(src, "utf8"));
             const sid = parsed && typeof parsed === "object" && !Array.isArray(parsed)
               ? (parsed as Record<string, unknown>)["session_id"]
               : undefined;
@@ -727,7 +728,7 @@ export function rebindIdentitySession(input: {
       const file = path.join(refsDir, name);
       let rec: Record<string, unknown> | null = null;
       try {
-        const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+        const parsed: unknown = parseJsonText(fs.readFileSync(file, "utf8"));
         if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) rec = parsed as Record<string, unknown>;
       } catch { rec = null; }
       if (rec && rec["session_id"] === sessionId) {

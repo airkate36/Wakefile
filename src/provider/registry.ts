@@ -9,6 +9,7 @@ import type {
 } from "../types.js";
 import { LocalProvider } from "./local.js";
 import { McpProvider } from "./mcp.js";
+import { parseJsonText } from "../util/fs.js";
 
 export const DEFAULT_PROVIDERS_FILE = "providers.json";
 export const DEFAULT_DATA_DIR = "memory";
@@ -38,7 +39,7 @@ export function loadProvidersFile(identityDir: string): ProvidersConfig | null {
 export function parseProvidersConfig(text: string): ProvidersConfig {
   let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    raw = parseJsonText(text);
   } catch {
     throw schema("not valid JSON");
   }

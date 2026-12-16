@@ -5,6 +5,7 @@ import { loadIdentity } from "./identity.js";
 import type { IdentityConfig } from "./types.js";
 import { codePointLength, truncateCodePoints } from "./util/text.js";
 import { pathExists, stageTextFileAtomic, writeTextFileAtomic } from "./util/fs.js";
+import { parseJsonText, stripBom } from "./util/fs.js";
 
 /** Soft cap (Unicode code points) after which definition writes/injection warn. */
 export const DEFINITION_SOFT_LIMIT = 800;
@@ -163,7 +164,7 @@ export function parseDefinitionHistory(raw: string): DefinitionVersion[] {
     }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(line);
+      parsed = JSON.parse(stripBom(line));
     } catch (err) {
       throw invalid(
         `definition-history.jsonl line ${i + 1} is not valid JSON: ${(err as Error).message}`

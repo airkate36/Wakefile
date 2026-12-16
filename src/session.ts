@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { AgentIdentityError } from "./errors.js";
 import { writeFileExclusive, writeTextFileAtomic } from "./util/fs.js";
+import { parseJsonText, stripBom } from "./util/fs.js";
 
 /** Whether a session carries an identity (`identity`) or explicitly disabled it (`none`). */
 export type ChoiceMode = "identity" | "none";
@@ -130,7 +131,7 @@ function corrupt(message: string, p: string): AgentIdentityError {
 export function parseSessionLockRecord(raw: string, p: string): SessionLock {
   let data: unknown;
   try {
-    data = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    data = JSON.parse(stripBom(raw));
   } catch {
     throw corrupt("Session lock is not valid JSON", p);
   }

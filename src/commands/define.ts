@@ -24,6 +24,7 @@ import {
 import { loadIdentity, resolveIdentityDir } from "../identity.js";
 import { codePointLength, truncateCodePoints } from "../util/text.js";
 import { parseArgs, opt } from "../util/args.js";
+import { parseJsonText } from "../util/fs.js";
 
 const HISTORY_PREVIEW_CHARS = 200;
 
@@ -141,7 +142,7 @@ function readEvidenceSource(options: Record<string, string | true>): unknown {
     }
   }
   try {
-    return JSON.parse(raw) as unknown;
+    return parseJsonText(raw) as unknown;
   } catch (err) {
     throw new AgentIdentityError(
       "DEFINITION_PROPOSAL_INVALID",

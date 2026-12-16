@@ -23,6 +23,7 @@ import {
 } from "./session.js";
 import type { IdentityConfig } from "./types.js";
 import { sha256Hex } from "./util/text.js";
+import { parseJsonText, stripBom } from "./util/fs.js";
 
 /**
  * P3 data layer: per-session identity selection (pending) and its resolution.
@@ -112,7 +113,7 @@ export function normalizePersonaPack(value: string | null | undefined): string {
 export function parsePending(raw: string, expectedSessionId?: string): PendingChoice {
   let data: unknown;
   try {
-    data = JSON.parse(raw);
+    data = parseJsonText(raw);
   } catch {
     throw problem("PENDING_INVALID", "pending record is not valid JSON");
   }
@@ -851,7 +852,7 @@ function readSessionLockFromFile(p: string): SessionLock | null {
   }
   let data: unknown;
   try {
-    data = JSON.parse(raw);
+    data = parseJsonText(raw);
   } catch {
     return null;
   }

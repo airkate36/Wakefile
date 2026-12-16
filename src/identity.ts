@@ -4,6 +4,7 @@ import type { IdentityConfig } from "./types.js";
 import { pathExists, readTextFile, listDirectories } from "./util/fs.js";
 import { resolveWithin } from "./util/paths.js";
 import { isUuid } from "./util/uuid.js";
+import { parseJsonText, stripBom } from "./util/fs.js";
 
 const IDENTITY_KEYS = new Set([
   "schema",
@@ -163,7 +164,7 @@ export function validateIdentityPaths(
 export function parseIdentityJson(raw: string): IdentityConfig {
   let data: unknown;
   try {
-    data = JSON.parse(raw);
+    data = parseJsonText(raw);
   } catch (err) {
     throw new AgentIdentityError(
       "SCHEMA_INVALID",

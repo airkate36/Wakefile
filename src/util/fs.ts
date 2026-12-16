@@ -15,6 +15,27 @@ export function readTextFile(p: string): string {
   return fs.readFileSync(p, "utf8");
 }
 
+/**
+ * Strip one leading UTF-8 BOM (U+FEFF) if present. Every identity / lock /
+ * pack / definition JSON reader funnels through this helper (or through a
+ * parser that calls it), so files saved by editors on Windows behave the same
+ * wherever they are read. A BOM elsewhere is left alone; invalid JSON still
+ * fails in the caller.
+ */
+export function stripBom(raw: string): string {
+  return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+}
+
+/** JSON.parse that tolerates exactly one leading UTF-8 BOM. */
+export function parseJsonText(raw: string): unknown {
+  return JSON.parse(stripBom(raw));
+}
+
+/** `readTextFile` + `stripBom`: read a UTF-8 text file without a leading BOM. */
+export function readUtf8Text(p: string): string {
+  return stripBom(readTextFile(p));
+}
+
 export function writeTextFile(p: string, content: string): void {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, content, "utf8");

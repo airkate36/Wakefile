@@ -17,6 +17,7 @@ import {
 } from "./persona-pack.js";
 import type { IdentityConfig } from "./types.js";
 import { codePointLength } from "./util/text.js";
+import { parseJsonText, stripBom } from "./util/fs.js";
 
 /**
  * v0.4.1 / P4-D3.2: persona pack detail read + create/update.
@@ -485,7 +486,7 @@ function countPackReferences(stateDir: string, slug: string): number {
       }
       let data: unknown;
       try {
-        data = JSON.parse(raw);
+        data = parseJsonText(raw);
       } catch (err) {
         // Fail closed: a corrupt state record may still be using this pack.
         throw ioError("扫描 persona 包引用失败", err);

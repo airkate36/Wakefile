@@ -29,6 +29,7 @@ import {
   ANCHOR_EMPTY_WARNING,
   ANCHOR_UNSUPPORTED_WARNING,
 } from "./provider/index.js";
+import { parseJsonText, stripBom } from "./util/fs.js";
 
 export const DEFAULT_MAX_CHARS = 2400;
 export const PROVIDER_DEFAULT_LIMIT = 5;
@@ -258,7 +259,7 @@ export function validateWakeConfig(data: unknown): WakeConfig {
 export function parseWakeJson(raw: string): WakeConfig {
   let data: unknown;
   try {
-    data = JSON.parse(raw);
+    data = parseJsonText(raw);
   } catch (err) {
     throw new AgentIdentityError(
       "SCHEMA_INVALID",

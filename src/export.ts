@@ -15,6 +15,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { AgentIdentityError } from "./errors.js";
 import { DEFINITION_HISTORY_FILENAME } from "./definition.js";
+import { parseJsonText, stripBom } from "./util/fs.js";
 
 /**
  * Minimal path resolution shared by T3's export/import/trust.
@@ -193,7 +194,7 @@ export function resolveIdentityDir(idOrPath: string, env: Env = process.env): st
 export function parseIdentityJson(raw: string): Record<string, unknown> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = parseJsonText(raw);
   } catch {
     throw new AgentIdentityError("SCHEMA_INVALID", "identity.json 不是合法 JSON");
   }

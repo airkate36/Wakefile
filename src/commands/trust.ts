@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AgentIdentityError } from "../errors.js";
 import { readIdentityJson, resolveIdentityDir } from "../export.js";
+import { parseJsonText } from "../util/fs.js";
 
 export async function run(argv: string[]): Promise<number> {
   const positional = argv.filter((a) => !a.startsWith("--"));
@@ -22,7 +23,7 @@ export async function run(argv: string[]): Promise<number> {
   const raw = readFileSync(provPath, "utf8");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = parseJsonText(raw);
   } catch {
     throw new AgentIdentityError("SCHEMA_INVALID", "providers.json 不是合法 JSON");
   }

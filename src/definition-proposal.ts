@@ -18,6 +18,7 @@ import {
 import { codePointLength } from "./util/text.js";
 import { pathExists, stageTextFileAtomic } from "./util/fs.js";
 import { isUuid, uuidv7 } from "./util/uuid.js";
+import { parseJsonText, stripBom } from "./util/fs.js";
 
 /**
  * D4a: definition proposals — a reviewable, non-authoritative staging area for
@@ -432,7 +433,7 @@ export function parseDefinitionProposals(raw: string): DefinitionProposal[] {
     }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(line);
+      parsed = JSON.parse(stripBom(line));
     } catch (err) {
       throw invalid(
         `${DEFINITION_PROPOSALS_FILENAME} line ${i + 1} is not valid JSON: ${(err as Error).message}`
@@ -700,7 +701,7 @@ function readLocalMemoryRecords(dataDirAbs: string): LocalMemoryRecord[] {
       continue;
     }
     for (const line of content.split(/\r?\n/)) {
-      const trimmed = line.trim();
+      const trimmed = stripBom(line).trim();
       if (trimmed.length === 0) continue;
       let obj: unknown;
       try {

@@ -12,6 +12,7 @@ import {
   toPosixPath,
 } from "./util/paths.js";
 import { codePointLength } from "./util/text.js";
+import { parseJsonText, stripBom } from "./util/fs.js";
 
 /**
  * Persona packs (v0.4.0 / P4-D2, data layer only).
@@ -198,7 +199,7 @@ function readPackManifest(
   );
   let data: unknown;
   try {
-    data = JSON.parse(raw);
+    data = parseJsonText(raw);
   } catch {
     throw new AgentIdentityError(
       "SCHEMA_INVALID",
