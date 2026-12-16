@@ -464,6 +464,44 @@
         }
 
         // ------------------------------------------------------------------
+        // v0.4.4: shared cross-session state cache (module-scoped, keyed by
+        // sessionId, max 50 entries). Stores the last authoritative ClientState
+        // the Host returned for that session. Display-only: writes still go
+        // through the Host and every mount still refreshes in the background.
+        // IdentityPicker and PackSwitcher read/write the SAME map.
+        // ------------------------------------------------------------------
+        var STATE_CACHE_MAX = 50
+        var stateCache = new Map()
+
+        function rememberState(sessionId, value) {
+          if (!sessionId || !value || typeof value !== 'object') return
+          if (stateCache.has(sessionId)) stateCache.delete(sessionId)
+          stateCache.set(sessionId, value)
+          while (stateCache.size > STATE_CACHE_MAX) {
+            var oldest = stateCache.keys().next().value
+            stateCache.delete(oldest)
+          }
+        }
+
+        function cachedState(sessionId) {
+          if (!sessionId) return null
+          return stateCache.get(sessionId) || null
+        }
+
+        function forgetState(sessionId, identityId) {
+          // After an identity is deleted: drop any cached snapshot that still
+          // lists it (for any session), so a stale entry can never show it again.
+          if (!identityId) return
+          stateCache.forEach(function (value, key) {
+            if (!value || !value.identities || !Array.isArray(value.identities.items)) return
+            for (var i = 0; i < value.identities.items.length; i++) {
+              var it = value.identities.items[i]
+              if (it && it.id === identityId) { stateCache.delete(key); return }
+            }
+          })
+        }
+
+        // ------------------------------------------------------------------
         // Icons
         // ------------------------------------------------------------------
         var ICONS = {
@@ -755,6 +793,9 @@
           var form = formState[0]
           var setForm = formState[1]
           var editState = useState({ id: null, name: '', definition: '', version: 0, error: null })
+          // v0.4.4: identity deletion confirmation view state. UI never sends force.
+          var deleteState = useState({ id: null, name: '', preview: null, loading: false, error: null, checked: false, busy: false })
+          var deleteUi = deleteState[0], setDeleteUi = deleteState[1]
           var edit = editState[0]
           var setEdit = editState[1]
           // P4-D3.2: persona pack manager (list + form) state.
@@ -837,12 +878,18 @@
               if (showLoading) {
                 var seed = seedForSession(sessionId, wsSnapRef.current)
                 if (seed) setSnap({ status: 'ready', data: seed, error: null })
-                else setSnap(function (prev) { return { status: 'loading', data: prev.data, error: null } })
+                else setSnap(function (prev) {
+                  // v0.4.4: never downgrade a usable (cached/seed) frame to loading.
+                  if (prev && prev.status === 'ready' && prev.data) return prev
+                  if (cachedState(sessionId)) return prev
+                  return { status: 'loading', data: prev.data, error: null }
+                })
               }
               return rpcCall(rpcRef.current, 'state', { sessionId: sessionId }, ac ? ac.signal : undefined).then(function (res) {
                 if (!mountedRef.current || mySeq !== seqRef.current) return res
                 if (res.ok) {
                   rememberCatalog(res.value)
+                  rememberState(sessionId, res.value)
                   setSnap({ status: 'ready', data: res.value, error: null })
                 } else if (!res.aborted) {
                   setSnap(function (prev) { return { status: 'error', data: prev.data, error: res.error } })
@@ -858,6 +905,16 @@
             function () {
               if (!sessionId) return
               setUi(function (u) { return { open: false, view: 'main', busy: null, saveError: null, notice: '', creating: false, formErr: null, savedNotice: '' } })
+              // v0.4.4: first frame from the shared per-session state cache (or
+              // the workspace catalog seed); a background refresh always follows.
+              var cached = cachedState(sessionId)
+              if (cached) {
+                rememberCatalog(cached)
+                setSnap({ status: 'ready', data: cached, error: null })
+              } else {
+                var seed = seedForSession(sessionId, wsSnapRef.current)
+                if (seed) setSnap({ status: 'ready', data: seed, error: null })
+              }
               doFetch(true)
             },
             [sessionId, doFetch]
@@ -1027,6 +1084,7 @@
 
           function applyNewState(value, successText) {
             rememberCatalog(value)
+            rememberState(sessionId, value)
             setSnap({ status: 'ready', data: value, error: null })
             var stillBad = !!(value && value.selection && value.selection.error)
             var locked = !!(value && value.selection && value.selection.locked)
@@ -1145,7 +1203,7 @@
               if (!mountedRef.current) return
               if (res.ok) {
                 var v = res.value || {}
-                if (v.state) setSnap({ status: 'ready', data: v.state, error: null })
+                if (v.state) { rememberCatalog(v.state); rememberState(sessionId, v.state); setSnap({ status: 'ready', data: v.state, error: null }) }
                 setPackMgr({ status: 'ready', list: v.list || null, error: null, notice: '已删除人格包', confirming: null })
               } else if (!res.aborted) {
                 setPackMgr(function (m) { return Object.assign({}, m, { confirming: { slug: slug, name: m.confirming && m.confirming.name, busy: false, error: res.error } }) })
@@ -1242,7 +1300,7 @@
               if (!mountedRef.current) return
               if (res.ok) {
                 var v = res.value || {}
-                if (v.state) setSnap({ status: 'ready', data: v.state, error: null })
+                if (v.state) { rememberCatalog(v.state); rememberState(sessionId, v.state); setSnap({ status: 'ready', data: v.state, error: null }) }
                 setPackMgr({ status: 'ready', list: v.list || null, error: null, notice: (isEdit ? '已保存人格包：' : '已创建人格包：') + payload.name })
                 setPackForm(function (f) { return Object.assign({}, f, { busy: false, error: null }) })
                 setUi(function (u) { return Object.assign({}, u, { view: 'packs' }) })
@@ -1272,6 +1330,69 @@
 
           function backToMainFromEdit() {
             setUi(function (u) { return Object.assign({}, u, { view: 'main', formErr: null, saveError: null, busy: null }) })
+          }
+
+          // v0.4.4: from the edit view, ask the Host what would block deletion,
+          // then show a confirmation view. Nothing is written until the final
+          // confirm click; delete never carries force from the UI.
+          function openDeleteForEdit() {
+            if (ui.busy || sending || !sessionId || !edit.id) return
+            var id = edit.id
+            var name = edit.name
+            setDeleteUi({ id: id, name: name, preview: null, loading: true, error: null, checked: false, busy: false })
+            setUi(function (u) { return Object.assign({}, u, { view: 'deleteIdentity', saveError: null, formErr: null, busy: null }) })
+            rpcCall(rpc, 'identityDeletePreview', { sessionId: sessionId, identityId: id }).then(function (res) {
+              if (!mountedRef.current) return
+              if (res && res.ok) {
+                setDeleteUi(function (d) { return d.id === id ? Object.assign({}, d, { preview: res.value, loading: false, error: null }) : d })
+              } else if (res && !res.aborted) {
+                setDeleteUi(function (d) { return d.id === id ? Object.assign({}, d, { preview: null, loading: false, error: res.error || new Error('无法读取删除预览') }) : d })
+              }
+            })
+          }
+
+          function cancelDeleteIdentity() {
+            if (deleteUi.busy) return
+            setDeleteUi({ id: null, name: '', preview: null, loading: false, error: null, checked: false, busy: false })
+            setUi(function (u) { return Object.assign({}, u, { view: 'edit', saveError: null, formErr: null, busy: null }) })
+          }
+
+          function confirmDeleteIdentity() {
+            var d = deleteUi
+            if (!d.id || d.busy || sending) return
+            if (!d.preview || !d.preview.canDelete || !d.checked) return
+            var id = d.id
+            setDeleteUi(function (prev) { return Object.assign({}, prev, { busy: true, error: null }) })
+            rpcCall(rpc, 'deleteIdentity', { sessionId: sessionId, identityId: id, confirm: id }).then(function (res) {
+              if (!mountedRef.current) return
+              if (res && res.ok) {
+                var v = res.value || {}
+                var deletedName = (d.preview && d.preview.name) || d.name || id
+                if (v.state) {
+                  rememberCatalog(v.state)
+                  // Drop stale snapshots that still list the deleted identity,
+                  // then store the authoritative state the Host returned.
+                  forgetState(sessionId, id)
+                  rememberState(sessionId, v.state)
+                  setSnap({ status: 'ready', data: v.state, error: null })
+                } else {
+                  forgetState(sessionId, id)
+                  doFetch(false)
+                }
+                setDeleteUi({ id: null, name: '', preview: null, loading: false, error: null, checked: false, busy: false })
+                setEdit({ id: null, name: '', definition: '', version: 0, error: null })
+                setUi(function (u) {
+                  return Object.assign({}, u, {
+                    open: false, view: 'main', busy: null, saveError: null, formErr: null, creating: false,
+                    savedNotice: '',
+                    notice: '已删除身份 ' + deletedName + '（备份 ' + ((v.deleted && v.deleted.backupId) || '') + '）',
+                  })
+                })
+              } else if (res && !res.aborted) {
+                setDeleteUi(function (prev) { return Object.assign({}, prev, { busy: false, error: res.error || new Error('删除失败') }) })
+                setUi(function (u) { return Object.assign({}, u, { busy: null }) })
+              }
+            })
           }
 
           function submitDefinition(e) {
@@ -1424,6 +1545,7 @@
                     }
                   }
                 } catch (ignoredMerge) { /* keep the fresh value on any shape surprise */ }
+                rememberState(sessionId, merged)
                 setSnap({ status: 'ready', data: merged, error: null })
                 setAnchorUi({ busyId: null, toast: { text: archive ? '已归档旧对话' : '已撤销归档', undo: { anchorId: anchorId, archive: !archive } } })
               } else if (!res.aborted) {
@@ -2551,7 +2673,115 @@
                 'footer',
                 { className: 'ai-idp-footer' },
                 h(Icon, { name: 'info', size: 12 }),
-                h('span', {}, '只修改这个身份的定义，不改名字、简介或本次对话已做的选择。')
+                h('span', {}, '只修改这个身份的定义，不改名字、简介或本次对话已做的选择。'),
+                // v0.4.4: deletion lives only here (edit view), not on list rows.
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'ai-idp-btn ai-idp-danger',
+                    'data-action': 'identity-delete-open',
+                    disabled: ui.busy !== null || sending,
+                    onClick: openDeleteForEdit,
+                  },
+                  '删除身份…'
+                )
+              )
+            } else if (ui.view === 'deleteIdentity') {
+              var delPreview = deleteUi.preview
+              var delReasons = delPreview && Array.isArray(delPreview.reasons) ? delPreview.reasons : []
+              var delBlocked = !!(delPreview && !delPreview.canDelete)
+              var delCanConfirm = !!(delPreview && delPreview.canDelete && deleteUi.checked)
+              header = h(
+                'header',
+                { className: 'ai-idp-header' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'ai-idp-back',
+                    'aria-label': '返回编辑身份',
+                    disabled: deleteUi.busy,
+                    onClick: cancelDeleteIdentity,
+                  },
+                  h(Icon, { name: 'back', size: 14 })
+                ),
+                h(
+                  'div',
+                  { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '删除身份'),
+                  h('div', { className: 'ai-idp-subtitle' }, deleteUi.name + ' · ' + deleteUi.id)
+                )
+              )
+              var delChildren = []
+              delChildren.push(
+                h('div', { key: 'warn', className: 'ai-idp-hint' },
+                  '删除会移除身份目录（人格/人格包/定义/本地记忆）；DSH 对话记录、外部记忆 provider 不会删除。')
+              )
+              if (deleteUi.loading) {
+                delChildren.push(h('div', { key: 'loading', className: 'ai-idp-loading', role: 'status' }, '正在检查引用…'))
+              } else if (deleteUi.error) {
+                delChildren.push(h(AlertBlock, { key: 'error', error: deleteUi.error, allowRetry: false }))
+              } else if (delPreview) {
+                if (delReasons.length > 0) {
+                  delChildren.push(
+                    h('ul', { key: 'reasons', className: 'ai-idp-reasons' },
+                      delReasons.map(function (r, idx) {
+                        return h('li', { key: 'r' + idx, className: 'ai-idp-formerr', role: 'alert' }, (r && r.message) || String(r && r.code || '引用'))
+                      })
+                    )
+                  )
+                }
+                if (delPreview.canForce && !delPreview.canDelete) {
+                  var cf = delPreview.counts || {}
+                  var nLocks = typeof cf.lockedSessions === 'number' ? cf.lockedSessions : 0
+                  var nPend = typeof cf.pendingSessions === 'number' ? cf.pendingSessions : 0
+                  var parts = []
+                  if (nLocks > 0) parts.push(nLocks + ' 个已锁会话')
+                  if (nPend > 0) parts.push(nPend + ' 个待生效选择')
+                  delChildren.push(
+                    h('div', { key: 'forcehint', className: 'ai-idp-hint' },
+                      '有 ' + parts.join('、') + '引用；请先在命令行用 --force 解除绑定后再删，或先解除引用')
+                  )
+                }
+                if (delPreview.canDelete) {
+                  delChildren.push(
+                    h('label', { key: 'confirm', className: 'ai-idp-field ai-idp-confirm' },
+                      h('input', {
+                        type: 'checkbox',
+                        name: 'identity-delete-confirm',
+                        checked: !!deleteUi.checked,
+                        disabled: deleteUi.busy,
+                        onChange: function (e) {
+                          var checked = !!(e && e.target && e.target.checked)
+                          setDeleteUi(function (d) { return Object.assign({}, d, { checked: checked }) })
+                        },
+                      }),
+                      h('span', {}, '我已了解，删除后对话记录不再带此身份')
+                    )
+                  )
+                }
+              }
+              body = h('div', { className: 'ai-idp-form' }, delChildren)
+              footer = h(
+                'footer',
+                { className: 'ai-idp-footer' },
+                h(
+                  'button',
+                  { type: 'button', className: 'ai-idp-btn', disabled: deleteUi.busy, onClick: cancelDeleteIdentity },
+                  '取消'
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'ai-idp-btn ai-idp-btn-danger',
+                    'data-action': 'identity-delete-confirm',
+                    disabled: !delCanConfirm || deleteUi.busy || sending || deleteUi.loading,
+                    onClick: confirmDeleteIdentity,
+                  },
+                  deleteUi.busy ? '删除中…' : '确认删除'
+                )
               )
             }
 
@@ -2618,7 +2848,12 @@
         function PackSwitcher(props) {
           var sessionId = props && props.sessionId
           var rpc = props && props.rpc
-          var snapState = useState({ status: 'loading', data: null, error: null })
+          // v0.4.4: first frame from the shared per-session state cache; the
+          // poll/refresh below still runs and overwrites it with fresh data.
+          var snapState = useState(function () {
+            var cached = cachedState(sessionId)
+            return cached ? { status: 'ready', data: cached, error: null } : { status: 'loading', data: null, error: null }
+          })
           var snap = snapState[0], setSnap = snapState[1]
           var uiState = useState({ open: false, busy: null, error: null, notice: '' })
           var ui = uiState[0], setUi = uiState[1]
@@ -2649,8 +2884,13 @@
               if (inflightRef.current === entry) inflightRef.current = null
               var current = mountedRef.current && mine === seqRef.current
               if (current) {
-                if (res && res.ok) setSnap({ status: 'ready', data: res.value, error: null })
-                else setSnap({ status: 'error', data: null, error: (res && res.error) || null })
+                if (res && res.ok) {
+                  rememberState(sessionId, res.value)
+                  setSnap({ status: 'ready', data: res.value, error: null })
+                } else {
+                  // v0.4.4: keep the old data on refresh errors (no blank flash).
+                  setSnap(function (prev) { return { status: 'error', data: prev && prev.data ? prev.data : null, error: (res && res.error) || null } })
+                }
               }
               // Activity arrived while this request was in flight: allow at
               // most one follow-up refresh after it settles. The caller of
@@ -2714,7 +2954,9 @@
             queuedRef.current = false
             lastPointerRef.current = 0
             stopPoll()
-            setSnap({ status: 'loading', data: null, error: null })
+            var cached = cachedState(sessionId)
+            if (cached) setSnap({ status: 'ready', data: cached, error: null })
+            else setSnap({ status: 'loading', data: null, error: null })
             // The header stays mounted when a blank session sends its first
             // message and becomes locked. Refresh on user activity so the
             // switcher appears without a page reload or a session change.
@@ -2942,6 +3184,11 @@
             currentChecked: currentChecked,
             rememberCatalog: rememberCatalog,
             catalogCache: catalogCache,
+            rememberState: rememberState,
+            cachedState: cachedState,
+            stateCache: stateCache,
+            forgetState: forgetState,
+            STATE_CACHE_MAX: STATE_CACHE_MAX,
                 wsKeyForSession: wsKeyForSession,
             buildSeed: buildSeed,
             seedForSession: seedForSession,

@@ -382,6 +382,8 @@ test("D3.2 RPC_ENDPOINTS 列表含新端点且旧端点保留", () => {
     "archiveAnchor",
     "unarchiveAnchor",
     "anchorDetail",
+    "identityDeletePreview",
+    "deleteIdentity",
   ]);
 });
 

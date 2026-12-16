@@ -48,6 +48,11 @@ import { uuidv7 } from "../util/uuid.js";
 import type { PersonaSwitch } from "../session.js";
 import type { AgentIdentityPluginConfig } from "./index.js";
 import { HostArchiveError, type HostSessionsAdapter, type HostSessionSnapshot } from "./host-sessions.js";
+import {
+  deleteIdentity as hostDeleteIdentity,
+  previewIdentityDelete,
+  type IdentityDeletePreview,
+} from "../identity-delete.js";
 
 /**
  * P3-beta Host RPC layer for the new-session Identity Picker.
@@ -85,6 +90,8 @@ export const RPC_ENDPOINTS = [
   "archiveAnchor",
   "unarchiveAnchor",
   "anchorDetail",
+  "identityDeletePreview",
+  "deleteIdentity",
 ] as const;
 export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number];
 
@@ -474,6 +481,17 @@ export interface ClientPersonaPackDeleteResult {
   list: ClientPersonaPackList;
   state: ClientState;
 }
+
+/** v0.4.4: result of deleteIdentity. `backupId` only — never a filesystem path. */
+export interface ClientIdentityDeleteResult {
+  state: ClientState;
+  deleted: {
+    identityId: string;
+    backupId: string;
+    detachedLocks: number;
+    detachedPending: number;
+  };
+}
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -487,7 +505,14 @@ function errorFieldFor(code: string): ClientErrorShape["field"] {
     return "anchor";
   }
   if (code === "PENDING_INVALID") return "pending";
-  if (code === "IDENTITY_NOT_FOUND" || code === "IDENTITY_INVALID") return "identity";
+  if (
+    code === "IDENTITY_NOT_FOUND" ||
+    code === "IDENTITY_INVALID" ||
+    code === "IDENTITY_IN_USE" ||
+    code === "IDENTITY_DELETE_CONFIRM_MISMATCH"
+  ) {
+    return "identity";
+  }
   return "request";
 }
 
@@ -531,6 +556,13 @@ function rpcFailure(error: unknown): RpcError {
   if (isAgentIdentityError(error)) {
     const details: Record<string, unknown> = { field: errorFieldFor(error.code) };
     if (error.details !== undefined) details["cause"] = error.details;
+    // v0.4.4: IDENTITY_IN_USE carries the preview reasons/counts at top level too.
+    if (error.code === "IDENTITY_IN_USE" && error.details && typeof error.details === "object") {
+      const d = error.details as Record<string, unknown>;
+      if (Array.isArray(d["reasons"])) details["reasons"] = d["reasons"];
+      if (d["counts"] && typeof d["counts"] === "object") details["counts"] = d["counts"];
+      if (typeof d["canForce"] === "boolean") details["canForce"] = d["canForce"];
+    }
     return { code: error.code, message: safeRpcMessage(error.code, error.message), details };
   }
   const problem = toChoiceProblem(error);
@@ -763,6 +795,8 @@ export class IdentityRpcService {
       if (endpoint === "archiveAnchor") return await this.handleArchiveAnchor(true, payload, signal);
       if (endpoint === "unarchiveAnchor") return await this.handleArchiveAnchor(false, payload, signal);
       if (endpoint === "anchorDetail") return await this.handleAnchorDetail(payload, signal);
+      if (endpoint === "identityDeletePreview") return await this.handleIdentityDeletePreview(payload, signal);
+      if (endpoint === "deleteIdentity") return await this.handleDeleteIdentity(payload, signal);
       return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
@@ -1539,6 +1573,62 @@ export class IdentityRpcService {
   // -------------------------------------------------------------------------
   // select
   // -------------------------------------------------------------------------
+
+  // -------------------------------------------------------------------------
+  // identityDeletePreview / deleteIdentity (v0.4.4)
+  // -------------------------------------------------------------------------
+
+  private async handleIdentityDeletePreview(
+    payload: Record<string, unknown>,
+    _signal: AbortSignal
+  ): Promise<RpcResult<IdentityDeletePreview>> {
+    assertOnlyKeys(payload, ["sessionId", "identityId"], "identityDeletePreview payload");
+    requireSessionId(payload);
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    const { stateDir, identitiesDir } = this.dirs();
+    return this.ok(previewIdentityDelete({ identitiesDir, stateDir, identityId }));
+  }
+
+  private async handleDeleteIdentity(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientIdentityDeleteResult>> {
+    assertOnlyKeys(payload, ["sessionId", "identityId", "confirm", "force"], "deleteIdentity payload");
+    const sessionId = requireSessionId(payload);
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    const confirm = payload["confirm"];
+    if (typeof confirm !== "string" || confirm !== identityId) {
+      throw new AgentIdentityError(
+        "IDENTITY_DELETE_CONFIRM_MISMATCH",
+        "确认文本必须与身份 slug 完全一致。"
+      );
+    }
+    let force = false;
+    if (payload["force"] !== undefined && payload["force"] !== null) {
+      if (typeof payload["force"] !== "boolean") throw invalidArgs("force must be a boolean.");
+      force = payload["force"];
+    }
+    if (signal?.aborted) throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    const { stateDir, identitiesDir } = this.dirs();
+    const result = hostDeleteIdentity({
+      identitiesDir,
+      stateDir,
+      identityId,
+      force,
+      confirm,
+      now: this.now(),
+    });
+    const state = await this.buildState(sessionId, signal);
+    return this.ok({
+      state,
+      deleted: {
+        identityId: result.identityId,
+        backupId: result.backupId,
+        detachedLocks: result.detachedLocks,
+        detachedPending: result.detachedPending,
+      },
+    });
+  }
 
   private async handleSelect(
     payload: Record<string, unknown>,
