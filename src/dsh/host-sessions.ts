@@ -149,9 +149,66 @@ export interface HostSessionsOptions {
   getServices: () => HostSessionServices;
   timeoutMs?: number;
   warn?: (message: string) => void;
+  /** v0.4.3 hotfix2: TTL (ms) for complete snapshots. Default 2000. */
+  snapshotTtlMs?: number;
+  /** v0.4.3 hotfix2: shorter TTL (ms) for partial / degraded snapshots. Default 1000. */
+  degradedSnapshotTtlMs?: number;
+  /** v0.4.3 hotfix2: maximum cached snapshot keys. Default 8. */
+  maxSnapshotKeys?: number;
+  /** v0.4.3 hotfix2: maximum concurrent readSession calls inside one snapshot. Default 4. */
+  readSessionConcurrency?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 2500;
+const DEFAULT_SNAPSHOT_TTL_MS = 2000;
+const DEFAULT_DEGRADED_SNAPSHOT_TTL_MS = 1000;
+const DEFAULT_MAX_SNAPSHOT_KEYS = 8;
+const DEFAULT_READ_SESSION_CONCURRENCY = 4;
+
+interface SnapshotCacheEntry {
+  snapshot: HostSessionSnapshot;
+  expiresAt: number;
+}
+
+interface SnapshotFlight {
+  promise: Promise<HostSessionSnapshot>;
+  controller: AbortController;
+  waiters: number;
+  done: boolean;
+}
+
+function cloneSnapshot(snap: HostSessionSnapshot): HostSessionSnapshot {
+  return {
+    titles: new Map(snap.titles),
+    lastActive: new Map(snap.lastActive),
+    archived: snap.archived === null ? null : new Set(snap.archived),
+    subagentIds: new Set(snap.subagentIds),
+    gists: new Map(snap.gists),
+    warnings: [...snap.warnings],
+  };
+}
+
+function abortedSnapshot(): HostSessionSnapshot {
+  return {
+    titles: new Map(),
+    lastActive: new Map(),
+    archived: null,
+    subagentIds: new Set(),
+    gists: new Map(),
+    warnings: ["snapshot aborted"],
+  };
+}
+
+function degradedSnapshot(reason: string): HostSessionSnapshot {
+  return {
+    titles: new Map(),
+    lastActive: new Map(),
+    archived: null,
+    subagentIds: new Set(),
+    gists: new Map(),
+    warnings: [reason],
+  };
+}
 
 export class HostArchiveError extends Error {
   constructor(
@@ -233,11 +290,47 @@ export class HostSessionsAdapter {
   private readonly getServices: () => HostSessionServices;
   private readonly timeoutMs: number;
   private readonly warn: (message: string) => void;
+  private readonly snapshotTtlMs: number;
+  private readonly degradedSnapshotTtlMs: number;
+  private readonly maxSnapshotKeys: number;
+  private readonly readSessionConcurrency: number;
+  /** v0.4.3 hotfix2: short-lived, per-adapter snapshot cache keyed by canonical ids. */
+  private readonly cache = new Map<string, SnapshotCacheEntry>();
+  /** v0.4.3 hotfix2: in-flight snapshots by canonical key (single-flight). */
+  private readonly flights = new Map<string, SnapshotFlight>();
 
   constructor(options: HostSessionsOptions) {
     this.getServices = options.getServices;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.warn = options.warn ?? (() => {});
+    this.snapshotTtlMs = Math.max(0, options.snapshotTtlMs ?? DEFAULT_SNAPSHOT_TTL_MS);
+    this.degradedSnapshotTtlMs = Math.max(0, options.degradedSnapshotTtlMs ?? DEFAULT_DEGRADED_SNAPSHOT_TTL_MS);
+    this.maxSnapshotKeys = Math.max(1, Math.floor(options.maxSnapshotKeys ?? DEFAULT_MAX_SNAPSHOT_KEYS));
+    this.readSessionConcurrency = Math.max(1, Math.floor(options.readSessionConcurrency ?? DEFAULT_READ_SESSION_CONCURRENCY));
+  }
+
+  /**
+   * v0.4.3 hotfix2: drop every cached snapshot and cancel/detach in-flight
+   * baseline snapshots so nothing started before the change can repopulate the
+   * cache with stale data (archive/unarchive writes call this on success).
+   */
+  invalidate(): void {
+    this.cache.clear();
+    const flights = [...this.flights.values()];
+    this.flights.clear();
+    for (const flight of flights) {
+      if (!flight.done) flight.controller.abort();
+    }
+  }
+
+  private storeCache(key: string, snapshot: HostSessionSnapshot, expiresAt: number): void {
+    this.cache.delete(key);
+    this.cache.set(key, { snapshot, expiresAt });
+    while (this.cache.size > this.maxSnapshotKeys) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+    }
   }
 
   private services(): HostSessionServices {
@@ -264,6 +357,114 @@ export class HostSessionsAdapter {
     signal: AbortSignal | undefined,
     archivedOverride?: Set<string> | null
   ): Promise<HostSessionSnapshot> {
+    // An explicit archive-set override (returned by a just-finished write) is
+    // never cached or shared: it describes a one-off post-write state.
+    if (archivedOverride !== undefined && archivedOverride !== null) {
+      return this.computeSnapshot(ids, signal, archivedOverride);
+    }
+    if (signal?.aborted) return abortedSnapshot();
+
+    const unique = [...new Set(ids)];
+    const key = JSON.stringify([...unique].sort());
+    const now = Date.now();
+    const cached = this.cache.get(key);
+    if (cached) {
+      if (cached.expiresAt > now) {
+        // LRU touch: most recently used key moves to the end.
+        this.cache.delete(key);
+        this.cache.set(key, cached);
+        return cloneSnapshot(cached.snapshot);
+      }
+      this.cache.delete(key);
+    }
+
+    let flight = this.flights.get(key);
+    if (!flight || flight.done) {
+      const controller = new AbortController();
+      const entry: SnapshotFlight = {
+        promise: Promise.resolve(degradedSnapshot("snapshot failed")),
+        controller,
+        waiters: 0,
+        done: false,
+      };
+      const promise = Promise.resolve()
+        .then(() => this.computeSnapshot(unique, controller.signal, undefined))
+        .catch(() => degradedSnapshot("snapshot failed"))
+        .then((snap) => {
+          entry.done = true;
+          if (this.flights.get(key) === entry) {
+            this.flights.delete(key);
+            // v0.4.3 hotfix2: only real warnings (timeouts, service failures)
+            // shorten the TTL. A missing optional service (e.g. workspace
+            // controller with no archive support) is a stable answer and
+            // keeps the full TTL.
+            const degraded = snap.warnings.length > 0;
+            const ttl = degraded ? this.degradedSnapshotTtlMs : this.snapshotTtlMs;
+            if (ttl > 0) this.storeCache(key, snap, Date.now() + ttl);
+          }
+          return snap;
+        });
+      entry.promise = promise;
+      this.flights.set(key, entry);
+      flight = entry;
+    }
+
+    const shared = flight;
+    shared.waiters += 1;
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      shared.waiters -= 1;
+    };
+    try {
+      // A caller's own abort only detaches that caller. The shared work is
+      // cancelled only when the last waiter has gone.
+      const result = await new Promise<HostSessionSnapshot | null>((resolve) => {
+        let settled = false;
+        const onAbort = (): void => {
+          if (settled) return;
+          settled = true;
+          release();
+          if (shared.waiters <= 0 && !shared.done) {
+            if (this.flights.get(key) === shared) this.flights.delete(key);
+            shared.controller.abort();
+          }
+          resolve(null);
+        };
+        if (signal) {
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+        shared.promise.then((snap) => {
+          if (settled) return;
+          settled = true;
+          if (signal) signal.removeEventListener("abort", onAbort);
+          release();
+          resolve(snap);
+        });
+      });
+      if (result === null) return abortedSnapshot();
+      return cloneSnapshot(result);
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Collect titles / last activity / archive set for `ids`. Never throws.
+   * `archivedOverride` (the complete set returned by a just-finished write)
+   * replaces the follow() baseline read.
+   */
+  private async computeSnapshot(
+    ids: string[],
+    signal: AbortSignal | undefined,
+    archivedOverride?: Set<string> | null
+  ): Promise<HostSessionSnapshot> {
+    const unique = [...new Set(ids)];
     const out: HostSessionSnapshot = {
       titles: new Map(),
       lastActive: new Map(),
@@ -273,13 +474,13 @@ export class HostSessionsAdapter {
       warnings: [],
     };
     const { sessionQuery, workspaceController } = this.services();
-    const wanted = new Set(ids);
+    const wanted = new Set(unique);
 
     // Titles + createdAt (last activity best effort).
-    if (sessionQuery && typeof sessionQuery.readTitleSnapshots === "function" && ids.length > 0) {
+    if (sessionQuery && typeof sessionQuery.readTitleSnapshots === "function" && unique.length > 0) {
       try {
         const rows = await withTimeout(
-          (s) => sessionQuery.readTitleSnapshots!(ids, s),
+          (s) => sessionQuery.readTitleSnapshots!(unique, s),
           this.timeoutMs,
           signal
         );
@@ -303,7 +504,7 @@ export class HostSessionsAdapter {
       out.warnings.push("sessionQuery unavailable");
     }
 
-    if (sessionQuery && typeof sessionQuery.listSessions === "function" && ids.length > 0) {
+    if (sessionQuery && typeof sessionQuery.listSessions === "function" && unique.length > 0) {
       try {
         const rows = await withTimeout((s) => sessionQuery.listSessions!(s), this.timeoutMs, signal);
         if (Array.isArray(rows)) {
@@ -326,19 +527,28 @@ export class HostSessionsAdapter {
     // Gists: deterministic extraction from each session's first real user input
     // and last assistant text. Best-effort and bounded; failures degrade to
     // `gist: null` on that row, never blocking titles/archived state.
-    if (sessionQuery && typeof sessionQuery.readSession === "function" && ids.length > 0) {
-      // v0.4.3 hotfix: read anchor sessions concurrently. Reading large session
-      // logs serially multiplied the 2.5s per-call timeout by the number of
-      // anchors and stalled every state/select/write RPC for ~10 seconds.
-      await Promise.all(ids.map(async (id) => {
-        try {
-          const raw = await withTimeout((s) => sessionQuery.readSession!(id, s), this.timeoutMs, signal);
-          const gist = extractGistFromEvents(isRecord(raw) ? raw["events"] : undefined);
-          if (gist.gist !== null) out.gists.set(id, gist.gist);
-        } catch (error) {
-          // per-session failure is not worth a warning per id; keep quiet.
+    // v0.4.3 hotfix2: at most `readSessionConcurrency` decompression reads in
+    // flight at once (was unbounded Promise.all over every locked session).
+    if (sessionQuery && typeof sessionQuery.readSession === "function" && unique.length > 0) {
+      const readSession = sessionQuery.readSession.bind(sessionQuery);
+      let next = 0;
+      const workers = Math.min(this.readSessionConcurrency, unique.length);
+      const worker = async (): Promise<void> => {
+        while (!signal?.aborted) {
+          const index = next;
+          next += 1;
+          if (index >= unique.length) return;
+          const id = unique[index]!;
+          try {
+            const raw = await withTimeout((s) => readSession(id, s), this.timeoutMs, signal);
+            const gist = extractGistFromEvents(isRecord(raw) ? raw["events"] : undefined);
+            if (gist.gist !== null) out.gists.set(id, gist.gist);
+          } catch (error) {
+            // per-session failure is not worth a warning per id; keep quiet.
+          }
         }
-      }));
+      };
+      await Promise.all(Array.from({ length: workers }, () => worker()));
     }
 
     // Archive set: workspaceController.follow() first (baseline) frame.
@@ -421,6 +631,8 @@ export class HostSessionsAdapter {
         this.timeoutMs,
         signal
       );
+      // A successful write can change the follow() baseline archive set.
+      this.invalidate();
       if (isRecord(result)) return idSet(result["archivedSessionIds"]);
       return null;
     } catch (error) {

@@ -802,6 +802,10 @@
           }
           var wsSnapRef = useRef(wsSnap)
           wsSnapRef.current = wsSnap
+          // v0.4.3 hotfix2: keep the latest rpc in a ref so doFetch's identity
+          // only depends on sessionId (stable across re-renders).
+          var rpcRef = useRef(rpc)
+          rpcRef.current = rpc
 
           useEffect(
             function () {
@@ -835,7 +839,7 @@
                 if (seed) setSnap({ status: 'ready', data: seed, error: null })
                 else setSnap(function (prev) { return { status: 'loading', data: prev.data, error: null } })
               }
-              return rpcCall(rpc, 'state', { sessionId: sessionId }, ac ? ac.signal : undefined).then(function (res) {
+              return rpcCall(rpcRef.current, 'state', { sessionId: sessionId }, ac ? ac.signal : undefined).then(function (res) {
                 if (!mountedRef.current || mySeq !== seqRef.current) return res
                 if (res.ok) {
                   rememberCatalog(res.value)
@@ -846,7 +850,7 @@
                 return res
               })
             },
-            [sessionId, rpc]
+            [sessionId]
           )
 
           // Initial load + reload whenever the bound session changes.
@@ -859,7 +863,10 @@
             [sessionId, doFetch]
           )
 
-          // Refetch silently when the workspace snapshot changes while mounted.
+          // v0.4.3 hotfix2: workspace snapshot changes only seed the local
+          // display cache. They never refetch state (a workspace with a live
+          // tool-call stream changes on every event and used to refill the
+          // whole state on each change). The initial load above owns fetching.
           useEffect(
             function () {
               if (!sessionId) return
@@ -867,11 +874,9 @@
               if (seed) setSnap(function (prev) { return prev.status === 'loading' ? { status: 'ready', data: seed, error: null } : prev })
               if (firstWsRef.current) {
                 firstWsRef.current = false
-                return
               }
-              doFetch(false)
             },
-            [wsSnap, sessionId, doFetch]
+            [wsSnap, sessionId]
           )
 
           // Refresh on focus / visibility while the popover is open (stale guard).
@@ -2596,63 +2601,124 @@
           var mountedRef = useRef(true)
           var seqRef = useRef(0)
           var refreshRef = useRef(null)
+          // v0.4.3 hotfix2: one state RPC in flight at a time, one polling
+          // chain at a time. Rapid typing / clicking / focus must not stack
+          // up overlapping "state" requests (host OOM incident 2026-12-17).
+          var pollGenRef = useRef(0)
+          var pollingRef = useRef(false)
+          var inflightRef = useRef(null)
+          var queuedRef = useRef(false)
+          var lastPointerRef = useRef(0)
+          var POINTER_THROTTLE_MS = 400
+          var POLL_INTERVAL_MS = 1000
+          var POLL_MAX_TRIES = 8
 
           function fetchState() {
-            if (!sessionId) return Promise.resolve(null)
+            if (!sessionId || !mountedRef.current) return Promise.resolve(null)
+            var cur = inflightRef.current
+            if (cur && cur.sessionId === sessionId) return cur.promise
             seqRef.current += 1
             var mine = seqRef.current
-            return rpcCall(rpc, 'state', { sessionId: sessionId }).then(function (res) {
-              if (!mountedRef.current || mine !== seqRef.current) return null
-              if (res && res.ok) setSnap({ status: 'ready', data: res.value, error: null })
-              else setSnap({ status: 'error', data: null, error: (res && res.error) || null })
+            var entry = { sessionId: sessionId, promise: null }
+            var p = rpcCall(rpc, 'state', { sessionId: sessionId }).then(function (res) {
+              if (inflightRef.current === entry) inflightRef.current = null
+              var current = mountedRef.current && mine === seqRef.current
+              if (current) {
+                if (res && res.ok) setSnap({ status: 'ready', data: res.value, error: null })
+                else setSnap({ status: 'error', data: null, error: (res && res.error) || null })
+              }
+              // Activity arrived while this request was in flight: allow at
+              // most one follow-up refresh after it settles. The caller of
+              // this request still receives its own (fresh at the time) result.
+              if (current && queuedRef.current) {
+                queuedRef.current = false
+                fetchState()
+              }
+              if (!current) return null
               return res || null
             })
+            entry.promise = p
+            inflightRef.current = entry
+            return p
+          }
+
+          function refreshNow() {
+            if (!sessionId || !mountedRef.current) return
+            if (inflightRef.current) { queuedRef.current = true; return }
+            fetchState()
+          }
+
+          function stopPoll() {
+            pollGenRef.current += 1
+            pollingRef.current = false
+            if (refreshRef.current) { clearTimeout(refreshRef.current); refreshRef.current = null }
+          }
+
+          function startPoll() {
+            // At most one polling chain per mount/session. Started once on
+            // mount; nothing restarts or multiplies it.
+            if (pollingRef.current) return
+            pollingRef.current = true
+            pollGenRef.current += 1
+            var gen = pollGenRef.current
+            if (refreshRef.current) { clearTimeout(refreshRef.current); refreshRef.current = null }
+            var tries = 0
+            function poll() {
+              refreshRef.current = null
+              if (!mountedRef.current || gen !== pollGenRef.current) return
+              fetchState().then(function (res) {
+                if (!mountedRef.current || gen !== pollGenRef.current) return
+                var locked = !!(res && res.ok && res.value && res.value.selection && res.value.selection.locked)
+                if (!locked && tries < POLL_MAX_TRIES) {
+                  tries += 1
+                  refreshRef.current = setTimeout(poll, POLL_INTERVAL_MS)
+                } else {
+                  pollingRef.current = false
+                  refreshRef.current = null
+                }
+              })
+            }
+            poll()
           }
 
           useEffect(function () {
             mountedRef.current = true
+            // A new session supersedes any response still in flight for the
+            // previous one, and any poll chain/timer that belonged to it.
+            seqRef.current += 1
+            queuedRef.current = false
+            lastPointerRef.current = 0
+            stopPoll()
             setSnap({ status: 'loading', data: null, error: null })
             // The header stays mounted when a blank session sends its first
             // message and becomes locked. Refresh on user activity so the
             // switcher appears without a page reload or a session change.
+            // v0.4.3 hotfix2: keydown no longer refreshes (every keystroke
+            // used to start another poll chain). Mount polls once; only
+            // throttled pointerdown and focus trigger extra single refreshes.
             function refreshAfterActivity(e) {
-              if (refreshRef.current) clearTimeout(refreshRef.current)
-              if (e && e.type === 'keydown') {
-                // The first message locks the session on the host while this
-                // header stays mounted. Poll briefly after typing so the
-                // switcher appears when the lock lands (not only on the next
-                // click). Stop as soon as the state is locked.
-                var tries = 0
-                function poll() {
-                  fetchState().then(function (res) {
-                    var locked = !!(res && res.ok && res.value && res.value.selection && res.value.selection.locked)
-                    if (!locked && mountedRef.current && tries < 8) {
-                      tries += 1
-                      refreshRef.current = setTimeout(poll, 1000)
-                    } else {
-                      refreshRef.current = null
-                    }
-                  })
-                }
-                poll()
-              } else {
-                fetchState()
+              if (!sessionId || !mountedRef.current) return
+              var type = e && e.type
+              if (type === 'pointerdown') {
+                var now = Date.now()
+                if (now - lastPointerRef.current < POINTER_THROTTLE_MS) return
+                lastPointerRef.current = now
               }
+              refreshNow()
             }
             // The header slot can mount at the same instant the first message
             // writes the lock; poll briefly instead of relying on a single
             // fetch that may race the host.
-            refreshAfterActivity({ type: 'keydown' })
+            startPoll()
             if (typeof document !== 'undefined') {
-              document.addEventListener('keydown', refreshAfterActivity, true)
               document.addEventListener('pointerdown', refreshAfterActivity, true)
             }
             if (typeof window !== 'undefined') window.addEventListener('focus', refreshAfterActivity)
             return function () {
               mountedRef.current = false
-              if (refreshRef.current) { clearTimeout(refreshRef.current); refreshRef.current = null }
+              queuedRef.current = false
+              stopPoll()
               if (typeof document !== 'undefined') {
-                document.removeEventListener('keydown', refreshAfterActivity, true)
                 document.removeEventListener('pointerdown', refreshAfterActivity, true)
               }
               if (typeof window !== 'undefined') window.removeEventListener('focus', refreshAfterActivity)
@@ -2688,6 +2754,9 @@
             rpcCall(rpc, 'switchPersona', { sessionId: sessionId, personaPack: pack.slug }).then(function (res) {
               if (!mountedRef.current) return
               if (res && res.ok) {
+                // The switch response is newer than any state request that
+                // was still in flight before it.
+                seqRef.current += 1
                 setSnap({ status: 'ready', data: res.value, error: null })
                 setUi(function (u) {
                   return Object.assign({}, u, {

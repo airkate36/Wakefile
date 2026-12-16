@@ -96,6 +96,7 @@ interface Fx {
   stateDir: string;
   service: IdentityRpcService;
   host: FakeHost;
+  hostSessions?: HostSessionsAdapter;
 }
 
 function fixture(opts: { services?: () => HostSessionServices; noAdapter?: boolean } = {}): Fx {
@@ -121,7 +122,7 @@ function fixture(opts: { services?: () => HostSessionServices; noAdapter?: boole
     warn: () => {},
     ...(hostSessions ? { hostSessions } : {}),
   });
-  return { root, identitiesDir, stateDir, service, host };
+  return { root, identitiesDir, stateDir, service, host, ...(hostSessions ? { hostSessions } : {}) };
 }
 
 function bind(fx: Fx, sessionId: string, slug: "alpha" | "beta", anchorId: string | null = null): void {
@@ -327,6 +328,8 @@ test("d33 rpc: A -> B and A -> C: both successors listed; archived successors ar
   let st = ok(await call(fx, "state", { sessionId: "s1" }));
   assert.deepEqual(anchor(st, "session-A-aaaaaaaa").successors.map((s) => s.sessionId), ["session-B-bbbbbbbb", "session-C-cccccccc"]);
   fx.host.archived.add("session-C-cccccccc");
+  // The Host archive set changed outside this adapter (hotfix2 caches snapshots).
+  fx.hostSessions!.invalidate();
   st = ok(await call(fx, "state", { sessionId: "s1" }));
   assert.deepEqual(anchor(st, "session-A-aaaaaaaa").successors.map((s) => s.sessionId), ["session-B-bbbbbbbb"]);
 });
@@ -501,6 +504,8 @@ test("d33 rpc: gist is null (not empty string) when the session cannot be read o
 
   fx.host.failSessions = true;
   fx.host.titles.set("session-A-aaaaaaaa", "A 对话");
+  // Host availability changed outside the adapter (hotfix2 caches snapshots).
+  fx.hostSessions!.invalidate();
   st = ok(await call(fx, "state", { sessionId: "s1" }));
   const a = anchor(st, "session-A-aaaaaaaa");
   assert.equal(a.gist, null);
