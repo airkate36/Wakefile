@@ -273,3 +273,16 @@ test("provider stub reports 未配置 provider as a warning", async () => {
   assert.ok(!r.text.includes("## Memory"));
   rmrf(root);
 });
+
+test("handoff over budget emits HANDOFF_OVER_BUDGET warning", async () => {
+  const root = makeTempDir();
+  const dir = makeIdentityDir(root);
+  writeIdentity(dir, { name: "Nova" });
+  writeFile(path.join(dir, "persona", "00-base.md"), "P");
+  writeFile(path.join(dir, "handoff.md"), "H".repeat(400));
+  const r = await wake(dir, root, {
+    wakeConfig: wakeCfg({ defaults: { max_chars: 200 } }),
+  });
+  assert.ok(r.warnings.includes("HANDOFF_OVER_BUDGET"));
+  rmrf(root);
+});
