@@ -26,9 +26,9 @@ node dist/src/cli.js remember nova "用户偏好中文回答"
 
 ---
 
-## 身份定义栏（definition，D1a 数据 + CLI + wake）
+## 身份定义栏（definition，D1 数据 + CLI + wake + Client）
 
-> 版本号仍是 `0.3.1`（本批只加能力，不 bump、不打 tag）；这是 v0.4.0 / P4 D1 的 **D1a** 部分。D1b（DSH Client 新建身份表单与列表内编辑入口）尚未做，`client/client.js` 未改。
+> 版本号仍是 `0.3.1`（本批只加能力，不 bump、不打 tag）；这是 v0.4.0 / P4 D1 的 **D1a + D1b**。D1b 已在 DSH Client 接上：新建身份表单有可选的多行「身份定义」，身份列表每行有「编辑」入口；Host RPC 增加 `setDefinition` 并让 `createIdentity` 接受可选 `definition`（见下文 P3-beta 节）。
 
 ### 数据
 
@@ -246,15 +246,18 @@ Host 可复用的纯 API 在 `src/choice.ts`：`validateChoice`、`validatePendi
 
 **Client 加载方式。** 包 `package.json` 的 `dsh.client` 声明一个 `web` 平台客户端模块（`exports["./client"] → ./client/client.js`，`immediately: true`，包级模块图边 `@deepseek-ai/dsh-client-ui-conversation` 与 `@deepseek-ai/dsh-client-connection`）。`client/client.js` 是单文件 CJS bundle：经 `window.__ModuleLoader__.load({ id: 'agent-identity', factory(require) { ... } })` 注册，只 `require('react')`（`react-dom` 可选，用来 `createPortal` 到 `document.body`，不可用时内联渲染），不依赖任何 DSH 内部包；模块自身 `inject: ['slots', 'connection']`，在 `conversation.hero.options` 槽位（id `agent-identity.picker`，order 100，label `身份`）注册选择器。会话锁定后选择器只以只读态显示，不提供更改。
 
-**RPC 通道。** Host 在 `src/dsh/index.ts` 里 `ctx.inject(['connection', 'webServer'], ...)` 后调用 `mountIdentityRpc`，在 Connection RPC 注册通道 `/agent-identity`；Client 以 `connection.rpc.call('/agent-identity', endpoint, payload, signal)` 调用。通道有三个 endpoint，payload 与返回都是 JSON 对象，返回统一为 `{ ok: true, value } | { ok: false, error: { code, message, details: { field, retryable, ... } } }`：
+**RPC 通道。** Host 在 `src/dsh/index.ts` 里 `ctx.inject(['connection', 'webServer'], ...)` 后调用 `mountIdentityRpc`，在 Connection RPC 注册通道 `/agent-identity`；Client 以 `connection.rpc.call('/agent-identity', endpoint, payload, signal)` 调用。通道有四个 endpoint，payload 与返回都是 JSON 对象，返回统一为 `{ ok: true, value } | { ok: false, error: { code, message, details: { field, retryable, ... } } }`：
 
 | endpoint | 请求 payload | 成功返回 `value` | 说明 |
 | --- | --- | --- | --- |
 | `state` | `{ sessionId }` | `ClientState` | 预检状态：`selectable`、`selection`（`source: locked / pending / workspace / none / invalid`，当前 `mode`、`identityId`、`identityName`、`anchorId`、`anchorStatus`、`lockSource`、`locked`、`boundAt`、`selectedAt`、`error`）、工作区默认 `workspace`、`identities { items, invalid }`、`anchors`（`ok` / `stale`） |
 | `select` | `{ sessionId, choice }` | `ClientState` | `choice` 形如 `{ mode: 'identity', identityId, anchorId? }`、`{ mode: 'none' }` 或 `{ mode: 'workspace' }`（回到工作区默认 = 删 pending）。已锁定会话报 `SESSION_IDENTITY_LOCKED`；无效选择由 `validateChoice` 拒绝且不写任何东西，旧的有效 pending 保留 |
-| `createIdentity` | `{ sessionId, name, slug?, bio? }` | `ClientState`（多带 `createdIdentityId`） | 最小档案：`name` 必填，`slug` 留空则由 ASCII 名字派生（派生不出时需显式 `slug`），创建后立刻作为本次会话的 pending 身份选中；会话已锁定时拒绝 |
+| `createIdentity` | `{ sessionId, name, slug?, bio?, definition? }` | `ClientState`（多带 `createdIdentityId`） | 最小档案：`name` 必填，`slug` 留空则由 ASCII 名字派生（派生不出时需显式 `slug`），创建后立刻作为本次会话的 pending 身份选中；会话已锁定时拒绝。`definition` 可选，非空时原样保存并写入 `definition-history.jsonl` 版本 1，空白/省略则不写定义键与历史 |
+| `setDefinition` | `{ sessionId, identityId, definition, expectVersion, reason? }` | `ClientDefinition`：`{ identityId, definition, version, updatedAt, author, overSoftLimit, warning }` | 编辑已有身份的身份定义：`author` 固定为 `user`，走 D1a 共享 `setDefinition`（`expectVersion` 不符报 `DEFINITION_VERSION_CONFLICT`，不写任何文件）；`definition` 必须为字符串，空白串等同清空（版本 +1）；超过 800 码点不拒绝，返回 `overSoftLimit: true` 与 `warning`，Client 追加到保存成功提示里；`reason` 原样入历史记录。成功只写文件，不改变会话 pending/锁定选择 |
 
-Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host 自己从会话解析，身份与锚点只来自 `identitiesDir` / `stateDir` 内的记录。错误码沿用 alpha：`IDENTITY_NOT_FOUND`、`IDENTITY_INVALID`、`ANCHOR_UNAVAILABLE`、`ANCHOR_IDENTITY_MISSING`、`ANCHOR_IDENTITY_CONFLICT`、`PENDING_INVALID`、`STATE_IO_ERROR`、`SESSION_IDENTITY_LOCKED`，以及入参校验失败的 `INVALID_ARGS`；可重试的 I/O 错误 `retryable: true`，Client 展示可重试提示而不是当作已删除。`anchor_id` 只保存对旧会话的引用，不复制旧聊天记录；按锚点过滤记忆需 provider 另行支持。
+Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host 自己从会话解析，身份与锚点只来自 `identitiesDir` / `stateDir` 内的记录。`state` 返回的 `ClientIdentity` 每项新增 `definition`（当前全文，空定义 `""`）、`definitionVersion`（当前版本，无定义/无历史为 0）和 `definitionError`（定义或历史损坏/读不出时 `{ code, message }`，否则 `null`；行仍可选择，编辑器显示错误并禁用保存）。错误码沿用 alpha：`IDENTITY_NOT_FOUND`、`IDENTITY_INVALID`、`ANCHOR_UNAVAILABLE`、`ANCHOR_IDENTITY_MISSING`、`ANCHOR_IDENTITY_CONFLICT`、`PENDING_INVALID`、`STATE_IO_ERROR`、`SESSION_IDENTITY_LOCKED`，以及入参校验失败的 `INVALID_ARGS`；D1b 还透传 `DEFINITION_VERSION_CONFLICT`、`DEFINITION_INVALID`、`IDENTITY_MISSING`。Client 可见的 `error.message` 经 Host 清洗，不内嵌文件系统路径（`IDENTITY_MISSING` / `DEFINITION_INVALID` 用固定中文提示；`STATE_IO_ERROR` 仅在原文像路径时替换）；可重试的 I/O 错误 `retryable: true`，Client 展示可重试提示而不是当作已删除。`anchor_id` 只保存对旧会话的引用，不复制旧聊天记录；按锚点过滤记忆需 provider 另行支持。
+
+**D1b Client 行为。** 新建身份表单多一个可选的多行「身份定义」输入框（原样提交，空/纯空白不进 payload；保存失败保留草稿）。列表每行有一个独立的 `aria-label="编辑身份定义：<显示名>"` 按钮，旁边仍是原来的选择按钮，点编辑不会选中该身份。编辑视图预填当前正文与版本；保存发 `{ sessionId, identityId, definition, expectVersion, reason: "client 编辑身份定义" }`，成功后回到列表并显示 `已保存「<名字>」的身份定义（vN）`（有软上限 warning 时追加），缓存同步更新，再打开是该新版本。保存中按钮与输入框禁用、单飞防重复提交。`DEFINITION_VERSION_CONFLICT` 时保留用户未保存草稿并提示「定义已在别处改过，请关闭后重开当前表单」，同时在后台静默重取 `state`，下次打开从服务器较新版本起步；其他错误只设提示、不重取。定义历史读不出的身份在编辑器里显示错误、保存按钮禁用、不发 `setDefinition`（同列表其他身份不受影响）。验收单测：`dist/test/p3-rpc.test.js`（D1b 组）与 `dist/test/p3-client-definition.test.js`（新建/编辑/清空/软上限/冲突/损坏/单飞/非冲突错误共 11 例）。
 
 **版本说明。** 当前包版本为 `0.3.1`（用户 2026-12-16 定）。以上 P3-beta 行为以单测（`dist/test/p3-choice.test.js`、`p3-adapter-selector.test.js`、`p3-rpc.test.js`、`p3-client.test.js`）为验收依据。2026-12-16 05:45–05:49 在真实 DSH（Windows）里观察到（Host `21e8ecb` 经插件 disable→enable 热重载、未杀进程重启）：新会话头部显示「身份 远」；显式选「青岚」后首条回复自称青岚、会话记录里有 `# Wake — 青岚`、锁定 `source: explicit`；不选时走工作区默认（远）并写 `source: workspace`；选「不启用」时记录里没有 `# Wake —`、锁为 `mode: none`（别的记忆插件仍可能注入长期记忆，所以回复未必忘记身份）；「接续旧对话」能继承身份并把 `anchor_id` 写进锁；伪造损坏的 pending 选择会显示红色「选择记录损坏」横幅，重选后恢复。注意：热重载前已存在的空白会话没有注册 selector 状态，必须新建会话才走 P3 首轮注入；正常退出重启后都是新 Agent，不受影响。**以上热重载观察只算过程证据，不等于 0.3.1 最终验收**；用户 2026-12-16 要求：完全退出重启后逐个场景在真机手工演示，再让子代理扮演用户验收找 bug——通过之前不宣称 0.3.1 验收完成。
 

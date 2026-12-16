@@ -103,6 +103,10 @@
           if (code === 'SESSION_IDENTITY_LOCKED') return '身份选择已锁定'
           if (code === 'IDENTITY_EXISTS') return '这个标识已被占用'
           if (code === 'IDENTITY_ID_CONFLICT') return '这个标识已被占用'
+          if (code === 'DEFINITION_VERSION_CONFLICT') return '定义已被别处修改'
+          if (code === 'DEFINITION_VERSION_NOT_FOUND') return '定义版本不存在'
+          if (code === 'DEFINITION_INVALID' || code === 'DEFINITION_OVER_BUDGET' || code === 'SCHEMA_INVALID') return '定义未通过校验'
+          if (code === 'IDENTITY_MISSING') return '这个身份已不存在'
           if (code === 'INVALID_ARGS') return '请求未通过校验'
           return '身份不可用'
         }
@@ -119,6 +123,10 @@
           if (code === 'PENDING_INVALID') return '本次对话的选择记录已损坏，请重新选择身份或不启用。'
           if (code === 'STATE_IO_ERROR') return '身份服务暂时无法读取记录，请稍后重试。'
           if (code === 'SESSION_IDENTITY_LOCKED') return '首条消息已发送，本次对话的身份已锁定；如需更换请新建会话。'
+          if (code === 'DEFINITION_VERSION_CONFLICT') return '定义已在别处改过，请关闭后重开当前表单'
+          if (code === 'DEFINITION_VERSION_NOT_FOUND') return err && err.message ? String(err.message) : '要保存的定义版本已不存在，请关闭后重开当前表单。'
+          if (code === 'IDENTITY_MISSING') return '该身份已被删除，无法保存定义；请关闭后重新打开。'
+          if (code === 'DEFINITION_INVALID' || code === 'DEFINITION_OVER_BUDGET' || code === 'SCHEMA_INVALID') return err && err.message ? String(err.message) : '定义内容不合法，请检查后重试。'
           if (code === 'INVALID_ARGS') return err && err.message ? String(err.message) : '请求参数不合法，请检查后重试。'
           if (field === 'workspace') return '本工作区默认身份不可用，请改选其他身份或点「不启用」。'
           return err && err.message ? String(err.message) : '请改选其他身份，或这次先不启用。'
@@ -330,6 +338,16 @@
           '.ai-idp-footer .ai-idp-icon{margin-top:1px}',
           '.ai-idp-new{min-height:39px}',
           '.ai-idp-new .ai-idp-item-icon{width:26px;height:26px;border-style:dashed;background:transparent}',
+          '.ai-idp-row{display:flex;align-items:center;gap:2px;width:calc(100% - 12px);margin:2px 6px}',
+          '.ai-idp-row .ai-idp-item{flex:1;min-width:0;width:auto;margin:0}',
+          '.ai-idp-edit{flex:none;height:27px;padding:0 8px;border:1px solid rgba(126,160,195,.14);border-radius:7px;color:#8aa3bc;font-size:10px;line-height:1.2;background:rgba(145,174,205,.03);white-space:nowrap}',
+          '.ai-idp-edit:hover:not(:disabled){background:rgba(145,174,205,.1);color:#dbe5ee}',
+          '.ai-idp-edit:disabled{opacity:.5}',
+          '.ai-idp-textarea{display:block;width:100%;min-height:108px;max-height:240px;resize:vertical;padding:8px 10px;border:1px solid rgba(157,181,205,.18);border-radius:7px;outline:none;background:#0c151e;color:#e8eff6;font:inherit;font-size:11.5px;line-height:1.6;transition:border-color .15s,box-shadow .15s}',
+          '.ai-idp-textarea::placeholder{color:#4e6173}',
+          '.ai-idp-textarea:focus{border-color:rgba(126,166,229,.48);box-shadow:0 0 0 3px rgba(100,149,237,.07)}',
+          '.ai-idp-textarea:disabled{opacity:.6}',
+          '.ai-idp-saved{margin:2px 12px 8px;padding:8px 10px;border:1px solid rgba(126,168,229,.28);border-radius:8px;background:rgba(100,149,237,.08);color:#a9c6ee;font-size:10.5px;line-height:1.5;word-break:break-word}',
           '.ai-idp-alert{display:flex;gap:9px;align-items:flex-start;margin:6px 12px 6px;padding:10px 11px;border:1px solid rgba(231,123,123,.34);border-radius:10px;background:rgba(190,80,80,.1);color:#f3c1c1}',
           '.ai-idp-alert .ai-idp-icon{margin-top:1px;color:#f0a8a8}',
           '.ai-idp-alert-body{flex:1;min-width:0}',
@@ -468,15 +486,18 @@
           var snapState = useState({ status: 'loading', data: null, error: null })
           var snap = snapState[0]
           var setSnap = snapState[1]
-          var uiState = useState({ open: false, view: 'main', busy: null, saveError: null, notice: '', creating: false, formErr: null })
+          var uiState = useState({ open: false, view: 'main', busy: null, saveError: null, notice: '', creating: false, formErr: null, savedNotice: '' })
           var ui = uiState[0]
           var setUi = uiState[1]
           var posState = useState({ left: 12, top: 12, width: 380 })
           var pos = posState[0]
           var setPos = posState[1]
-          var formState = useState({ slug: '', name: '', bio: '' })
+          var formState = useState({ slug: '', name: '', bio: '', definition: '' })
           var form = formState[0]
           var setForm = formState[1]
+          var editState = useState({ id: null, name: '', definition: '', version: 0, error: null })
+          var edit = editState[0]
+          var setEdit = editState[1]
 
           var mountedRef = useRef(true)
           var abortRef = useRef(null)
@@ -555,7 +576,7 @@
           useEffect(
             function () {
               if (!sessionId) return
-              setUi(function (u) { return { open: false, view: 'main', busy: null, saveError: null, notice: '', creating: false, formErr: null } })
+              setUi(function (u) { return { open: false, view: 'main', busy: null, saveError: null, notice: '', creating: false, formErr: null, savedNotice: '' } })
               doFetch(true)
             },
             [sessionId, doFetch]
@@ -659,7 +680,9 @@
                 viewRef.current = viewKey
                 var target = null
                 try {
+                  if (ui.view === 'edit') target = pop.querySelector('textarea:not([disabled])')
                   target =
+                    target ||
                     pop.querySelector('button[role="menuitemradio"]:not([disabled]):not([aria-disabled="true"])') ||
                     pop.querySelector('button[role="menuitem"]:not([disabled])') ||
                     pop.querySelector('input:not([disabled])') ||
@@ -695,7 +718,7 @@
             var pop = popRef.current
             var height = pop && pop.offsetHeight ? pop.offsetHeight : 0
             setPos(computePos(rect, height, typeof window !== 'undefined' ? window.innerWidth : 1280, typeof window !== 'undefined' ? window.innerHeight : 800))
-            setUi(function (u) { return Object.assign({}, u, { open: true, view: 'main', busy: null, saveError: null, creating: false, formErr: null, notice: '' }) })
+            setUi(function (u) { return Object.assign({}, u, { open: true, view: 'main', busy: null, saveError: null, creating: false, formErr: null, notice: '', savedNotice: '' }) })
             doFetch(false)
           }
 
@@ -741,12 +764,81 @@
             })
           }
 
+          // ----------------------------------------------------------------
+          // D1b: definition editing (reuses the same popover, view = 'edit')
+          // ----------------------------------------------------------------
+          function openEdit(it) {
+            if (ui.busy || sending) return
+            setEdit({
+              id: it.id,
+              name: it.name || it.id,
+              definition: typeof it.definition === 'string' ? it.definition : '',
+              version: typeof it.definitionVersion === 'number' ? it.definitionVersion : 0,
+              error: it.definitionError || null,
+            })
+            setUi(function (u) { return Object.assign({}, u, { view: 'edit', formErr: null, saveError: null, busy: null, savedNotice: '', notice: '' }) })
+          }
+
+          function backToMainFromEdit() {
+            setUi(function (u) { return Object.assign({}, u, { view: 'main', formErr: null, saveError: null, busy: null }) })
+          }
+
+          function submitDefinition(e) {
+            if (e && typeof e.preventDefault === 'function') e.preventDefault()
+            if (ui.busy || sending || !sessionId || !edit.id) return
+            if (edit.error) return
+            seqRef.current++
+            var mySeq = seqRef.current
+            if (abortRef.current) {
+              try { abortRef.current.abort() } catch (ignored) { /* noop */ }
+            }
+            var ac = typeof AbortController === 'function' ? new AbortController() : null
+            abortRef.current = ac
+            setUi(function (u) { return Object.assign({}, u, { busy: 'definition', formErr: null, saveError: null, notice: '' }) })
+            var payload = {
+              sessionId: sessionId,
+              identityId: edit.id,
+              definition: String(edit.definition === undefined || edit.definition === null ? '' : edit.definition),
+              expectVersion: edit.version,
+              reason: 'client 编辑身份定义',
+            }
+            rpcCall(rpc, 'setDefinition', payload, ac ? ac.signal : undefined).then(function (res) {
+              if (!mountedRef.current || mySeq !== seqRef.current) return
+              if (res.ok) {
+                var value = res.value || {}
+                var newText = typeof value.definition === 'string' ? value.definition : payload.definition
+                var newVersion = typeof value.version === 'number' ? value.version : edit.version + 1
+                // Update the cached state so re-opening the editor prefills the new text/version.
+                setSnap(function (prev) {
+                  var d = prev && prev.data
+                  if (!d || !d.identities || !d.identities.items) return prev
+                  var nextItems = d.identities.items.map(function (it) {
+                    return it && it.id === edit.id ? Object.assign({}, it, { definition: newText, definitionVersion: newVersion, definitionError: null }) : it
+                  })
+                  return Object.assign({}, prev, { data: Object.assign({}, d, { identities: Object.assign({}, d.identities, { items: nextItems }) }) })
+                })
+                var savedText = '已保存「' + edit.name + '」的身份定义（v' + newVersion + '）'
+                if (typeof value.warning === 'string' && value.warning) savedText += '。' + value.warning
+                setUi(function (u) { return Object.assign({}, u, { busy: null, saveError: null, formErr: null, view: 'main', savedNotice: savedText, notice: '身份定义已保存' }) })
+              } else if (!res.aborted) {
+                setUi(function (u) { return Object.assign({}, u, { busy: null, saveError: res.error }) })
+                // Someone else advanced the version: refresh the cached state in
+                // the background so the next open of this form starts from the
+                // new version, while this form keeps the user's unsaved text.
+                if (res.error && res.error.code === 'DEFINITION_VERSION_CONFLICT') doFetch(false)
+              } else {
+                setUi(function (u) { return Object.assign({}, u, { busy: null }) })
+              }
+            })
+          }
+
           function submitCreate(e) {
             if (e && typeof e.preventDefault === 'function') e.preventDefault()
             if (ui.busy || sending || !sessionId) return
             var name = String(form.name || '').trim()
             var slug = String(form.slug || '').trim()
             var bio = String(form.bio || '').trim()
+            var definition = String(form.definition === undefined || form.definition === null ? '' : form.definition)
             if (!name) {
               setUi(function (u) { return Object.assign({}, u, { formErr: '请填写名字（显示名称）。' }) })
               return
@@ -766,6 +858,7 @@
             var payload = { sessionId: sessionId, name: name }
             if (slug) payload.slug = slug
             if (bio) payload.bio = bio
+            if (definition.trim() !== '') payload.definition = definition
             rpcCall(rpc, 'createIdentity', payload, ac ? ac.signal : undefined).then(function (res) {
               if (!mountedRef.current || mySeq !== seqRef.current) return
               if (res.ok) {
@@ -775,7 +868,7 @@
                 for (var i = 0; i < list.length; i++) {
                   if (list[i] && list[i].id === value.createdIdentityId && list[i].name) newName = list[i].name
                 }
-                setForm({ slug: '', name: '', bio: '' })
+                setForm({ slug: '', name: '', bio: '', definition: '' })
                 applyNewState(value, '已创建并选中身份：' + newName)
               } else if (!res.aborted) {
                 setUi(function (u) { return Object.assign({}, u, { busy: null, formErr: res.error }) })
@@ -1021,28 +1114,53 @@
                     }
                     items.push(
                       h(
-                        'button',
+                        'div',
                         {
                           key: 'id-' + it.id,
-                          type: 'button',
-                          role: 'menuitemradio',
-                          'aria-checked': active ? 'true' : 'false',
-                          className: 'ai-idp-item',
-                          disabled: busy || sending,
-                          'aria-disabled': busy || sending ? 'true' : undefined,
-                          onClick: function () { selectChoice({ mode: 'identity', identityId: it.id }, '已选择身份：' + (it.name || it.id)) },
+                          className: 'ai-idp-row',
                         },
-                        h('span', { className: 'ai-idp-avatar', style: avatarStyle, 'aria-hidden': 'true' }, firstChar(it.name || it.id)),
                         h(
-                          'span',
-                          { className: 'ai-idp-body' },
-                          h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, it.name || it.id)),
-                          it.summary ? h('span', { className: 'ai-idp-desc' }, it.summary) : null
+                          'button',
+                          {
+                            type: 'button',
+                            role: 'menuitemradio',
+                            'aria-checked': active ? 'true' : 'false',
+                            className: 'ai-idp-item',
+                            disabled: busy || sending,
+                            'aria-disabled': busy || sending ? 'true' : undefined,
+                            onClick: function () { selectChoice({ mode: 'identity', identityId: it.id }, '已选择身份：' + (it.name || it.id)) },
+                          },
+                          h('span', { className: 'ai-idp-avatar', style: avatarStyle, 'aria-hidden': 'true' }, firstChar(it.name || it.id)),
+                          h(
+                            'span',
+                            { className: 'ai-idp-body' },
+                            h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, it.name || it.id)),
+                            it.summary ? h('span', { className: 'ai-idp-desc' }, it.summary) : null
+                          ),
+                          h('span', { className: 'ai-idp-trail' }, active ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
                         ),
-                        h('span', { className: 'ai-idp-trail' }, active ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'ai-idp-edit',
+                            'aria-label': '编辑身份定义：' + (it.name || it.id),
+                            title: '编辑身份定义',
+                            disabled: busy || sending,
+                            'aria-disabled': busy || sending ? 'true' : undefined,
+                            onClick: function (e) {
+                              if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
+                              openEdit(it)
+                            },
+                          },
+                          '编辑'
+                        )
                       )
                     )
                   })(list[i])
+                }
+                if (ui.savedNotice) {
+                  items.push(h('div', { key: 'saved-notice', className: 'ai-idp-saved', role: 'status', 'aria-live': 'polite' }, ui.savedNotice))
                 }
                 var invalidList = (data.identities && data.identities.invalid) || []
                 for (var j = 0; j < invalidList.length; j++) {
@@ -1083,8 +1201,8 @@
                       disabled: busy || sending,
                       'aria-disabled': busy || sending ? 'true' : undefined,
                       onClick: function () {
-                        setForm({ slug: '', name: '', bio: '' })
-                        setUi(function (u) { return Object.assign({}, u, { view: 'create', formErr: null, saveError: null, busy: null }) })
+                        setForm({ slug: '', name: '', bio: '', definition: '' })
+                        setUi(function (u) { return Object.assign({}, u, { view: 'create', formErr: null, saveError: null, busy: null, savedNotice: '' }) })
                       },
                     },
                     h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'plus', size: 14 })),
@@ -1248,7 +1366,7 @@
                 h(Icon, { name: 'info', size: 12 }),
                 h('span', {}, '新会话只继承身份并保存 anchor_id；不会复制旧聊天记录。按锚点过滤记忆需 provider 另行支持。')
               )
-            } else {
+            } else if (ui.view === 'create') {
               // create view
               header = h(
                 'header',
@@ -1324,6 +1442,23 @@
                     onChange: function (e) { var v = e.target.value; setForm(function (f) { return Object.assign({}, f, { bio: v }) }) },
                   })
                 ),
+                h(
+                  'label',
+                  { className: 'ai-idp-field' },
+                  h('span', { className: 'ai-idp-field-label' }, h('span', {}, '身份定义'), h('span', {}, '可选')),
+                  h('textarea', {
+                    className: 'ai-idp-textarea',
+                    name: 'definition',
+                    rows: 5,
+                    autoComplete: 'off',
+                    placeholder: '写下这个身份是谁、如何行事；留空表示不写定义',
+                    value: form.definition,
+                    disabled: ui.busy === 'create',
+                    'aria-invalid': formErr && formErr.field === 'definition' ? 'true' : undefined,
+                    onChange: function (e) { var v = e.target.value; setForm(function (f) { return Object.assign({}, f, { definition: v }) }) },
+                  }),
+                  h('span', { className: 'ai-idp-hint' }, '创建后写入定义与历史 v1（作者：用户）；可随时编辑')
+                ),
                 formErr
                   ? h('div', { className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(formErr))
                   : null,
@@ -1353,6 +1488,81 @@
                 h(Icon, { name: 'info', size: 12 }),
                 h('span', {}, '新建后自动设为本次对话的待生效身份；首条消息发送前仍可更改。')
               )
+            } else if (ui.view === 'edit') {
+              var savingDefinition = ui.busy === 'definition'
+              header = h(
+                'header',
+                { className: 'ai-idp-header' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'ai-idp-back',
+                    'aria-label': '返回身份选项',
+                    disabled: ui.busy !== null,
+                    onClick: backToMainFromEdit,
+                  },
+                  h(Icon, { name: 'back', size: 14 })
+                ),
+                h(
+                  'div',
+                  { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '编辑身份定义'),
+                  h('div', { className: 'ai-idp-subtitle' }, edit.name + ' · 当前 v' + edit.version)
+                )
+              )
+              body = h(
+                'form',
+                { className: 'ai-idp-form', onSubmit: submitDefinition, noValidate: true },
+                h(
+                  'label',
+                  { className: 'ai-idp-field' },
+                  h('span', { className: 'ai-idp-field-label' }, h('span', {}, '身份定义'), h('span', {}, '多行 · 留空清除')),
+                  h('textarea', {
+                    className: 'ai-idp-textarea',
+                    name: 'definition',
+                    rows: 7,
+                    autoComplete: 'off',
+                    placeholder: '写下这个身份是谁、如何行事；留空保存会清除定义',
+                    value: edit.definition,
+                    disabled: ui.busy !== null,
+                    'aria-invalid': ui.formErr && ui.formErr.field === 'definition' ? 'true' : undefined,
+                    onChange: function (e) { var v = e.target.value; setEdit(function (prev) { return Object.assign({}, prev, { definition: v }) }) },
+                  }),
+                  h('span', { className: 'ai-idp-hint' }, '保存会新增定义版本（作者：用户）；若别处已改动需重新打开表单')
+                ),
+                ui.formErr
+                  ? h('div', { className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(ui.formErr))
+                  : null,
+                edit.error && !ui.saveError && !ui.formErr
+                  ? h('div', { className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, (edit.error.message || '身份定义或历史记录无法读取') + ' 保存前请先修复记录，或返回取消。')
+                  : null,
+                h(
+                  'div',
+                  { className: 'ai-idp-actions' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'ai-idp-btn',
+                      disabled: ui.busy !== null,
+                      onClick: backToMainFromEdit,
+                    },
+                    '取消'
+                  ),
+                  h(
+                    'button',
+                    { type: 'submit', className: 'ai-idp-btn ai-idp-btn-primary', disabled: ui.busy !== null || sending || !!edit.error },
+                    savingDefinition ? '保存中…' : '保存定义'
+                  )
+                )
+              )
+              footer = h(
+                'footer',
+                { className: 'ai-idp-footer' },
+                h(Icon, { name: 'info', size: 12 }),
+                h('span', {}, '只修改这个身份的定义，不改名字、简介或本次对话已做的选择。')
+              )
             }
 
             var popChildren = []
@@ -1362,6 +1572,7 @@
             if (header) popChildren.push(header)
             if (body) popChildren.push(body)
             if (ui.busy === 'save') popChildren.push(h('div', { className: 'ai-idp-loading', role: 'status' }, '保存中…'))
+            if (ui.busy === 'definition') popChildren.push(h('div', { className: 'ai-idp-loading', role: 'status' }, '保存中…'))
             if (footer) popChildren.push(footer)
 
             popEl = h(

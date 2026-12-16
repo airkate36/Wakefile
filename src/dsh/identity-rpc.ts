@@ -19,6 +19,17 @@ import {
   type SessionChoiceState,
 } from "../choice.js";
 import { AgentIdentityError, isAgentIdentityError } from "../errors.js";
+import {
+  DEFINITION_HISTORY_FILENAME,
+  definitionSoftLimitWarning,
+  describeDefinition,
+  effectiveDefinition,
+  initialDefinitionRecord,
+  isDefinitionOverSoftLimit,
+  setDefinition,
+  writeInitialDefinitionHistory,
+  type DefinitionAuthor,
+} from "../definition.js";
 import { isValidSlug } from "../identity.js";
 import { loadPersona } from "../persona.js";
 import { uuidv7 } from "../util/uuid.js";
@@ -46,7 +57,7 @@ import type { AgentIdentityPluginConfig } from "./index.js";
 
 export const RPC_CHANNEL = "/agent-identity";
 
-export const RPC_ENDPOINTS = ["state", "select", "createIdentity"] as const;
+export const RPC_ENDPOINTS = ["state", "select", "createIdentity", "setDefinition"] as const;
 export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number];
 
 const RPC_METHODS = new Set<string>(RPC_ENDPOINTS);
@@ -169,6 +180,35 @@ function optionalBio(value: unknown): string | undefined {
 }
 
 /**
+ * D1b: optional definition on create. undefined/null/blank mean "no definition";
+ * non-string values are rejected. Non-blank text is kept verbatim (D1a
+ * effectiveDefinition only normalizes blank to empty).
+ */
+function optionalDefinition(value: unknown): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") throw invalidArgs("definition must be a string when provided.");
+  return effectiveDefinition(value);
+}
+
+function requireDefinitionText(value: unknown): string {
+  if (typeof value !== "string") throw invalidArgs("definition must be a string.");
+  return value;
+}
+
+function requireExpectVersion(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw invalidArgs("expectVersion must be a non-negative integer.");
+  }
+  return value;
+}
+
+function optionalReason(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw invalidArgs("reason must be a string when provided.");
+  return value;
+}
+
+/**
  * Derive an identity slug from a display name. Rule family matches the CLI
  * `init` slug grammar (`[a-z0-9][a-z0-9-]{0,47}`): lowercase ASCII letters and
  * digits survive, every other run becomes `-`, leading/trailing `-` removed,
@@ -207,6 +247,27 @@ export interface ClientIdentity {
   summary: string | null;
   /** Deterministic avatar hue (0-359) derived from the id, for the Client's glyph tint. */
   hue: number;
+  /** Current definition text (empty string when unset); never a filesystem path. */
+  definition: string;
+  /** Current definition history version (0 when no definition/history exists yet). */
+  definitionVersion: number;
+  /**
+   * Set when the definition/history could not be read (corrupt or unreadable).
+   * The row stays selectable; the editor shows this instead of silently
+   * pretending the definition is empty. Message is sanitized (no paths).
+   */
+  definitionError: { code: string; message: string } | null;
+}
+
+/** Successful `setDefinition` result: the freshly written definition and its version. */
+export interface ClientDefinition {
+  identityId: string;
+  definition: string;
+  version: number;
+  updatedAt: string;
+  author: DefinitionAuthor;
+  overSoftLimit: boolean;
+  warning: string | null;
 }
 
 export interface ClientInvalidIdentity {
@@ -335,14 +396,34 @@ function rpcFailure(error: unknown): RpcError {
   if (isAgentIdentityError(error)) {
     const details: Record<string, unknown> = { field: errorFieldFor(error.code) };
     if (error.details !== undefined) details["cause"] = error.details;
-    return { code: error.code, message: error.message, details };
+    return { code: error.code, message: safeRpcMessage(error.code, error.message), details };
   }
   const problem = toChoiceProblem(error);
+  // Errors such as loadIdentity's "No identity.json in <dir>" may embed a
+  // filesystem path; the Client only gets a readable, path-free message.
   return {
     code: problem.code,
-    message: problem.message,
+    message: safeRpcMessage(problem.code, problem.message),
     details: { field: errorFieldFor(problem.code) },
   };
+}
+
+/**
+ * D1b: Client-facing messages must never embed filesystem paths. D1a's
+ * loadIdentity/loadDefinitionHistory messages include the identity directory;
+ * map those codes to fixed readable copy. STATE_IO_ERROR is only replaced when
+ * its message actually looks path-bearing, so existing workspace diagnostics
+ * stay intact.
+ */
+const PATH_LIKE_MESSAGE_RE = /[A-Za-z]:[\\/]|\\\\|No identity\.json in |Cannot (?:read|write) .*(?:[\\/]|definition-history)/i;
+
+function safeRpcMessage(code: string, rawMessage: string): string {
+  if (code === "IDENTITY_MISSING") return "该身份不存在或已被删除。";
+  if (code === "DEFINITION_INVALID") return "身份定义或历史记录无法读取或格式不合法。";
+  if (code === "STATE_IO_ERROR" && PATH_LIKE_MESSAGE_RE.test(rawMessage)) {
+    return "身份记录暂时无法读写，请稍后重试。";
+  }
+  return rawMessage;
 }
 
 function hueOf(id: string): number {
@@ -506,7 +587,8 @@ export class IdentityRpcService {
       }
       if (endpoint === "state") return await this.handleState(payload, signal);
       if (endpoint === "select") return await this.handleSelect(payload, signal);
-      return await this.handleCreateIdentity(payload, signal);
+      if (endpoint === "createIdentity") return await this.handleCreateIdentity(payload, signal);
+      return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
     }
@@ -805,13 +887,37 @@ export class IdentityRpcService {
       }
       const dir = path.join(identitiesDir, item.id);
       let summary: string | null = null;
+      let definition = "";
+      let definitionVersion = 0;
+      let definitionError: ClientIdentity["definitionError"] = null;
+      let cfg: ReturnType<typeof loadChoiceIdentity> | null = null;
       try {
-        const cfg = loadChoiceIdentity(dir, item.id);
+        cfg = loadChoiceIdentity(dir, item.id);
         summary = summaryOf(dir, cfg.description, cfg.persona);
       } catch {
         summary = null;
       }
-      items.push({ id: item.id, name: item.name, summary, hue: hueOf(item.id) });
+      if (cfg !== null) {
+        try {
+          const info = describeDefinition(dir, cfg);
+          definition = info.definition;
+          definitionVersion = info.version;
+        } catch (error) {
+          definitionError = {
+            code: isAgentIdentityError(error) ? error.code : "DEFINITION_INVALID",
+            message: "身份定义或历史记录无法读取，请在文件层面检查后再保存。",
+          };
+        }
+      }
+      items.push({
+        id: item.id,
+        name: item.name,
+        summary,
+        hue: hueOf(item.id),
+        definition,
+        definitionVersion,
+        definitionError,
+      });
     }
     return { items, invalid };
   }
@@ -897,10 +1003,11 @@ export class IdentityRpcService {
     payload: Record<string, unknown>,
     signal: AbortSignal
   ): Promise<RpcResult<ClientState>> {
-    assertOnlyKeys(payload, ["sessionId", "slug", "name", "bio"], "createIdentity payload");
+    assertOnlyKeys(payload, ["sessionId", "slug", "name", "bio", "definition"], "createIdentity payload");
     const sessionId = requireSessionId(payload);
     const name = requireName(payload["name"]);
     const bio = optionalBio(payload["bio"]);
+    const definition = optionalDefinition(payload["definition"]);
     let slug: string;
     if (payload["slug"] === undefined || payload["slug"] === null || payload["slug"] === "") {
       const derived = slugifyName(name);
@@ -991,6 +1098,8 @@ export class IdentityRpcService {
       const marker = path.join(identityDir, "identity.json");
       const personaPath = path.join(identityDir, "persona", "00-base.md");
       const handoffPath = path.join(identityDir, "handoff.md");
+      const historyPath = path.join(identityDir, DEFINITION_HISTORY_FILENAME);
+      const createdAt = this.now().toISOString();
       // Same files and content as CLI `init`, plus the optional bio stored in
       // the existing schema's `description` field. uid/timestamps come from the
       // same generators (uuidv7, ISO now) so wake/session logic is unchanged.
@@ -1002,7 +1111,8 @@ export class IdentityRpcService {
             id: slug,
             name,
             ...(bio !== undefined ? { description: bio } : {}),
-            created_at: this.now().toISOString(),
+            ...(definition !== "" ? { definition } : {}),
+            created_at: createdAt,
           },
           null,
           2
@@ -1025,6 +1135,15 @@ export class IdentityRpcService {
       writeExclusive(marker, identityJson);
       writeExclusive(personaPath, `# ${slug}\n\nYou are ${slug}, a helpful AI assistant.\n`);
       writeExclusive(handoffPath, "");
+      const initialRecord =
+        definition === "" ? null : initialDefinitionRecord(definition, createdAt, "user");
+      if (initialRecord !== null) {
+        // Track before writing so a partial/failed history write is rolled back too.
+        createdFiles.push(historyPath);
+        writeInitialDefinitionHistory(identityDir, initialRecord);
+        const warning = definitionSoftLimitWarning(definition);
+        if (warning) this.warn(warning);
+      }
 
       // Verify the new identity loads exactly like any other before wiring it
       // into the session's pending selection.
@@ -1050,6 +1169,64 @@ export class IdentityRpcService {
       createdIdentityId: slug,
     };
     return this.ok(value);
+  }
+
+  // -------------------------------------------------------------------------
+  // setDefinition
+  // -------------------------------------------------------------------------
+
+  /**
+   * Update an existing identity's definition from the picker. Author is fixed
+   * to "user"; the Client supplies only the definition text/version/reason.
+   * Validation, locking and the identity.json + history writes all go through
+   * D1a's shared `setDefinition`, so wake reads the new text directly.
+   */
+  private async handleSetDefinition(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientDefinition>> {
+    assertOnlyKeys(
+      payload,
+      ["sessionId", "identityId", "definition", "expectVersion", "reason"],
+      "setDefinition payload"
+    );
+    const sessionId = requireSessionId(payload);
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    const definition = requireDefinitionText(payload["definition"]);
+    const expectVersion = requireExpectVersion(payload["expectVersion"]);
+    const reason = optionalReason(payload["reason"]);
+
+    let agent: unknown;
+    try {
+      agent = this.getAgent(sessionId);
+    } catch {
+      agent = undefined;
+    }
+    if (agent === undefined || agent === null) {
+      throw invalidArgs(`Unknown session: ${sessionId}`);
+    }
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+
+    const { identitiesDir } = this.dirs();
+    const record = setDefinition(path.join(identitiesDir, identityId), {
+      author: "user",
+      expectVersion,
+      text: definition,
+      ...(reason !== undefined ? { reason } : {}),
+    });
+    const warning = definitionSoftLimitWarning(record.text);
+    if (warning) this.warn(warning);
+    return this.ok({
+      identityId,
+      definition: record.text,
+      version: record.version,
+      updatedAt: record.at,
+      author: record.author,
+      overSoftLimit: isDefinitionOverSoftLimit(record.text),
+      warning,
+    });
   }
 }
 

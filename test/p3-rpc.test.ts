@@ -24,7 +24,10 @@ import {
 } from "../src/choice.js";
 import { AgentIdentityError } from "../src/errors.js";
 import { sessionLockPath } from "../src/session.js";
-import { makeTempDir, rmrf, writeDirFile, writeIdentity } from "./helpers.js";
+import { loadIdentity } from "../src/identity.js";
+import { DEFINITION_HISTORY_FILENAME, loadDefinitionHistory, setDefinition } from "../src/definition.js";
+import { runWake } from "../src/wake.js";
+import { makeTempDir, rmrf, wakeCfg, writeDirFile, writeIdentity } from "./helpers.js";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -490,7 +493,7 @@ test("p3 rpc: validateChoiceInput and slugifyName are pure and strict", () => {
   assert.equal(slugifyName("!!!"), null);
   assert.equal(slugifyName("a".repeat(100)), "a".repeat(48));
   assert.match(slugifyName("Name-With-Digits-123")!, /^[a-z0-9][a-z0-9-]{0,47}$/);
-  assert.deepEqual(RPC_ENDPOINTS, ["state", "select", "createIdentity"]);
+  assert.deepEqual(RPC_ENDPOINTS, ["state", "select", "createIdentity", "setDefinition"]);
   assert.equal(RPC_CHANNEL, "/agent-identity");
 });
 
@@ -849,4 +852,284 @@ test("p3 rpc → alpha pre-step: a pending selection made over RPC is validated 
   assert.equal(st.status, "pending");
   // The identity was validated by alpha's own validator already; uid matches.
   assert.equal((st as { identity_id: string }).identity_id, "beta");
+});
+
+// ---------------------------------------------------------------------------
+// D1b: identity definition over RPC
+// ---------------------------------------------------------------------------
+
+const DEFINITION_WAKE = wakeCfg({
+  events: { session_start: { include: ["persona", "definition", "handoff"] } },
+});
+
+async function wakeTextFor(fx: Fixture, identityId: string): Promise<string> {
+  const dir = path.join(fx.identitiesDir, identityId);
+  const cfg = loadIdentity(dir);
+  const r = await runWake({
+    identityDir: dir,
+    cfg,
+    wakeConfig: DEFINITION_WAKE,
+    stateDir: fx.stateDir,
+    sessionId: `wake-${identityId}-${randomUUID()}`,
+    recallFn: (async () => ({ text: "", items: [], sources: ["mem"], warnings: [] })) as never,
+  });
+  return r.text;
+}
+
+function historyOf(fx: Fixture, identityId: string): Array<Record<string, unknown>> {
+  return loadDefinitionHistory(path.join(fx.identitiesDir, identityId)) as unknown as Array<Record<string, unknown>>;
+}
+
+test("p3 rpc: state reports an identity's definition and version; legacy identities default to empty text / version 0", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  const v = mustOk(await call(fx, "state", { sessionId: "s1" }));
+  for (const item of v.identities.items) {
+    assert.equal(item.definition, "");
+    assert.equal(item.definitionVersion, 0);
+    assert.equal(item.definitionError, null);
+  }
+  // Advance an existing identity through the shared D1a service twice.
+  const betaDir = path.join(fx.identitiesDir, "beta");
+  setDefinition(betaDir, { author: "agent", expectVersion: 0, text: "第一版定义", reason: "seed" });
+  setDefinition(betaDir, { author: "agent", expectVersion: 1, text: "第二版\n多行定义" });
+  const after = mustOk(await call(fx, "state", { sessionId: "s1" }));
+  const beta = after.identities.items.find((i) => i.id === "beta")!;
+  assert.equal(beta.definition, "第二版\n多行定义");
+  assert.equal(beta.definitionVersion, 2);
+  assert.equal(beta.definitionError, null);
+  // The wake section reads identity.json, so the RPC-visible text is what gets injected.
+  const text = await wakeTextFor(fx, "beta");
+  assert.ok(text.includes("## 身份定义\n\n第二版\n多行定义"));
+});
+
+test("p3 rpc: state flags a corrupt definition history on the row instead of failing the whole state or leaking a path", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  const dir = path.join(fx.identitiesDir, "beta");
+  fs.writeFileSync(path.join(dir, DEFINITION_HISTORY_FILENAME), "{not json\n", "utf8");
+  const v = mustOk(await call(fx, "state", { sessionId: "s1" }));
+  const beta = v.identities.items.find((i) => i.id === "beta")!;
+  assert.equal(beta.definitionError?.code, "DEFINITION_INVALID");
+  assert.ok(beta.definitionError && beta.definitionError.message.length > 0);
+  assert.equal(JSON.stringify(beta).includes(fx.root), false, "no filesystem path in the row payload");
+  // The identity stays listed/selectable; only the editor is told it is unreadable.
+  const alpha = v.identities.items.find((i) => i.id === "alpha")!;
+  assert.equal(alpha.definitionError, null);
+  const sel = mustOk(await call(fx, "select", { sessionId: "s1", choice: { mode: "identity", identityId: "beta" } }));
+  assert.equal(sel.selection.identityId, "beta");
+});
+
+test("p3 rpc: createIdentity with a multiline definition writes identity.json + history v1 (author=user) and returns both in state", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  const definition = "我是潮。\n\n先查证，再回答。\n  - 保留缩进与末尾换行\n";
+  const v = mustOk(await call(fx, "createIdentity", { sessionId: "s1", slug: "tide", name: "潮", bio: "实验记录。", definition }));
+  assert.equal(v.createdIdentityId, "tide");
+  const dir = path.join(fx.identitiesDir, "tide");
+  const cfg = JSON.parse(fs.readFileSync(path.join(dir, "identity.json"), "utf8"));
+  assert.equal(cfg.definition, definition);
+  const hist = historyOf(fx, "tide");
+  assert.equal(hist.length, 1);
+  assert.equal(hist[0]!["version"], 1);
+  assert.equal(hist[0]!["author"], "user");
+  assert.equal(hist[0]!["text"], definition);
+  assert.ok(typeof hist[0]!["at"] === "string" && String(hist[0]!["at"]).length > 0);
+  const created = v.identities.items.find((i) => i.id === "tide")!;
+  assert.equal(created.definition, definition);
+  assert.equal(created.definitionVersion, 1);
+  assert.equal(created.definitionError, null);
+  assert.equal(v.selection.identityId, "tide");
+});
+
+test("p3 rpc: createIdentity treats omitted/empty/whitespace definition as none (no definition key, no history), and rejects non-string definition without leaving a directory", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  for (const [slug, definition] of [["t-none", undefined], ["t-empty", ""], ["t-blank", "  \n\t \n"]] as const) {
+    const payload: Record<string, unknown> = { sessionId: "s1", slug, name: "无定义" };
+    if (definition !== undefined) payload["definition"] = definition;
+    mustOk(await call(fx, "createIdentity", payload));
+    const dir = path.join(fx.identitiesDir, slug);
+    const cfg = JSON.parse(fs.readFileSync(path.join(dir, "identity.json"), "utf8"));
+    assert.equal("definition" in cfg, false, `${slug} must not store a definition key`);
+    assert.equal(fs.existsSync(path.join(dir, DEFINITION_HISTORY_FILENAME)), false, `${slug} must not write history`);
+    const st = mustOk(await call(fx, "state", { sessionId: "s1" }));
+    const item = st.identities.items.find((i) => i.id === slug)!;
+    assert.equal(item.definition, "");
+    assert.equal(item.definitionVersion, 0);
+  }
+  const badValues: unknown[] = [42, { text: "x" }, ["x"], true];
+  for (let i = 0; i < badValues.length; i++) {
+    const slug = `t-bad-${i}`;
+    const res = await call(fx, "createIdentity", { sessionId: "s1", slug, name: "坏", definition: badValues[i] });
+    const err = mustFail(res);
+    assert.equal(err.code, "INVALID_ARGS");
+    assert.ok(err.message.length > 0);
+    assert.equal(fs.existsSync(path.join(fx.identitiesDir, slug)), false);
+  }
+  // null is tolerated as "not provided" (same as bio), so nothing is written as a definition.
+  mustOk(await call(fx, "createIdentity", { sessionId: "s1", slug: "t-null", name: "空值", definition: null }));
+  assert.equal(fs.existsSync(path.join(fx.identitiesDir, "t-null", DEFINITION_HISTORY_FILENAME)), false);
+  assert.equal("definition" in JSON.parse(fs.readFileSync(path.join(fx.identitiesDir, "t-null", "identity.json"), "utf8")), false);
+});
+
+test("p3 rpc: an over-soft-limit definition on create is accepted verbatim with a warning (not a rejection)", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  const longText = "定".repeat(801);
+  const v = mustOk(await call(fx, "createIdentity", { sessionId: "s1", slug: "t-long", name: "长", definition: longText }));
+  const item = v.identities.items.find((i) => i.id === "t-long")!;
+  assert.equal(item.definition.length, 801);
+  assert.equal(item.definitionVersion, 1);
+});
+
+test("p3 rpc: setDefinition saves a new version as user, returns it, and the write is visible in identity.json, state and wake", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  const dir = path.join(fx.identitiesDir, "alpha");
+  // A legacy identity with no history starts at version 0 and can write v1.
+  const res = await call(fx, "setDefinition", {
+    sessionId: "s1",
+    identityId: "alpha",
+    definition: "新的定义\n\n第二段。\n",
+    expectVersion: 0,
+    reason: "初次编辑",
+  });
+  const created = mustOk(res) as unknown as {
+    identityId: string; definition: string; version: number; updatedAt: string;
+    author: string; overSoftLimit: boolean; warning: string | null;
+  };
+  assert.equal(created.identityId, "alpha");
+  assert.equal(created.definition, "新的定义\n\n第二段。\n");
+  assert.equal(created.version, 1);
+  assert.equal(created.author, "user");
+  assert.equal(created.overSoftLimit, false);
+  assert.equal(created.warning, null);
+  assert.ok(!Number.isNaN(Date.parse(created.updatedAt)));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "identity.json"), "utf8")).definition, "新的定义\n\n第二段。\n");
+  const hist = historyOf(fx, "alpha");
+  assert.equal(hist.length, 1);
+  assert.equal(hist[0]!["version"], 1);
+  assert.equal(hist[0]!["author"], "user");
+  assert.equal(hist[0]!["reason"], "初次编辑");
+  assert.equal(hist[0]!["text"], "新的定义\n\n第二段。\n");
+  // Second save needs the new version.
+  const second = mustOk(await call(fx, "setDefinition", {
+    sessionId: "s1", identityId: "alpha", definition: "v2 文本", expectVersion: 1,
+  })) as unknown as { version: number; definition: string; author: string };
+  assert.equal(second.version, 2);
+  assert.equal(second.definition, "v2 文本");
+  assert.equal(second.author, "user");
+  assert.equal(historyOf(fx, "alpha").length, 2);
+  const st = mustOk(await call(fx, "state", { sessionId: "s1" }));
+  const alpha = st.identities.items.find((i) => i.id === "alpha")!;
+  assert.equal(alpha.definition, "v2 文本");
+  assert.equal(alpha.definitionVersion, 2);
+  assert.equal(alpha.definitionError, null);
+  const text = await wakeTextFor(fx, "alpha");
+  assert.ok(text.includes("## 身份定义\n\nv2 文本"), "wake must render the freshly saved definition");
+  // The definition save must not touch selection state or the identity's name/bio.
+  assert.equal(st.selection.source, "workspace");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "identity.json"), "utf8")).name, "远");
+});
+
+test("p3 rpc: setDefinition with a stale expectVersion fails with DEFINITION_VERSION_CONFLICT and writes nothing", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  mustOk(await call(fx, "createIdentity", { sessionId: "s1", slug: "t-con", name: "并发", definition: "v1" }));
+  const dir = path.join(fx.identitiesDir, "t-con");
+  const beforeCfg = fs.readFileSync(path.join(dir, "identity.json"), "utf8");
+  const beforeHist = fs.readFileSync(path.join(dir, DEFINITION_HISTORY_FILENAME), "utf8");
+  const err = mustFail(await call(fx, "setDefinition", {
+    sessionId: "s1", identityId: "t-con", definition: "并发覆盖", expectVersion: 0,
+  }));
+  assert.equal(err.code, "DEFINITION_VERSION_CONFLICT");
+  assert.ok(err.message.length > 0);
+  assert.equal(fs.readFileSync(path.join(dir, "identity.json"), "utf8"), beforeCfg);
+  assert.equal(fs.readFileSync(path.join(dir, DEFINITION_HISTORY_FILENAME), "utf8"), beforeHist);
+  assert.equal(historyOf(fx, "t-con").length, 1);
+  const st = mustOk(await call(fx, "state", { sessionId: "s1" }));
+  const item = st.identities.items.find((i) => i.id === "t-con")!;
+  assert.equal(item.definition, "v1");
+  assert.equal(item.definitionVersion, 1);
+});
+
+test("p3 rpc: setDefinition clearing a definition is recorded as a new version and removes the key from identity.json", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  mustOk(await call(fx, "createIdentity", { sessionId: "s1", slug: "t-clear", name: "清空", definition: "v1" }));
+  const cleared = mustOk(await call(fx, "setDefinition", {
+    sessionId: "s1", identityId: "t-clear", definition: "   \n", expectVersion: 1,
+  })) as unknown as { version: number; definition: string };
+  assert.equal(cleared.version, 2);
+  assert.equal(cleared.definition, "");
+  const cfg = JSON.parse(fs.readFileSync(path.join(fx.identitiesDir, "t-clear", "identity.json"), "utf8"));
+  assert.equal("definition" in cfg, false);
+  const hist = historyOf(fx, "t-clear");
+  assert.equal(hist.length, 2);
+  assert.equal(hist[1]!["text"], "");
+  const st = mustOk(await call(fx, "state", { sessionId: "s1" }));
+  const item = st.identities.items.find((i) => i.id === "t-clear")!;
+  assert.equal(item.definition, "");
+  assert.equal(item.definitionVersion, 2);
+  // Clearing from version 2 succeeds only with the newest version.
+  const again = mustFail(await call(fx, "setDefinition", { sessionId: "s1", identityId: "t-clear", definition: "late", expectVersion: 1 }));
+  assert.equal(again.code, "DEFINITION_VERSION_CONFLICT");
+});
+
+test("p3 rpc: setDefinition rejects unknown identities, unknown sessions, path-like ids and malformed payloads without writing", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  const beforeAlpha = fs.readFileSync(path.join(fx.identitiesDir, "alpha", "identity.json"), "utf8");
+  const missing = mustFail(await call(fx, "setDefinition", { sessionId: "s1", identityId: "ghost", definition: "x", expectVersion: 0 }));
+  assert.equal(missing.code, "IDENTITY_MISSING");
+  assert.ok(missing.message.length > 0);
+  assert.equal(missing.message.includes(fx.root), false, "IDENTITY_MISSING must not leak a filesystem path");
+  assert.equal(fs.existsSync(path.join(fx.identitiesDir, "ghost")), false, "a missing identity is never created by setDefinition");
+
+  const bad: Array<[unknown, string]> = [
+    [{ sessionId: "s1", identityId: "../alpha", definition: "x", expectVersion: 0 }, "INVALID_ARGS"],
+    [{ sessionId: "s1", identityId: "a/b", definition: "x", expectVersion: 0 }, "INVALID_ARGS"],
+    [{ sessionId: "s1", identityId: "alpha", definition: "x", expectVersion: -1 }, "INVALID_ARGS"],
+    [{ sessionId: "s1", identityId: "alpha", definition: "x", expectVersion: 1.5 }, "INVALID_ARGS"],
+    [{ sessionId: "s1", identityId: "alpha", definition: "x", expectVersion: "0" }, "INVALID_ARGS"],
+    [{ sessionId: "s1", identityId: "alpha", definition: "x" }, "INVALID_ARGS"],
+    [{ sessionId: "s1", identityId: "alpha", definition: 42, expectVersion: 0 }, "INVALID_ARGS"],
+    [{ sessionId: "s1", identityId: "alpha", expectVersion: 0 }, "INVALID_ARGS"],
+    [{ sessionId: "s1", identityId: "alpha", definition: "x", expectVersion: 0, reason: 7 }, "INVALID_ARGS"],
+    [{ sessionId: "s1", identityId: "alpha", definition: "x", expectVersion: 0, author: "agent" }, "INVALID_ARGS"],
+    [{ sessionId: "s1", identityId: "alpha", definition: "x", expectVersion: 0, identityDir: fx.root }, "INVALID_ARGS"],
+    [{ sessionId: "nope", identityId: "alpha", definition: "x", expectVersion: 0 }, "INVALID_ARGS"],
+    [{ identityId: "alpha", definition: "x", expectVersion: 0 }, "INVALID_ARGS"],
+    [{ sessionId: "s1", definition: "x", expectVersion: 0 }, "INVALID_ARGS"],
+  ];
+  for (const [payload, expected] of bad) {
+    const err = mustFail(await call(fx, "setDefinition", payload));
+    assert.equal(err.code, expected, `payload ${JSON.stringify(payload)}`);
+    assert.ok(err.message.length > 0, `payload ${JSON.stringify(payload)} must come with a message`);
+  }
+  assert.equal(fs.readFileSync(path.join(fx.identitiesDir, "alpha", "identity.json"), "utf8"), beforeAlpha);
+  assert.equal(fs.existsSync(path.join(fx.identitiesDir, "alpha", DEFINITION_HISTORY_FILENAME)), false);
+});
+
+test("p3 rpc: setDefinition over the soft limit still saves and reports overSoftLimit + warning", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  const warnings: string[] = [];
+  const svc = new IdentityRpcService({
+    config: fx.config,
+    getAgent: (id) => fx.agents.get(id),
+    resolveWorkspace: { mapped: () => true, match: () => "alpha", fallbackSlug: () => null, ensure: async () => fx.workspaceDir },
+    warn: (m) => warnings.push(m),
+  });
+  const longText = "定".repeat(801);
+  const res = (await svc.call("setDefinition", { sessionId: "s1", identityId: "alpha", definition: longText, expectVersion: 0 }, SIGNAL)) as RpcResult<{
+    version: number; definition: string; overSoftLimit: boolean; warning: string | null;
+  }>;
+  const v = mustOk(res);
+  assert.equal(v.version, 1);
+  assert.equal(v.definition.length, 801);
+  assert.equal(v.overSoftLimit, true);
+  assert.ok(typeof v.warning === "string" && v.warning.length > 0);
+  assert.equal(warnings.length, 1);
 });
