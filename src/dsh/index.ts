@@ -25,7 +25,7 @@ import {
 import { recallForWake } from "../provider/index.js";
 import type { WakeResult } from "../types.js";
 import { IdentityRpcService, mountIdentityRpc } from "./identity-rpc.js";
-import { HostSessionsAdapter } from "./host-sessions.js";
+import { HostSessionsAdapter, type HostSessionServices } from "./host-sessions.js";
 
 /**
  * DSH host adapter (v0.2.0).
@@ -1419,6 +1419,20 @@ export function apply(
         `${LOG_PREFIX} ctx.inject is unavailable; identity picker RPC is not registered.`
       );
     } else {
+      // Services only become visible to this plugin context after they are
+      // requested through Cordis injection. Keep them optional: if either is
+      // absent the callback never runs and the anchor list degrades explicitly.
+      const hostSessionServices: HostSessionServices = {};
+      if (typeof ctx.inject === "function") {
+        ctx.inject(["sessionQuery", "workspaceController"], (sub: any) => {
+          try {
+            hostSessionServices.sessionQuery = sub?.sessionQuery ?? null;
+            hostSessionServices.workspaceController = sub?.workspaceController ?? null;
+          } catch {
+            /* optional services: keep the explicit degraded state */
+          }
+        });
+      }
       const rpcService = new IdentityRpcService({
         config,
         getAgent: (sessionId) => ctx.agents?.get(sessionId),
@@ -1443,18 +1457,7 @@ export function apply(
         },
         warn: (message) => console.warn(`${LOG_PREFIX} ${message}`),
         hostSessions: new HostSessionsAdapter({
-          getServices: () => {
-            const pick = (name: "sessionQuery" | "workspaceController"): any => {
-              try {
-                const direct = (ctx as any)[name];
-                if (direct) return direct;
-                return typeof ctx.get === "function" ? ctx.get(name) : undefined;
-              } catch {
-                return undefined;
-              }
-            };
-            return { sessionQuery: pick("sessionQuery"), workspaceController: pick("workspaceController") };
-          },
+          getServices: () => hostSessionServices,
           warn: (message) => console.warn(`${LOG_PREFIX} ${message}`),
         }),
       });

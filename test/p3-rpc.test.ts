@@ -718,6 +718,10 @@ function makeRpcHost(fx: Fixture): { ctx: TestHost; cleanups: Array<() => void>;
     workingDirectory: { ensure: async () => fx.workspaceDir },
     agents: { get: (id: string) => fx.agents.get(id) },
     inject(services, callback) {
+      if (services[0] === "sessionQuery") {
+        callback({ sessionQuery: undefined, workspaceController: undefined });
+        return;
+      }
       assert.deepEqual(services, ["connection", "webServer"]);
       const sub = {
         connection: ctx.connection,
