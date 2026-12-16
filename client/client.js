@@ -1863,6 +1863,7 @@
           var rootRef = useRef(null)
           var mountedRef = useRef(true)
           var seqRef = useRef(0)
+          var refreshRef = useRef(null)
 
           function fetchState() {
             if (!sessionId) return
@@ -1879,7 +1880,31 @@
             mountedRef.current = true
             setSnap({ status: 'loading', data: null, error: null })
             fetchState()
-            return function () { mountedRef.current = false }
+            // The header stays mounted when a blank session sends its first
+            // message and becomes locked. Refresh on user activity so the
+            // switcher appears without a page reload or a session change.
+            function refreshAfterActivity() {
+              if (refreshRef.current) clearTimeout(refreshRef.current)
+              fetchState()
+              refreshRef.current = setTimeout(function () {
+                refreshRef.current = null
+                if (mountedRef.current) fetchState()
+              }, 1500)
+            }
+            if (typeof document !== 'undefined') {
+              document.addEventListener('keydown', refreshAfterActivity, true)
+              document.addEventListener('pointerdown', refreshAfterActivity, true)
+            }
+            if (typeof window !== 'undefined') window.addEventListener('focus', refreshAfterActivity)
+            return function () {
+              mountedRef.current = false
+              if (refreshRef.current) { clearTimeout(refreshRef.current); refreshRef.current = null }
+              if (typeof document !== 'undefined') {
+                document.removeEventListener('keydown', refreshAfterActivity, true)
+                document.removeEventListener('pointerdown', refreshAfterActivity, true)
+              }
+              if (typeof window !== 'undefined') window.removeEventListener('focus', refreshAfterActivity)
+            }
           }, [sessionId])
 
           useEffect(function () {
