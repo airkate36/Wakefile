@@ -11,6 +11,7 @@ import {
 import { AgentIdentityError } from "../errors.js";
 import { resolvePaths } from "../config.js";
 import { parseArgs, opt } from "../util/args.js";
+import { parseJsonText } from "../util/fs.js";
 
 const USAGE = `用法:
   agent-id identity delete <slug> [--dry-run] [--yes] [--force] [--detach-sessions] [--identities-dir <dir>] [--state-dir <dir>] [--json]
@@ -86,7 +87,7 @@ function detachedSessionIds(stateDir: string, backupId: string): string[] {
   const ids: string[] = [];
   for (const name of names) {
     try {
-      const rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as Record<string, unknown>;
+      const rec = parseJsonText(fs.readFileSync(path.join(dir, name), "utf8")) as Record<string, unknown>;
       const sid = rec?.["session_id"];
       if (typeof sid === "string" && sid.trim() !== "" && !ids.includes(sid)) ids.push(sid);
     } catch {

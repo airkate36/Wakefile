@@ -616,6 +616,26 @@ function backupIdOf(stdout: string): string {
   return line.slice("备份:".length).trim();
 }
 
+test("P2-2: detached-session hints tolerate a BOM in the backed-up lock record (no silent hint loss)", (t) => {
+  const e = setup(); t.after(() => rmrf(e.root));
+  bindLock(e.stateDir, "sess-bom");
+  // Simulate a lock JSON saved by a Windows editor with a UTF-8 BOM.
+  const lockFile = sessionLockPath(e.stateDir, "sess-bom");
+  fs.writeFileSync(lockFile, "\uFEFF" + fs.readFileSync(lockFile, "utf8"), "utf8");
+  const deleted = runCli(["identity", "delete", "alpha", "--yes", "--detach-sessions", "--identities-dir", e.identitiesDir, "--state-dir", e.stateDir]);
+  assert.equal(deleted.status, 0, deleted.stderr);
+  const rebindLine = deleted.stdout.split(/\r?\n/).find((l) => l.includes("agent-id identity rebind "));
+  assert.ok(rebindLine, `expected a concrete rebind hint despite BOM:\n${deleted.stdout}`);
+  assert.ok(rebindLine!.includes("--session sess-bom"), rebindLine);
+  // Still lenient on genuine garbage: no concrete hint, but delete itself succeeded.
+  const e2 = setup(); t.after(() => rmrf(e2.root));
+  bindLock(e2.stateDir, "sess-bad-bom");
+  const lock2 = sessionLockPath(e2.stateDir, "sess-bad-bom");
+  fs.writeFileSync(lock2, "\uFEFF{bad", "utf8");
+  const preview2 = previewIdentityDelete({ identitiesDir: e2.identitiesDir, stateDir: e2.stateDir, identityId: "alpha" });
+  assert.equal(preview2.canDelete, false, "corrupt lock still blocks delete");
+});
+
 test("P1-7: hints quote directories containing spaces so the printed command still parses", (t) => {
   const e = setup(); t.after(() => rmrf(e.root));
   const spaced = path.join(e.root, "my state dir");
