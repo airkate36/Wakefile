@@ -359,10 +359,13 @@ export function createPersonaPack(
 
 /**
  * Replace an existing custom pack's manifest and blocks. Errors as above plus
- * `PERSONA_PACK_NOT_FOUND`. The original directory is restored if the swap or
- * the post-write `loadPersonaPack` check fails. Session locks are not touched.
+ * `PERSONA_PACK_NOT_FOUND` and `PERSONA_PACK_IN_USE` (the pack is still the
+ * effective `persona_pack` of a session lock or a pending selection). The
+ * original directory is restored if the swap or the post-write
+ * `loadPersonaPack` check fails. Session locks are not touched.
  */
 export function updatePersonaPack(
+  stateDir: string,
   identityDir: string,
   identity: Pick<IdentityConfig, "persona">,
   rawInput: unknown
@@ -385,6 +388,16 @@ export function updatePersonaPack(
   }
   if (dest === null || lst === null || !lst.isDirectory()) {
     throw new AgentIdentityError("PERSONA_PACK_NOT_FOUND", `persona 包不存在: ${input.slug}`);
+  }
+  // Refuse to mutate a pack that locked sessions or pending selections still
+  // point at: editing it would silently change their effective persona. The
+  // reference scan fails closed on unreadable/corrupt state, before any write.
+  const refs = countPackReferences(stateDir, input.slug);
+  if (refs > 0) {
+    throw new AgentIdentityError(
+      "PERSONA_PACK_IN_USE",
+      `有 ${refs} 个会话正在使用该人格包，请先切换后再编辑`
+    );
   }
   const tmp = stagePackDir(dir, input);
   const old = path.join(dir, tempName("old"));

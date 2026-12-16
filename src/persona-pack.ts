@@ -350,6 +350,74 @@ export function assertNoReservedDefaultConflict(identityDir: string): void {
 }
 
 /**
+ * Abandoned staging/swapping/deleting directory names left by
+ * `persona-pack-write.ts` when a process died mid-write. They are never packs.
+ */
+export const PERSONA_PACK_ARTIFACT_PREFIXES = {
+  identityDir: [".persona-pack-old-", ".persona-pack-tmp-", "persona-pack-tmp-"],
+  packsDir: [".deleting-"],
+} as const;
+/** Stale artifact directories younger than this are left alone (default 24h). */
+export const PERSONA_PACK_ARTIFACT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function sweepPackArtifacts(
+  root: string,
+  prefixes: readonly string[],
+  now: number,
+  maxAgeMs: number
+): string[] {
+  const removed: string[] = [];
+  let names: string[];
+  try {
+    names = fs.readdirSync(root);
+  } catch {
+    return removed;
+  }
+  for (const name of names) {
+    if (!prefixes.some((p) => name.startsWith(p))) continue;
+    const full = path.join(root, name);
+    try {
+      const st = fs.lstatSync(full);
+      // Artifacts are always real directories; never follow or delete links.
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      if (now - st.mtimeMs <= maxAgeMs) continue;
+      fs.rmSync(full, { recursive: true, force: true });
+      removed.push(full);
+    } catch {
+      /* best effort: a locked/racing artifact is retried on the next call */
+    }
+  }
+  return removed;
+}
+
+/**
+ * Remove abandoned persona-pack temporary directories older than `maxAgeMs`
+ * (default 24h): `.persona-pack-old-*` / `.persona-pack-tmp-*` (and legacy
+ * `persona-pack-tmp-*`) under the identity directory, and `.deleting-*`
+ * tombstones under `persona-packs/`. Valid packs, fresh artifacts and
+ * symlinks are never touched; cleanup is best-effort, idempotent and never
+ * throws. Returns the paths that were removed.
+ */
+export function cleanupStalePersonaPackArtifacts(
+  identityDir: string,
+  now: number = Date.now(),
+  maxAgeMs: number = PERSONA_PACK_ARTIFACT_MAX_AGE_MS
+): string[] {
+  const dir = path.resolve(identityDir);
+  const removed = sweepPackArtifacts(dir, PERSONA_PACK_ARTIFACT_PREFIXES.identityDir, now, maxAgeMs);
+  const packsDir = path.join(dir, PERSONA_PACKS_DIRNAME);
+  try {
+    const st = fs.lstatSync(packsDir);
+    if (!st.isSymbolicLink() && st.isDirectory()) {
+      removed.push(...sweepPackArtifacts(packsDir, PERSONA_PACK_ARTIFACT_PREFIXES.packsDir, now, maxAgeMs));
+    }
+  } catch {
+    /* no persona-packs directory (or unreadable): nothing to clean */
+  }
+  return removed;
+}
+
+/**
  * Resolve the `persona-packs` directory: absent -> null; symlink or non-dir ->
  * explicit error (never silently skipped).
  */
@@ -441,6 +509,9 @@ export function listPersonaPacks(
   identity: Pick<IdentityConfig, "persona">
 ): PersonaPackInfo[] {
   const dir = path.resolve(identityDir);
+  // Opportunistic, best-effort sweep: listing packs is a natural entry point
+  // and must never expose crash leftovers or fail because of them.
+  cleanupStalePersonaPackArtifacts(dir);
   const def = loadDefaultPack(dir, identity);
   const out: PersonaPackInfo[] = [
     {
@@ -471,6 +542,8 @@ export function listPersonaPacks(
       );
     }
     if (!lst.isDirectory()) continue;
+    // Crash-left deletion tombstones are our own internal artifacts, never packs.
+    if (PERSONA_PACK_ARTIFACT_PREFIXES.packsDir.some((p) => name.startsWith(p))) continue;
     if (name === DEFAULT_PERSONA_PACK_SLUG) {
       throw new AgentIdentityError(
         "SCHEMA_INVALID",

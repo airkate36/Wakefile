@@ -1633,9 +1633,10 @@ export class IdentityRpcService {
     // not turn a successful write into an error response (the Client would
     // keep stale input while the old pack is already gone).
     this.packList(identityId, identityDir, cfg);
+    const { stateDir } = this.dirs();
     let written: PersonaPack;
     if (kind === "create") written = createPersonaPack(identityDir, cfg, input);
-    else written = updatePersonaPack(identityDir, cfg, input);
+    else written = updatePersonaPack(stateDir, identityDir, cfg, input);
     const detail = getPersonaPackDetail(identityDir, cfg, written.slug);
     const maxChars = this.maxCharsFor(identityDir, cfg);
     return this.ok({

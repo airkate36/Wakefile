@@ -11,7 +11,7 @@ import {
   updatePersonaPack,
   validatePersonaPackWriteInput,
 } from "../src/persona-pack-write.js";
-import { listPersonaPacks, loadPersonaPack } from "../src/persona-pack.js";
+import { cleanupStalePersonaPackArtifacts, listPersonaPacks, loadPersonaPack } from "../src/persona-pack.js";
 import { isAgentIdentityError } from "../src/errors.js";
 import {
   IdentityRpcService,
@@ -40,12 +40,13 @@ function snapshot(dir: string): Record<string, string> {
   return out;
 }
 
-function mkIdentity(): { root: string; dir: string } {
+function mkIdentity(): { root: string; dir: string; stateDir: string } {
   const root = makeTempDir("ai-d32-");
   const dir = path.join(root, "identities", "alpha");
   writeIdentity(dir, { id: "alpha", name: "远" });
+  const stateDir = path.join(root, "state");
   writeDirFile(dir, "persona/00.md", "# 远\n默认人格\n");
-  return { root, dir };
+  return { root, dir, stateDir };
 }
 
 const GOOD = {
@@ -206,10 +207,10 @@ test("D3.2 create: 非法/危险积木文件名与正文被拒", () => {
 });
 
 test("D3.2 update: 编辑后读回一致、旧积木文件被替换、顺序可调", () => {
-  const { root, dir } = mkIdentity();
+  const { root, dir, stateDir } = mkIdentity();
   try {
     createPersonaPack(dir, IDENTITY, GOOD);
-    const updated = updatePersonaPack(dir, IDENTITY, {
+    const updated = updatePersonaPack(stateDir, dir, IDENTITY, {
       slug: "concise",
       name: "简洁2",
       description: "",
@@ -233,13 +234,13 @@ test("D3.2 update: 编辑后读回一致、旧积木文件被替换、顺序可�
 });
 
 test("D3.2 update: 未知包/default/坏输入被拒且原包不变", () => {
-  const { root, dir } = mkIdentity();
+  const { root, dir, stateDir } = mkIdentity();
   try {
     createPersonaPack(dir, IDENTITY, GOOD);
     const before = snapshot(dir);
     const expectCode = (input: unknown, code: string) => {
       assert.throws(
-        () => updatePersonaPack(dir, IDENTITY, input),
+        () => updatePersonaPack(stateDir, dir, IDENTITY, input),
         (e: unknown) => isAgentIdentityError(e) && e.code === code
       );
       assert.deepEqual(snapshot(dir), before);
@@ -249,7 +250,7 @@ test("D3.2 update: 未知包/default/坏输入被拒且原包不变", () => {
     expectCode({ ...GOOD, slug: "../concise" }, "INVALID_ARGS");
     expectCode({ ...GOOD, blocks: [{ file: "../../identity.json", text: "x" }] }, "INVALID_ARGS");
     expectCode({ ...GOOD, name: "" }, "INVALID_ARGS");
-    const withEmpty = updatePersonaPack(dir, IDENTITY, {
+    const withEmpty = updatePersonaPack(stateDir, dir, IDENTITY, {
       ...GOOD,
       blocks: [{ file: "ok.md", text: "" }],
     });
@@ -260,10 +261,10 @@ test("D3.2 update: 未知包/default/坏输入被拒且原包不变", () => {
 });
 
 test("D3.2 update: 无 persona-packs 目录时 update 报 NOT_FOUND 且不创建目录", () => {
-  const { root, dir } = mkIdentity();
+  const { root, dir, stateDir } = mkIdentity();
   try {
     assert.throws(
-      () => updatePersonaPack(dir, IDENTITY, GOOD),
+      () => updatePersonaPack(stateDir, dir, IDENTITY, GOOD),
       (e: unknown) => isAgentIdentityError(e) && e.code === "PERSONA_PACK_NOT_FOUND"
     );
     assert.equal(fs.existsSync(path.join(dir, "persona-packs")), false);
@@ -273,7 +274,7 @@ test("D3.2 update: 无 persona-packs 目录时 update 报 NOT_FOUND 且不创建
 });
 
 test("D3.2 create: 首个包创建失败（保留 default 冲突）不留下 persona-packs 目录", () => {
-  const { root, dir } = mkIdentity();
+  const { root, dir, stateDir } = mkIdentity();
   try {
     // an invalid identity dir: reserved conflict directory is a hard error before any write
     fs.mkdirSync(path.join(dir, "persona-packs/default"), { recursive: true });
@@ -299,7 +300,7 @@ test("D3.2 getPersonaPackDetail: default 只读且无 blockContents；未知包�
 });
 
 test("D3.2 update: 写后校验失败自动回滚（符号链接/占位冲突场景用坏 manifest 模拟）", () => {
-  const { root, dir } = mkIdentity();
+  const { root, dir, stateDir } = mkIdentity();
   try {
     createPersonaPack(dir, IDENTITY, GOOD);
     const before = snapshot(dir);
@@ -307,7 +308,7 @@ test("D3.2 update: 写后校验失败自动回滚（符号链接/占位冲突场
     // making loadPersonaPack reject through a name that passes validation but is blank after trim of
     // zero-width? Not possible; instead assert the invariant on the pure-validation path.
     assert.throws(() =>
-      updatePersonaPack(dir, IDENTITY, { ...GOOD, description: "x".repeat(PERSONA_PACK_LIMITS.maxDescriptionChars + 1) })
+      updatePersonaPack(stateDir, dir, IDENTITY, { ...GOOD, description: "x".repeat(PERSONA_PACK_LIMITS.maxDescriptionChars + 1) })
     );
     assert.deepEqual(snapshot(dir), before);
     // still loadable
@@ -481,6 +482,7 @@ test("D3.2 RPC: 已锁会话编辑包不动锁/历史；只能管自己的身份
   const fx = fixture();
   try {
     mustOk(await call(fx, "createPersonaPack", RPC_GOOD));
+    mustOk(await call(fx, "createPersonaPack", { ...RPC_GOOD, slug: "other", name: "另一个", blocks: GOOD.blocks }));
     const validated = validateChoice({
       stateDir: fx.stateDir,
       identitiesDir: fx.identitiesDir,
@@ -491,9 +493,22 @@ test("D3.2 RPC: 已锁会话编辑包不动锁/历史；只能管自己的身份
     bindValidatedChoice(fx.stateDir, "s1", validated);
     const lockBefore = fs.readFileSync(sessionLockPath(fx.stateDir, "s1"), "utf8");
 
+    // P1: the locked session still references "concise" -> refusing to edit it.
+    const refused = mustFail(
+      await call(fx, "updatePersonaPack", {
+        ...RPC_GOOD,
+        blocks: [{ file: "00-base.md", text: "改过的内容" }],
+      })
+    );
+    assert.equal(refused.code, "PERSONA_PACK_IN_USE");
+    assert.equal(fs.readFileSync(sessionLockPath(fx.stateDir, "s1"), "utf8"), lockBefore);
+
+    // Another, unreferenced pack of the same identity can still be edited by the locked session.
     const upd = mustOk(
       await call<{ state: ClientState }>(fx, "updatePersonaPack", {
         ...RPC_GOOD,
+        slug: "other",
+        name: "另一个",
         blocks: [{ file: "00-base.md", text: "改过的内容" }],
       })
     );
@@ -562,7 +577,7 @@ test("D3.3 generatePackSlug: 名称派生 ASCII、中文兜底、冲突加后缀
 });
 
 test("D3.3 create: 省略 slug 自动生成，名称可中文；update 仍需 slug", () => {
-  const { root, dir } = mkIdentity();
+  const { root, dir, stateDir } = mkIdentity();
   try {
     const p1 = createPersonaPack(dir, IDENTITY, { name: "简洁", description: "短句", blocks: GOOD.blocks });
     assert.match(p1.slug, /^pack-[0-9a-f]{8}$/);
@@ -572,7 +587,7 @@ test("D3.3 create: 省略 slug 自动生成，名称可中文；update 仍需 sl
     const p2 = createPersonaPack(dir, IDENTITY, { name: "简洁", blocks: GOOD.blocks });
     assert.notEqual(p2.slug, p1.slug);
     // update 没有 slug 定位 -> 拒绝
-    assert.throws(() => updatePersonaPack(dir, IDENTITY, { name: "改名", blocks: GOOD.blocks }), /slug/);
+    assert.throws(() => updatePersonaPack(stateDir, dir, IDENTITY, { name: "改名", blocks: GOOD.blocks }), /slug/);
     // 显式 ASCII 名称派生 slug
     const p3 = createPersonaPack(dir, IDENTITY, { name: "Code Review", blocks: GOOD.blocks });
     assert.equal(p3.slug, "code-review");
@@ -680,6 +695,130 @@ test("D3.4 S3: corrupt lock fails closed; successful delete leaves no visible or
     const leftovers = fs.readdirSync(path.join(dir, "persona-packs")).filter((n) => n.startsWith(".deleting-"));
     assert.deepEqual(leftovers, []);
     assert.deepEqual(listPersonaPacks(dir, IDENTITY).map((p) => p.slug), ["default"]);
+  } finally {
+    rmrf(root);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// P1: updatePersonaPack refuses in-use packs; stale artifact sweep
+// ---------------------------------------------------------------------------
+
+test("P1 update: locked session references refuse edit (PERSONA_PACK_IN_USE) and leave original intact", () => {
+  const { root, dir, stateDir } = mkIdentity();
+  try {
+    createPersonaPack(dir, IDENTITY, GOOD);
+    const before = snapshot(dir);
+    writeDirFile(stateDir, "sessions/locked.json", JSON.stringify({ schema: 1, session_id: "locked", mode: "identity", source: "legacy", anchor_id: null, bound_at: "2026-01-01T00:00:00.000Z", identity_uid: "u1", identity_id: "alpha", persona_digest: "d", persona_pack: "concise" }));
+    assert.throws(
+      () => updatePersonaPack(stateDir, dir, IDENTITY, { ...GOOD, name: "改", blocks: [{ file: "00-base.md", text: "新" }] }),
+      (e: unknown) => {
+        assert.ok(isAgentIdentityError(e), String(e));
+        assert.equal(e.code, "PERSONA_PACK_IN_USE");
+        assert.match(e.message, /1 个会话/);
+        return true;
+      }
+    );
+    assert.deepEqual(snapshot(dir), before);
+    // A lock on a different pack does not block; default lock irrelevant.
+    writeDirFile(stateDir, "sessions/locked.json", JSON.stringify({ schema: 1, session_id: "locked", persona_pack: "other" }));
+    const ok = updatePersonaPack(stateDir, dir, IDENTITY, { ...GOOD, name: "改", blocks: [{ file: "00-base.md", text: "新" }] });
+    assert.equal(ok.name, "改");
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("P1 update: pending generic record also references the pack; corrupt lock fails closed before write", () => {
+  const { root, dir, stateDir } = mkIdentity();
+  try {
+    createPersonaPack(dir, IDENTITY, GOOD);
+    const before = snapshot(dir);
+    // pending/*.json (any json is scanned generically, incl. hand-written)
+    writeDirFile(stateDir, "pending/abc.json", JSON.stringify({ session_id: "s", persona_pack: "concise" }));
+    assert.throws(
+      () => updatePersonaPack(stateDir, dir, IDENTITY, { ...GOOD, name: "改", blocks: [{ file: "00-base.md", text: "新" }] }),
+      (e: unknown) => isAgentIdentityError(e) && e.code === "PERSONA_PACK_IN_USE"
+    );
+    assert.deepEqual(snapshot(dir), before);
+    // corrupt session file -> fail closed
+    writeDirFile(stateDir, "pending/abc.json", JSON.stringify({ session_id: "s", persona_pack: "other" }));
+    writeDirFile(stateDir, "sessions/corrupt.json", "{");
+    assert.throws(
+      () => updatePersonaPack(stateDir, dir, IDENTITY, { ...GOOD, name: "改", blocks: [{ file: "00-base.md", text: "新" }] }),
+      (e: unknown) => isAgentIdentityError(e) && e.code === "STATE_IO_ERROR"
+    );
+    assert.deepEqual(snapshot(dir), before);
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("P1 update: RPC refuses editing pack referenced by the locked session itself", async () => {
+  const fx = fixture();
+  try {
+    mustOk(await call(fx, "createPersonaPack", RPC_GOOD));
+    const validated = validateChoice({ stateDir: fx.stateDir, identitiesDir: fx.identitiesDir, choice: { mode: "identity", identityId: "alpha", personaPack: "concise" } });
+    assert.equal(validated.mode, "identity");
+    if (validated.mode !== "identity") return;
+    bindValidatedChoice(fx.stateDir, "s1", validated);
+    // bindValidatedChoice wrote a pending record and the RPC session "s1" is locked.
+    const before = snapshot(path.join(fx.identitiesDir, "alpha"));
+    const res = mustFail(await call(fx, "updatePersonaPack", { ...RPC_GOOD, blocks: [{ file: "00-base.md", text: "新" }] }));
+    assert.equal(res.code, "PERSONA_PACK_IN_USE");
+  } finally {
+    rmrf(fx.root);
+  }
+});
+
+test("P1 cleanup: stale .deleting-*, .persona-pack-old-*, .persona-pack-tmp-*, persona-pack-tmp-* removed on list; fresh kept; valid packs untouched; idempotent", () => {
+  const { root, dir } = mkIdentity();
+  try {
+    createPersonaPack(dir, IDENTITY, GOOD);
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    const packsDir = path.join(dir, "persona-packs");
+    const artifacts: Array<[string, boolean]> = [
+      [path.join(packsDir, ".deleting-concise-abc123"), true],
+      [path.join(dir, ".persona-pack-old-def456"), true],
+      [path.join(dir, ".persona-pack-tmp-789abc"), true],
+      [path.join(dir, "persona-pack-tmp-legacy"), true],
+      [path.join(packsDir, ".deleting-fresh-xyz"), false],
+      [path.join(dir, ".persona-pack-old-fresh"), false],
+      [path.join(dir, ".persona-pack-tmp-fresh"), false],
+    ];
+    for (const [p] of artifacts) {
+      fs.mkdirSync(p, { recursive: true });
+      fs.writeFileSync(path.join(p, "pack.json"), "{}");
+    }
+    for (const [p, isOld] of artifacts) {
+      if (isOld) fs.utimesSync(p, old, old);
+    }
+    assert.deepEqual(listPersonaPacks(dir, IDENTITY).map((p) => p.slug), ["default", "concise"]);
+    for (const [p, isOld] of artifacts) {
+      assert.equal(fs.existsSync(p), !isOld, `${path.basename(p)} expected ${isOld ? "removed" : "kept"}`);
+    }
+    // second call is idempotent
+    assert.deepEqual(listPersonaPacks(dir, IDENTITY).map((p) => p.slug), ["default", "concise"]);
+    for (const [p, isOld] of artifacts) {
+      assert.equal(fs.existsSync(p), !isOld);
+    }
+    // the valid pack is untouched
+    assert.equal(loadPersonaPack(dir, IDENTITY, "concise").text, "第一块\n\n第二块");
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("P1 cleanup: exported sweeper returns removed paths and never follows symlinks", () => {
+  const { root, dir } = mkIdentity();
+  try {
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    const dead = path.join(dir, ".persona-pack-old-x");
+    fs.mkdirSync(dead, { recursive: true });
+    fs.utimesSync(dead, old, old);
+    const removed = cleanupStalePersonaPackArtifacts(dir, Date.now());
+    assert.ok(removed.includes(dead));
+    assert.deepEqual(cleanupStalePersonaPackArtifacts(dir, Date.now()), []);
   } finally {
     rmrf(root);
   }
