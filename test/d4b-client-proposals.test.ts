@@ -580,3 +580,45 @@ test("d4b client: Escape steps back detail → list → editor without writing",
   assert.equal(popover(rt.tree)?.props["data-view"], "edit");
   assert.equal(rpc.calls.filter((c) => c.endpoint === "decideDefinitionProposal").length, 0);
 });
+
+test("d4b client: accept confirmation and success notice surface the count of unverified evidence", async () => {
+  const ev = [
+    { quote: "用户说要简洁", ref: "msg-1", source: "session", at: null, verified: true },
+    { quote: "模型自述", ref: "", source: "mcp", at: null, verified: false },
+    { quote: "另一句自述", ref: "", source: "mcp", at: null, verified: false },
+  ];
+  const fx: Fx = { open: [proposal("p1", { evidence: ev })], decided: [] };
+  const rpc = proposalRpc(fx);
+  const rt = await mountPicker(rpc);
+  await openProposalList(rt);
+  click(rt, classesOf(popover(rt.tree), "ai-idp-prop-row")[0] ?? null, "row");
+  await settle(rt);
+  assert.equal(textOf(popover(rt.tree)).includes("未核实证据"), false, "detail counts only in the confirmation step");
+  click(rt, byAction(rt, "proposal-accept"), "accept");
+  const confirmText = textOf(classesOf(popover(rt.tree), "ai-idp-confirm")[0]);
+  assert.ok(confirmText.includes("确认接受？") && confirmText.includes("未核实证据 2 条"), confirmText);
+  click(rt, byAction(rt, "proposal-confirm-yes"), "confirm");
+  await settle(rt);
+  await settle(rt);
+  const pop = popover(rt.tree)!;
+  assert.equal(pop.props["data-view"], "proposals");
+  assert.ok(textOf(pop).includes("已接受提议并应用到「远」（v3）") && textOf(pop).includes("未核实证据 2 条"), textOf(pop));
+});
+
+test("d4b client: a proposal with all evidence verified shows no unverified-evidence warning", async () => {
+  const ev = [{ quote: "用户说要简洁", ref: "msg-1", source: "session", at: null, verified: true }];
+  const fx: Fx = { open: [proposal("p1", { evidence: ev })], decided: [] };
+  const rpc = proposalRpc(fx);
+  const rt = await mountPicker(rpc);
+  await openProposalList(rt);
+  click(rt, classesOf(popover(rt.tree), "ai-idp-prop-row")[0] ?? null, "row");
+  await settle(rt);
+  click(rt, byAction(rt, "proposal-accept"), "accept");
+  const confirmText = textOf(classesOf(popover(rt.tree), "ai-idp-confirm")[0]);
+  assert.ok(confirmText.includes("确认接受？") && !confirmText.includes("未核实证据"), confirmText);
+  click(rt, byAction(rt, "proposal-confirm-yes"), "confirm");
+  await settle(rt);
+  await settle(rt);
+  const pop = popover(rt.tree)!;
+  assert.ok(textOf(pop).includes("已接受提议并应用到「远」（v3）") && !textOf(pop).includes("未核实证据"), textOf(pop));
+});

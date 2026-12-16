@@ -445,9 +445,14 @@ D4a 的提议现在可以在 Client 里审阅并接受/拒绝。语义不变：�
   - `getDefinitionProposal {sessionId, identityId, proposalId}` → `{currentVersion, currentDefinition, proposal, canAccept, canReject, blockedReason}`；`proposalId` 可给唯一前缀。过期提议 `canAccept:false`、`canReject:true`。
   - `decideDefinitionProposal {sessionId, identityId, proposalId, action: "accept"|"reject", note?}` → `{action, proposal, currentVersion, currentDefinition, reconciled, overSoftLimit, warning}`；`note` ≤ 2000 字符。接受复用 D4a `accept`（含崩溃窗和解）；过期接受返回 `DEFINITION_VERSION_CONFLICT`，已处理返回 `DEFINITION_PROPOSAL_INVALID`，不存在返回 `DEFINITION_PROPOSAL_NOT_FOUND`。
 - **Client 路径**：身份选项 → 某身份「编辑」→ 编辑身份定义 → 「待审提议」（有 open 提议时带数量角标；列表读取失败只是不显示角标，不挡编辑）。列表显示时间、提议者、基于版本、理由、已过期标记；点进去并排对照「当前定义 / 提议的新定义」，并显示理由、证据（已核实 / 未核实）。
-- **接受 / 拒绝**：点「接受并应用」或「拒绝」只会弹出行内二次确认，再点确认才发 `decideDefinitionProposal`；取消、返回、Esc 都不写入。可选「处理备注」。接受成功后编辑器的定义文本与版本同步刷新；过期提议接受按钮禁用并提示「定义已变化，请重新提议」，仍可拒绝。
+- **接受 / 拒绝**：点「接受并应用」或「拒绝」只会弹出行内二次确认，再点确认才发 `decideDefinitionProposal`；取消、返回、Esc 都不写入。可选「处理备注」。接受成功后编辑器的定义文本与版本同步刷新；过期提议接受按钮禁用并提示「定义已变化，请重新提议」，仍可拒绝。接受确认里若提议带有非 `verified: true` 的证据，会显示「未核实证据 N 条，接受前请核对原文」，接受成功的提示里也带上同样的计数；全部已核实时不显示该警告。
 
 已知限制（D4b）：MCP 来源的证据仍不核实（显示「未核实」）；提议者是自称标签，不是认证；Client 不做逐行 diff（并排全文对照）；不自动蒸馏、不批量处理。
+
+### P1-7 收尾（2026-12-17）
+
+- **删除 / 恢复提示不带占位**：`agent-id identity delete` 的预览给出可直接执行的 `delete --yes --detach-sessions --identities-dir <实际目录> --state-dir <实际目录>`（含空格/特殊字符的路径自动加双引号）；实际删除后打印 `恢复: agent-id identity restore <真实 backupId> --identities-dir … --state-dir …`，被解绑了已锁会话时再逐个打印 `agent-id identity rebind <真实 backupId> --session <真实 sessionId> …`（session id 取自备份里的锁记录）。不再出现 `<dir>` / `<backupId>` / `<sessionId>` 这类占位符。`rebind` 单会话恢复要求当前身份仍存在（uid 与 manifest 一致）且目标锁不存在；恢复整份备份用 `identity restore`。
+- **损坏锁可定位**：`previewIdentityDelete` 的 `IDENTITY_REFERENCES_CORRUPT` 原因和 `deleteIdentity` 的 `IDENTITY_IN_USE` 错误都会列出每个损坏会话锁/待生效记录的**完整路径**及原因（JSON 无法解析 / 不是 JSON 对象 / 缺少 `session_id` / 字段非法），不再只说「有 N 个损坏记录」。只需修复或移走该文件。
 
 ### P3-gamma：锚点过滤记忆（v0.5.1，2026-12-17）
 

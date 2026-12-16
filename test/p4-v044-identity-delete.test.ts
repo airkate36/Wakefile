@@ -214,9 +214,23 @@ test("v0.4.4: corrupt lock/pending fails closed and force cannot bypass it", (t)
   assert.equal(preview.canDelete, false); assert.equal(preview.canForce, false);
   assert.equal(preview.canDetachSessions, false);
   assert.ok(preview.reasons.some(r => r.code === "IDENTITY_REFERENCES_CORRUPT"));
-  assert.throws(() => deleteIdentity({ identitiesDir: e.identitiesDir, stateDir: e.stateDir, identityId: "alpha", confirm: "alpha", force: true }), hasCode("IDENTITY_IN_USE"));
+  // P1-7: the corrupt reference is locatable — full path and basename, in the reason and the throw.
+  const bad = path.join(e.stateDir, "sessions", "bad.json");
+  const corruptReason = preview.reasons.find(r => r.code === "IDENTITY_REFERENCES_CORRUPT")!;
+  assert.ok(corruptReason.message.includes(bad), corruptReason.message);
+  assert.ok(corruptReason.message.includes("JSON 无法解析"), corruptReason.message);
+  assert.throws(() => deleteIdentity({ identitiesDir: e.identitiesDir, stateDir: e.stateDir, identityId: "alpha", confirm: "alpha", force: true }), (err: unknown) => {
+    assert.ok(err instanceof AgentIdentityError && err.code === "IDENTITY_IN_USE");
+    assert.ok((err as Error).message.includes(bad), (err as Error).message);
+    return true;
+  });
   assert.throws(() => deleteIdentity({ identitiesDir: e.identitiesDir, stateDir: e.stateDir, identityId: "alpha", confirm: "alpha", detachSessions: true }), hasCode("IDENTITY_IN_USE"));
   assert.equal(fs.existsSync(e.idDir), true);
+  // A non-object JSON record is also reported as corrupt with its file path.
+  fs.writeFileSync(bad, JSON.stringify([1, 2, 3]));
+  const second = previewIdentityDelete({ identitiesDir: e.identitiesDir, stateDir: e.stateDir, identityId: "alpha" });
+  const r2 = second.reasons.find(r => r.code === "IDENTITY_REFERENCES_CORRUPT")!;
+  assert.ok(r2.message.includes(bad) && r2.message.includes("内容不是 JSON 对象"), r2.message);
 });
 
 // ---------------------------------------------------------------------------
@@ -553,4 +567,65 @@ test("P0-3: detached bookkeeping survives only for locks actually detached; sess
   assert.equal(rec.session_id, "real-session-id");
   assert.equal(rec.backup_id, result.backupId);
   assert.equal(rec.schema, 1);
+});
+
+test("P1-7: delete/restore hints print copy-pasteable commands with real directories and values (no placeholders)", (t) => {
+  const e = setup(); t.after(() => rmrf(e.root));
+  bindLock(e.stateDir, "sess-cli");
+  // Preview (not --json): explicit delete command with real dirs; no <dir>/<backupId> placeholders.
+  const preview = runCli(["identity", "delete", "alpha", "--identities-dir", e.identitiesDir, "--state-dir", e.stateDir]);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.ok(preview.stdout.includes("agent-id identity delete alpha --yes --detach-sessions --identities-dir "), preview.stdout);
+  assert.ok(preview.stdout.includes(e.identitiesDir) && preview.stdout.includes(e.stateDir), preview.stdout);
+  assert.ok(!/<dir>|<backupId>|<sessionId>|<identity|--identities-dir <dir>|-identities-dir <dir>/.test(preview.stdout), preview.stdout);
+
+  // Real delete: the printed restore line must run verbatim.
+  const deleted = runCli(["identity", "delete", "alpha", "--yes", "--detach-sessions", "--identities-dir", e.identitiesDir, "--state-dir", e.stateDir]);
+  assert.equal(deleted.status, 0, deleted.stderr);
+  assert.ok(!/<dir>|<backupId>|<sessionId>|<identity|--identities-dir <dir>/.test(deleted.stdout), deleted.stdout);
+  const restoreLine = deleted.stdout.split(/\r?\n/).find((l) => l.startsWith("恢复:"))!.slice("恢复:".length).trim();
+  const rebindLines = deleted.stdout.split(/\r?\n/).filter((l) => l.includes("agent-id identity rebind ")).map((l) => l.trim());
+  assert.equal(rebindLines.length, 1, deleted.stdout);
+  assert.ok(rebindLines[0]!.includes("--session sess-cli") && rebindLines[0]!.includes(e.identitiesDir) && rebindLines[0]!.includes(e.stateDir), rebindLines[0]);
+  // Parse a printed command the way a user's shell would (handle quoted args) and execute it via the real CLI.
+  const parse = (cmd: string): string[] => {
+    const out: string[] = [];
+    const re = /"([^"]*)"|(\S+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(cmd))) out.push(m[1] !== undefined ? m[1] : m[2]!);
+    return out;
+  };
+  // rebind validates that the current identity still exists, so put the identity back first (as a user who
+  // only wants this one session lock back would). Then run the printed rebind command verbatim.
+  fs.cpSync(path.join(e.stateDir, "trash", "identities", backupIdOf(deleted.stdout), "identity"), e.idDir, { recursive: true });
+  const rebindRun = runCli(parse(rebindLines[0]!).slice(1));
+  assert.equal(rebindRun.status, 0, rebindRun.stderr);
+  assert.equal(fs.existsSync(sessionLockPath(e.stateDir, "sess-cli")), true);
+  // Now restore the full backup from a fresh delete after a rebind: remove identity dir + lock, then the printed restore runs verbatim.
+  fs.rmSync(e.idDir, { recursive: true, force: true });
+  fs.rmSync(sessionLockPath(e.stateDir, "sess-cli"), { force: true });
+  const restoreRun = runCli(parse(restoreLine).slice(1));
+  assert.equal(restoreRun.status, 0, restoreRun.stderr);
+  assert.match(restoreRun.stdout, /已恢复身份: alpha/);
+  assert.equal(fs.existsSync(e.idDir), true);
+  assert.equal(fs.existsSync(sessionLockPath(e.stateDir, "sess-cli")), true);
+});
+
+function backupIdOf(stdout: string): string {
+  const line = stdout.split(/\r?\n/).find((l) => l.startsWith("备份:"))!;
+  return line.slice("备份:".length).trim();
+}
+
+test("P1-7: hints quote directories containing spaces so the printed command still parses", (t) => {
+  const e = setup(); t.after(() => rmrf(e.root));
+  const spaced = path.join(e.root, "my state dir");
+  fs.mkdirSync(path.join(spaced, "sessions"), { recursive: true });
+  fs.mkdirSync(path.join(spaced, "pending"), { recursive: true });
+  bindLock(spaced, "sess-spaced");
+  const identitiesSpaced = path.join(e.root, "my identities");
+  fs.mkdirSync(identitiesSpaced, { recursive: true });
+  fs.cpSync(e.idDir, path.join(identitiesSpaced, "alpha"), { recursive: true });
+  const preview = runCli(["identity", "delete", "alpha", "--identities-dir", identitiesSpaced, "--state-dir", spaced]);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.ok(preview.stdout.includes(`--identities-dir "${identitiesSpaced}" --state-dir "${spaced}"`), preview.stdout);
 });

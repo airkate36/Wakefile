@@ -1536,6 +1536,8 @@
                 if (action === 'accept') {
                   var newText = typeof v.currentDefinition === 'string' ? v.currentDefinition : d.proposal.text
                   var newVersion = typeof v.currentVersion === 'number' ? v.currentVersion : edit.version + 1
+                  var acceptedEvidence = Array.isArray(d.proposal.evidence) ? d.proposal.evidence : []
+                  var acceptedUnverified = acceptedEvidence.filter(function (ev) { return !(ev && ev.verified === true) }).length
                   setSnap(function (prev) {
                     var data0 = prev && prev.data
                     if (!data0 || !data0.identities || !data0.identities.items) return prev
@@ -1546,6 +1548,7 @@
                   })
                   setEdit(function (e0) { return e0.id === id ? Object.assign({}, e0, { definition: newText, version: newVersion, error: null }) : e0 })
                   notice = '已接受提议并应用到「' + name + '」（v' + newVersion + '）'
+                  if (acceptedUnverified > 0) notice += '。注意：未核实证据 ' + acceptedUnverified + ' 条'
                   if (typeof v.warning === 'string' && v.warning) notice += '。' + v.warning
                 } else {
                   notice = '已拒绝该提议，身份定义未改动'
@@ -3012,6 +3015,7 @@
                 pdEls.push(h('div', { key: 'err', className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(prop.detailError || { code: 'DEFINITION_PROPOSAL_NOT_FOUND' })))
               } else {
                 var pdEvidence = Array.isArray(pp.evidence) ? pp.evidence : []
+                var pdUnverified = pdEvidence.filter(function (ev) { return !(ev && ev.verified === true) }).length
                 pdEls.push(
                   h(
                     'div',
@@ -3067,7 +3071,7 @@
                     h(
                       'div',
                       { key: 'confirm', className: 'ai-idp-confirm', role: 'alertdialog', 'data-confirm': prop.confirming },
-                      h('div', { className: 'ai-idp-confirm-text' }, prop.confirming === 'accept' ? '确认接受？将写入「' + edit.name + '」的新定义版本（v' + (pd.currentVersion + 1) + '，决定者：用户；版本作者仍记为提议者）。' : '确认拒绝？该提议将标记为已拒绝，身份定义不会改动。'),
+                      h('div', { className: 'ai-idp-confirm-text' }, prop.confirming === 'accept' ? '确认接受？将写入「' + edit.name + '」的新定义版本（v' + (pd.currentVersion + 1) + '，决定者：用户；版本作者仍记为提议者）。' + (pdUnverified > 0 ? '未核实证据 ' + pdUnverified + ' 条，接受前请核对原文。' : '') : '确认拒绝？该提议将标记为已拒绝，身份定义不会改动。'),
                       h(
                         'div',
                         { className: 'ai-idp-trail' },

@@ -186,6 +186,23 @@ function detectExternalProvider(identityDir: string): boolean {
   return Object.keys(providers as Record<string, unknown>).length > 0;
 }
 
+/** Human-readable reason a reference file is listed as corrupt (never leaks file contents). */
+function corruptDetail(file: string): string {
+  let parsed: unknown;
+  try {
+    parsed = parseJsonText(fs.readFileSync(file, "utf8"));
+  } catch {
+    return "JSON 无法解析";
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return "内容不是 JSON 对象";
+  const rec = parsed as Record<string, unknown>;
+  const sid = rec["session_id"];
+  const where = file.includes(`${path.sep}sessions${path.sep}`) ? "会话锁" : "待生效记录";
+  return typeof sid === "string" && sid.trim() !== ""
+    ? `${where}，session_id=${sid}，缺少必填字段或字段非法`
+    : `${where}，缺少 session_id`;
+}
+
 function detectLocalMemory(identityDir: string): boolean {
   try {
     const providersFile = path.join(identityDir, "providers.json");
@@ -212,13 +229,13 @@ function scanReferences(stateDir: string, identityDir: string, slug: string, uid
   for (const name of listJsonFiles(path.join(stateDir, "sessions"))) {
     const file = path.join(stateDir, "sessions", name);
     const rec = readJsonRecord(file);
-    if (!rec) { scan.corrupt.push(name); continue; }
+    if (!rec) { scan.corrupt.push(file); continue; }
     if (rec["identity_id"] === slug || rec["identity_uid"] === uid) scan.lockedFiles.push(file);
   }
   for (const name of listJsonFiles(path.join(stateDir, "pending"))) {
     const file = path.join(stateDir, "pending", name);
     const rec = readJsonRecord(file);
-    if (!rec) { scan.corrupt.push(name); continue; }
+    if (!rec) { scan.corrupt.push(file); continue; }
     if (rec["identity_id"] === slug) scan.pendingFiles.push(file);
   }
   return scan;
@@ -239,9 +256,10 @@ function reasonsOf(scan: RefScan, slug: string): IdentityDeleteReason[] {
     });
   }
   if (scan.corrupt.length > 0) {
+    const listed = scan.corrupt.map((file) => `${file}（${corruptDetail(file)}）`).join("; ");
     reasons.push({
       code: "IDENTITY_REFERENCES_CORRUPT",
-      message: `有 ${scan.corrupt.length} 个会话锁/待生效记录无法解析，无法确认无引用，已拒绝删除（请先修复或移走损坏文件）`,
+      message: `有 ${scan.corrupt.length} 个会话锁/待生效记录无法解析，无法确认无引用，已拒绝删除（请先修复或移走损坏文件）: ${listed}`,
     });
   }
   if (scan.externalProvider) {
@@ -361,9 +379,10 @@ export function deleteIdentity(input: {
   const canDetachSessions = !blocking && scan.lockedFiles.length > 0;
 
   if (blocking) {
+    const corrupt = scan.corrupt.length > 0 ? ` 损坏的引用文件: ${scan.corrupt.join("; ")}` : "";
     throw new AgentIdentityError(
       "IDENTITY_IN_USE",
-      "该身份存在不可用 --force/--detach-sessions 越过的引用（外部 provider 或损坏的引用文件），拒绝删除。",
+      `该身份存在不可用 --force/--detach-sessions 越过的引用（外部 provider 或损坏的引用文件），拒绝删除。${corrupt}`,
       { reasons, counts, canForce: false, canDetachSessions: false }
     );
   }

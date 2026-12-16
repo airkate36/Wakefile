@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import {
   deleteIdentity,
   previewIdentityDelete,
@@ -48,11 +50,63 @@ function dirs(options: Record<string, string | true>): { identitiesDir: string; 
   });
 }
 
-function printPreview(p: IdentityDeletePreview, json: boolean, dryRun: boolean): void {
+/** Quote a path or value for a copy-pasteable command line (only when needed). */
+function cmdArg(value: string): string {
+  if (/^[A-Za-z0-9_./:=@+-]+$/.test(value)) return value;
+  return `"${value.replace(/"/g, '\\"')}"`;
+}
+
+/** User-runnable restore/rebind commands with the real directories and values, no placeholders. */
+function restoreCommand(backupId: string, identitiesDir: string, stateDir: string): string {
+  return `agent-id identity restore ${backupId} --identities-dir ${cmdArg(identitiesDir)} --state-dir ${cmdArg(stateDir)}`;
+}
+
+function rebindCommand(
+  backupId: string,
+  sessionId: string,
+  identitiesDir: string,
+  stateDir: string
+): string {
+  return `agent-id identity rebind ${backupId} --session ${cmdArg(sessionId)} --identities-dir ${cmdArg(identitiesDir)} --state-dir ${cmdArg(stateDir)}`;
+}
+
+/**
+ * Session ids of the locks that were just detached, read from the backup we
+ * wrote them to (`references/sessions/<file>`). Only those with a usable
+ * `session_id` get a concrete rebind command.
+ */
+function detachedSessionIds(stateDir: string, backupId: string): string[] {
+  const dir = path.join(stateDir, "trash", "identities", backupId, "references", "sessions");
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
+  } catch {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const name of names) {
+    try {
+      const rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as Record<string, unknown>;
+      const sid = rec?.["session_id"];
+      if (typeof sid === "string" && sid.trim() !== "" && !ids.includes(sid)) ids.push(sid);
+    } catch {
+      /* the lock was still copied to the backup; just no concrete rebind hint for it */
+    }
+  }
+  return ids;
+}
+
+function printPreview(
+  p: IdentityDeletePreview,
+  json: boolean,
+  dryRun: boolean,
+  paths: { identitiesDir: string; stateDir: string }
+): void {
   if (json) {
     console.log(JSON.stringify({ dryRun, ...p }, null, 2));
     return;
   }
+  const common = ` --identities-dir ${cmdArg(paths.identitiesDir)} --state-dir ${cmdArg(paths.stateDir)}`;
   console.log(`身份: ${p.name} (${p.identityId})`);
   console.log(`已锁会话: ${p.counts.lockedSessions}  待生效选择: ${p.counts.pendingSessions}`);
   console.log(`外部 provider: ${p.externalProvider ? "有" : "无"}  本地记忆: ${p.hasLocalMemory ? "有" : "无"}`);
@@ -65,10 +119,11 @@ function printPreview(p: IdentityDeletePreview, json: boolean, dryRun: boolean):
       console.log("存在不可用 --force/--detach-sessions 越过的原因，请先处理。");
     } else {
       if (p.canForce) {
-        console.log("待生效选择可用 --yes --force 解除后删除（只解绑待生效选择，不动已锁会话）。");
+        console.log(`待生效选择可解除后删除（只解绑待生效选择，不动已锁会话）: agent-id identity delete ${p.identityId} --yes --force${common}`);
       }
       if (p.canDetachSessions) {
-        console.log("已锁会话需要显式解绑：--yes --detach-sessions（会先备份身份与会话锁，可用 identity restore <backupId> 恢复），或先恢复身份。");
+        console.log(`已锁会话需要显式解绑（会先备份身份与会话锁）: agent-id identity delete ${p.identityId} --yes --detach-sessions${common}`);
+        console.log("删除后会打印可直接复制执行的恢复命令（含备份 id 与实际目录）。");
       }
     }
   }
@@ -92,12 +147,12 @@ export async function run(argv: string[]): Promise<number> {
     const { identitiesDir, stateDir } = dirs(options);
     if (dryRun) {
       const preview = previewIdentityDelete({ identitiesDir, stateDir, identityId: slug });
-      printPreview(preview, json, true);
+      printPreview(preview, json, true, { identitiesDir, stateDir });
       return 0;
     }
     if (!yes) {
       const preview = previewIdentityDelete({ identitiesDir, stateDir, identityId: slug });
-      printPreview(preview, json, false);
+      printPreview(preview, json, false, { identitiesDir, stateDir });
       return 0;
     }
     const result = deleteIdentity({
@@ -121,9 +176,14 @@ export async function run(argv: string[]): Promise<number> {
       console.log(`已删除身份: ${result.identityId}`);
       console.log(`备份: ${result.backupId}`);
       console.log(`解绑: 已锁会话 ${result.detachedLocks}，待生效选择 ${result.detachedPending}`);
-      console.log(`恢复: agent-id identity restore ${result.backupId} --identities-dir <dir> --state-dir <dir>`);
+      const cmds = restoreCommand(result.backupId, identitiesDir, stateDir);
+      console.log(`恢复: ${cmds}`);
       if (result.detachedLocks > 0) {
-        console.log("单个会话也可单独恢复锁: agent-id identity rebind <backupId> --session <sessionId> --identities-dir <dir> --state-dir <dir>");
+        const ids = detachedSessionIds(stateDir, result.backupId);
+        if (ids.length > 0) {
+          console.log("单个会话也可单独恢复锁:");
+          for (const sid of ids) console.log(`  ${rebindCommand(result.backupId, sid, identitiesDir, stateDir)}`);
+        }
       }
     }
     return 0;
