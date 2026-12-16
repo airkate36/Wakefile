@@ -44,7 +44,11 @@ function send(obj: unknown): void {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
-const TOOLS = [
+const TOOLS: Array<{
+  name: string;
+  description: string;
+  inputSchema: { type: string; properties?: Record<string, unknown> };
+}> = [
   {
     name: "memory_search",
     description: "Search memories by query",
@@ -59,7 +63,7 @@ const TOOLS = [
   {
     name: "echo_args",
     description: "Echo the received arguments verbatim",
-    inputSchema: { type: "object" }
+    inputSchema: { type: "object", properties: {} }
   },
   {
     name: "memory_remember",
@@ -72,6 +76,21 @@ const TOOLS = [
     }
   }
 ];
+
+if (mode === "anchor-aware") {
+  TOOLS.find((t) => t.name === "echo_args")!.inputSchema.properties = {
+    query: { type: "string" },
+    limit: { type: "number" },
+    anchor_scope: { type: "string" },
+    meta: { type: "string" },
+  };
+  TOOLS.find((t) => t.name === "memory_search")!.inputSchema.properties!["anchor_scope"] = {
+    type: "string",
+  };
+  TOOLS.find((t) => t.name === "memory_remember")!.inputSchema.properties!["meta"] = {
+    type: "string",
+  };
+}
 
 const MEMORIES = [
   { id: "m1", text: "user prefers concise answers" },

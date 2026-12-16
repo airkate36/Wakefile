@@ -434,11 +434,20 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
     effectiveAnchorId !== null &&
     query !== null
   ) {
-    const chain = resolveAnchorChain(opts.stateDir, effectiveAnchorId);
-    const anchorScope =
-      opts.sessionId !== undefined
-        ? [opts.sessionId, ...chain.filter((id) => id !== opts.sessionId)]
-        : chain;
+    let anchorScope: string[] = [];
+    try {
+      const chain = resolveAnchorChain(opts.stateDir, effectiveAnchorId);
+      anchorScope =
+        opts.sessionId !== undefined
+          ? [opts.sessionId, ...chain.filter((id) => id !== opts.sessionId)]
+          : chain;
+    } catch (err) {
+      // A corrupt ancestor lock must not take down the identity wake itself:
+      // skip only the anchor section and keep the warning visible.
+      warnings.push(
+        `ANCHOR_CHAIN_UNAVAILABLE: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
     if (anchorScope.length > 0) {
       if (recall) {
         const anchorInput: ProviderWakeInput = {
