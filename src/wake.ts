@@ -266,9 +266,11 @@ export function loadWakeConfig(
   identityDir: string,
   cfg: IdentityConfig
 ): WakeConfig | null {
-  const rel = cfg.wake;
-  if (!rel) return null;
   const dir = path.resolve(identityDir);
+  const rel =
+    cfg.wake ??
+    (pathExists(path.join(dir, "wake.json")) ? "wake.json" : undefined);
+  if (!rel) return null;
   const abs = resolveWithin(dir, rel);
   assertNoSymlinkEscape(dir, abs);
   if (!pathExists(abs)) return null;

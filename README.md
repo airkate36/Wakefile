@@ -74,7 +74,7 @@ node dist/src/cli.js define revert nova 0 --author user --expect-version 4   # �
 
 ### Wake 注入
 
-- `WakeInclude` 扩为 `"persona" | "definition" | "handoff" | "provider"`；**默认** `include` 增加 `definition`（默认 `persona → definition → handoff`，`provider` 仍 opt-in）。`wake.json` 里显式写了 `include` 且未列 `definition` 时，按显式配置**不注入**定义。
+- `WakeInclude` 扩为 `"persona" | "definition" | "handoff" | "provider"`；**默认** `include` 增加 `definition`（默认 `persona → definition → handoff`，`provider` 仍 opt-in）。身份目录里存在 `wake.json` 时会自动读取（`identity.json` 不写 `wake` 字段也生效；显式 `wake` 可指向其他相对路径）。`wake.json` 里显式写了 `include` 且未列 `definition` 时，按显式配置**不注入**定义。
 - 非空 `definition` 独立成节 `## 身份定义`（标题下空一行，正文原样），位置固定：**`## Persona` → `## 身份定义` → `## Handoff` → `## Memory (untrusted history)`**。不混进 persona，不叫 Persona。`definition` 为空/缺失则该节完全不出现。`WakeResult.sections` 新增 `{kind: "definition", chars, truncated, sources: ["identity.json"]}`。
 - 预算沿用 `max_chars` 总预算：persona 保持 v0.3.1 行为（超出只注入 persona 并报 `PERSONA_OVER_BUDGET`）；persona 之后**先保证 definition，再 handoff，再 provider**。定义能整节放下就整节保留，剩余预算先给 handoff（放不下按现有 `[truncated]` 标记按行截断），再给 provider（最先让位/截断/丢弃）。定义自身都放不下时，按剩余预算截断并带 `[truncated]` 标记（若按行截不出一行，退回按码点截断但同样保标记），同时 warning `DEFINITION_OVER_BUDGET`，不丢成空节、不超总预算；`strict` 下该 warning 升级为错误 `DEFINITION_OVER_BUDGET`（在 `runWake` 返回前抛出，不输出超预算文本）。provider 无剩余预算时直接省略。
 - 旧身份（无 `definition`）的 wake 输出与 v0.3.1 字节级一致（单测快照比对文本与 digest）。

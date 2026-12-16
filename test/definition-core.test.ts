@@ -14,7 +14,7 @@ import {
   rmrf,
 } from "./helpers.js";
 import { loadIdentity, parseIdentityJson } from "../src/identity.js";
-import { parseWakeJson, runWake } from "../src/wake.js";
+import { loadWakeConfig, parseWakeJson, runWake } from "../src/wake.js";
 import { exportIdentity } from "../src/export.js";
 import { importIdentity } from "../src/import.js";
 import { sha256Hex } from "../src/util/text.js";
@@ -625,6 +625,27 @@ test("wake: default include adds definition; explicit include without it omits t
     events: { session_start: { include: ["definition"] } },
   }));
   assert.deepEqual(onlyDef.sections.map((s) => s.kind), ["definition"]);
+});
+
+test("wake: an unreferenced wake.json in the identity directory is loaded automatically", async (t) => {
+  const home = makeTmp(t);
+  const dir = makeIdentityDir(home);
+  writeIdentity(dir, { name: "Nova", definition: "定义", description: "seed" });
+  writeFile(path.join(dir, "persona", "00-base.md"), "P");
+  writeFile(path.join(dir, "handoff.md"), "H");
+  writeFile(
+    path.join(dir, "wake.json"),
+    JSON.stringify(wakeCfg({
+      events: { session_start: { include: ["definition"] } },
+    })),
+  );
+  const autoWake = loadWakeConfig(dir, loadIdentity(dir));
+  assert.ok(autoWake, "wake.json should be discovered without identity.json.wake");
+  const r = await wakeAt(dir, home, autoWake);
+  assert.deepEqual(r.sections.map((s) => s.kind), ["definition"]);
+  assert.ok(r.text.includes("## 身份定义\n\n定义"));
+  assert.ok(!r.text.includes("## Persona"));
+  assert.deepEqual(r.warnings, []);
 });
 
 test("wake: old identity (no definition) output is byte-identical to v0.3.1 snapshot; empty adds no blank lines", async (t) => {
