@@ -1083,7 +1083,7 @@ export class IdentityRpcService {
     archivedOverride?: Set<string> | null
   ): Promise<{ anchors: ClientAnchor[]; anchorHost: ClientAnchorHost }> {
     const recent: RecentAnchor[] = listRecentAnchors({ stateDir, identitiesDir });
-    let snap: HostSessionSnapshot = { titles: new Map(), lastActive: new Map(), archived: null, warnings: [] };
+    let snap: HostSessionSnapshot = { titles: new Map(), lastActive: new Map(), archived: null, subagentIds: new Set(), warnings: [] };
     if (this.hostSessions) {
       const ids = new Set<string>();
       for (const a of recent) {
@@ -1095,7 +1095,11 @@ export class IdentityRpcService {
       snap.warnings.push("host sessions unavailable");
     }
     const archivedOf = (id: string): boolean | null => (snap.archived ? snap.archived.has(id) : null);
-    const anchors = recent.map((anchor): ClientAnchor => {
+    // DSH delegates internal work to `origin: "subagent"` sessions. They inherit
+    // a workspace identity lock like any other session, but they are not user
+    // conversations and must not clutter "continue old conversation".
+    const visibleRecent = recent.filter((anchor) => !snap.subagentIds.has(anchor.anchor_id));
+    const anchors = visibleRecent.map((anchor): ClientAnchor => {
       const name = nameOfIdentity(identitiesDir, anchor.identity_id);
       let status: "ok" | "stale" = anchor.status;
       let reason: ChoiceProblem | null = anchor.reason ?? null;
@@ -1119,6 +1123,7 @@ export class IdentityRpcService {
         successors: anchor.successor_ids
           // Unknown archive state is kept (shown as unknown); only known-archived successors are dropped.
           .filter((id) => archivedOf(id) !== true)
+          .filter((id) => !snap.subagentIds.has(id))
           .map((id) => ({
             sessionId: id,
             shortId: shortId(id),

@@ -33,6 +33,8 @@ export interface HostSessionSnapshot {
   lastActive: Map<string, string>;
   /** Archived session ids; null when the Host archive state could not be read. */
   archived: Set<string> | null;
+  /** Internal DSH sessions (delegations) that must not appear as user conversations. */
+  subagentIds: Set<string>;
   warnings: string[];
 }
 
@@ -160,6 +162,7 @@ export class HostSessionsAdapter {
       titles: new Map(),
       lastActive: new Map(),
       archived: archivedOverride ?? null,
+      subagentIds: new Set(),
       warnings: [],
     };
     const { sessionQuery, workspaceController } = this.services();
@@ -200,7 +203,9 @@ export class HostSessionsAdapter {
           for (const row of rows) {
             if (!isRecord(row)) continue;
             const header = row["header"];
-            if (!isRecord(header) || typeof header["id"] !== "string" || !wanted.has(header["id"])) continue;
+            if (!isRecord(header) || typeof header["id"] !== "string") continue;
+            if (header["origin"] === "subagent") out.subagentIds.add(header["id"]);
+            if (!wanted.has(header["id"])) continue;
             if (out.lastActive.has(header["id"])) continue;
             const t = toIso(header["createdAt"]);
             if (t) out.lastActive.set(header["id"], t);

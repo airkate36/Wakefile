@@ -308,6 +308,19 @@ test("d33 rpc: A -> B and A -> C: both successors listed; archived successors ar
   assert.deepEqual(anchor(st, "session-A-aaaaaaaa").successors.map((s) => s.sessionId), ["session-B-bbbbbbbb"]);
 });
 
+test("d33 rpc: subagent sessions with a lock are hidden from the continue list", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  bind(fx, "43d0f7d0-1111-4222-8333-9444a5556666", "alpha");
+  fx.host.services.sessionQuery!.listSessions = async () => [
+    { header: { id: "session-A-aaaaaaaa", createdAt: 1, origin: undefined } },
+    { header: { id: "43d0f7d0-1111-4222-8333-9444a5556666", createdAt: 2, origin: "subagent" } },
+  ];
+  const st = ok(await call(fx, "state", { sessionId: "s1" }));
+  assert.deepEqual(st.anchors.map((a) => a.anchorId), ["session-A-aaaaaaaa"]);
+});
+
 test("d33 rpc: deleted identity row stays visible with reason, status stale and no successor guess", async (t) => {
   const fx = fixture();
   t.after(() => rmrf(fx.root));
