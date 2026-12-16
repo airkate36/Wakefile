@@ -36,6 +36,13 @@ Usage:
   agent-id define history <id|path> [--json]
   agent-id define revert <id|path> <version> --author user|agent --expect-version <n> [--reason <text>] [--json]
       identity definition (inline identity.json field; history in definition-history.jsonl; version 0 = empty)
+  agent-id define suggest <id|path> --author user|agent (--text <text> | --file <path> | --stdin) (--evidence <json> | --evidence-file <path>) [--reason <text>] [--session <sid>] [--json]
+      draft a definition proposal (validated + evidence checked; identity.json and history untouched)
+  agent-id define proposals <id|path> [--all] [--json]
+  agent-id define proposal <id|path> <pid> [--json]
+  agent-id define accept <id|path> <pid> [--note <text>] [--json]
+  agent-id define reject <id|path> <pid> [--note <text>] [--json]
+      review proposals; accept (the ONLY write point) applies via setDefinition; reject only records the decision
   agent-id wake <id|path> [--session <sid>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug> (with --dry-run)]
   agent-id wake --anchor <old-session-id> [--session <sid>] [--dry-run] [--json]
   agent-id recall <id|path> [--session <sid>] "query"

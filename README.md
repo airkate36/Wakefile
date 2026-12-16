@@ -386,6 +386,44 @@ Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host �
 - **测试**：`npm test` 详见本次提交；`test/p4-v044-identity-delete.test.ts` 覆盖备份/恢复/引用阻塞/force/confirm/外部 provider/坏引用 fail-closed。
 - **DSH 版本适配**：长期兼容矩阵与升级检查点见 `C:\work\alpha\docs\规划-agent-identity-20261216.md`（未写入本仓库）。
 
+### P4-D4a：记忆蒸馏提议 — 数据层 + CLI（v0.4.5，2026-12-17）
+
+定义可以由 AI 起草、人审阅后落地，但代码只做守门：
+
+- **代码不蒸馏、AI 起草、人审阅、不自动接受**。本版没有任何自动归纳/起草（无 LLM）；身份 AI 自己从记忆里归纳出候选定义，用 `agent-id define suggest --author agent` 提交，必须由人显式 `accept` 才会写进 `identity.json`。`author` 只是自称标签（不伪造认证），`decided_by` 恒为 `user`。不做自动接受、不定时蒸馏、不写/改记忆库。
+- **提案记录**：`identityDir/definition-proposals.jsonl`，一行一个 JSON `{id(uuidv7), at, author(user|agent), base_version, text, reason?, evidence[], status(open|accepted|rejected), decided_by(恒 user), decided_at?, note?, applied_version?, origin_session?}`。加载严格校验，坏行/坏字段报 `DEFINITION_INVALID`。身份目录里没有这个文件时行为与 v0.4.4 完全一致（wake 从不读它）。
+- **证据**：`--evidence <json>` 或 `--evidence-file <path>`（`-` 读 stdin）给 JSON 数组 `{quote, ref?, source?, at?}`；每类至少要 **2 条不同 quote**，quote ≤ 400 码点。`local` provider：suggest 时逐条核实（`ref` 命中本地记忆记录 id，或 quote 子串命中记录文本；ref+quote 必须命中同一条记录），任一失败即 `DEFINITION_PROPOSAL_INVALID` 不建提案，全部命中才标 `verified:true`。**MCP 证据不核实**：MCP provider（或未配置 provider）下只如实记录并标 `verified:false`，不假装核实，审阅时请自己读 quote。
+- **去重三态**：与当前定义同文 → `DEFINITION_PROPOSAL_DUPLICATE`；与另一个 open 提案同文 → `DEFINITION_PROPOSAL_DUPLICATE`（消息里给出现有 pid）；与 rejected 提案同文 → 放行并在 warnings 里提示 `DEFINITION_PROPOSAL_PREVIOUSLY_REJECTED`。
+- **上限**：最多 20 条 open 提案（含已过期未处理的），满了报 `DEFINITION_PROPOSAL_INVALID`，先处理旧提案。
+- **唯一写点 = accept**：`suggest` / `proposals` / `proposal` / `reject` 都不触碰 `identity.json` 与 `definition-history.jsonl`。`accept` 要求提案为 open 且当前定义版本 == `base_version`，然后调用既有 `setDefinition({author: 提案的 author, expectVersion: base_version, reason: "accepted proposal <pid>"（有 note 则加 ": <note>"）, text})` 得到 v+1，再把提案记为 accepted 并写 `applied_version`。版本不符（含已过期的 open 提案）报 `DEFINITION_VERSION_CONFLICT`，消息指向重新 `suggest`，不写任何文件。过期是读时推导：open 且 `base_version` ≠ 当前版本 → `expired: true`（不落盘）。**崩溃窗和解**：若定义已写（当前 == base_version+1、history 末条 reason 以 `accepted proposal <pid>` 开头且 text 相同）而记录仍 open，accept 只补写提案记录，不再追加版本。
+- **CLI**（均支持 `--json`）：
+
+```bash
+agent-id define suggest <id|path> --author user|agent (--text <text> | --file <path> | --stdin) (--evidence <json> | --evidence-file <path>) [--reason <text>] [--session <sid>] [--json]
+agent-id define proposals <id|path> [--all] [--json]      # 默认只列 open（含 expired 标记）；--all 含已决
+agent-id define proposal <id|path> <pid> [--json]         # 文本：当前定义 vs 提议全文 + 证据（[verified]/[unverified]）+ 理由
+agent-id define accept <id|path> <pid> [--note <text>] [--json]   # 唯一写点；--json 回执同 define set 的字段并带 proposal / reconciled
+agent-id define reject <id|path> <pid> [--note <text>] [--json]
+```
+
+  `<pid>` 可给完整 id 或唯一前缀。`suggest --json` 回执 `{proposal, warnings}`；`proposals --json` 为 `{current_version, proposals}`；`proposal --json` 为 `{proposal, current_version, current_definition}`。新错误码：`DEFINITION_PROPOSAL_NOT_FOUND`、`DEFINITION_PROPOSAL_INVALID`、`DEFINITION_PROPOSAL_DUPLICATE`（过期复用 `DEFINITION_VERSION_CONFLICT`）。`proposals`/`proposal`/`reject` 对坏提案文件 fail-closed，报 `DEFINITION_INVALID`。
+
+一条演示命令（隔离临时 home，不碰真实身份目录）：
+
+```bash
+export AGENT_IDENTITY_HOME=/tmp/ai-d4a-demo   # PowerShell: $env:AGENT_IDENTITY_HOME = "C:\tmp\ai-d4a-demo"
+node dist/src/cli.js init nova
+printf '{"schema":1,"providers":{"local":{"type":"local","data_dir":"memory"}}}' > "$AGENT_IDENTITY_HOME/identities/nova/providers.json"
+node dist/src/cli.js remember nova "先查证，再下结论。"     # 记下一条，拿到 id
+node dist/src/cli.js remember nova "回答简洁，直接给证据。"
+EV='[{"quote":"先查证，再下结论。"},{"quote":"回答简洁，直接给证据。"}]'
+node dist/src/cli.js define suggest nova --author agent --text "先查证，再下结论。回答简洁，直接给证据。" --evidence "$EV" --reason "归纳两条记忆"
+node dist/src/cli.js define show nova          # 仍然空 / 版本不变（接受前零修改）
+node dist/src/cli.js define proposals nova     # open 提案
+node dist/src/cli.js define accept nova <pid> --note "用户已审阅"   # 人审阅后显式接受 → 版本 +1
+node dist/src/cli.js wake nova --dry-run       # 出现 ## 身份定义
+```
+
 ## 安装 / 构建
 
 ```bash
