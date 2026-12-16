@@ -108,12 +108,13 @@ interface LoadedBundle {
 
 const loaded: LoadedBundle[] = [];
 
-function loadBundle(): LoadedBundle {
+function loadBundle(options: { localStorage?: unknown } = {}): LoadedBundle {
   const hooks = makeReactStub();
   let captured: { id?: string; factory?: (req: (id: string) => unknown) => unknown } | null = null;
   const sandbox = {
     console,
     window: {
+      localStorage: options.localStorage,
       __ModuleLoader__: {
         load(spec: { id?: string; factory?: (req: (id: string) => unknown) => unknown }) {
           captured = spec;
@@ -613,4 +614,58 @@ test("v0.4.4: returning to a cached session paints its ready frame first and sti
   assert.ok(!texts.includes("…"), "cached frame must not be replaced by a loading ellipsis");
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(calls, 1, "a background state refresh must still be sent after the cached frame");
+});
+
+test("v0.4.5: catalog mirror survives a client reload and deleting an identity purges it", () => {
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem(key: string) {
+      return mem.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      mem.set(key, value);
+    },
+  };
+  const workspacePath = "C:\\work\\alpha";
+  const catalog = state({
+    sessionId: "seed-session",
+    workspace: {
+      mapped: true,
+      slug: "alpha",
+      identityId: "alpha",
+      identityName: "远",
+      valid: true,
+      error: null,
+      path: workspacePath,
+    },
+    identities: { items: [{ id: "alpha", name: "远" }, { id: "temp", name: "临时" }], invalid: [] },
+  });
+  type CatalogHooks = {
+    catalogCache: { entries: Record<string, unknown> };
+    rememberCatalog(value: unknown): void;
+    rememberState(sessionId: string, value: unknown): void;
+    seedForSession(sessionId: string, wsSnap: unknown): unknown;
+    forgetState(sessionId: string, identityId: string): void;
+  };
+  const H1 = loadBundle({ localStorage: storage }).module.__test as unknown as CatalogHooks;
+  H1.rememberCatalog(catalog);
+  assert.ok(mem.has("agent-identity.catalog.v1"), "catalog must be written through to localStorage");
+  const wsSnap = { items: [{ path: workspacePath, sessionIds: ["new-1"] }] };
+
+  // A fresh module (full reload) must seed the first new session from storage.
+  const H2 = loadBundle({ localStorage: storage }).module.__test as unknown as CatalogHooks;
+  const seeded = plain(H2.seedForSession("new-1", wsSnap)) as
+    | { selection?: { identityId?: string; identityName?: string } }
+    | null;
+  assert.equal(seeded?.selection?.identityId, "alpha");
+  assert.equal(seeded?.selection?.identityName, "远");
+
+  // Deleting a cached identity must drop its catalog snapshot on disk too.
+  H2.rememberState("seed-session", catalog);
+  H2.forgetState("seed-session", "temp");
+  assert.equal(H2.catalogCache.entries[workspacePath], undefined);
+  const stored = JSON.parse(mem.get("agent-identity.catalog.v1") ?? "{}") as { entries?: Record<string, unknown> };
+  assert.equal(stored.entries?.[workspacePath], undefined);
+  const H3 = loadBundle({ localStorage: storage }).module.__test as unknown as CatalogHooks;
+  assert.equal(H3.seedForSession("new-2", { items: [{ path: workspacePath, sessionIds: ["new-2"] }] }), null);
 });

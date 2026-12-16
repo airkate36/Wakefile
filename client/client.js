@@ -394,7 +394,74 @@
         // The seed is display-only: writes still go through the Host and are
         // overwritten by the authoritative `state` result.
         // ------------------------------------------------------------------
+        // v0.4.5: the catalog is display-only, so mirror it into localStorage
+        // (best-effort, bounded, versioned). A full DSH restart wipes module
+        // memory; without this mirror the very first new session after a
+        // restart has no seed and waits for the cold `state` RPC (~3s).
+        // Reads happen once at module load; every rememberCatalog writes through.
+        var CATALOG_STORAGE_KEY = 'agent-identity.catalog.v1'
+        var CATALOG_STORAGE_MAX = 16
         var catalogCache = { entries: {}, lastPath: null, lastAt: 0 }
+        var catalogStorageLoaded = false
+
+        function catalogStorage() {
+          try {
+            if (typeof window === 'undefined' || !window) return null
+            var ls = window.localStorage
+            if (!ls || typeof ls.getItem !== 'function' || typeof ls.setItem !== 'function') return null
+            return ls
+          } catch (ignored) {
+            return null
+          }
+        }
+
+        function validCatalogEntry(entry) {
+          return !!(entry && typeof entry === 'object' && entry.workspace && typeof entry.workspace === 'object' &&
+            entry.identities && Array.isArray(entry.identities.items))
+        }
+
+        function loadPersistedCatalog() {
+          if (catalogStorageLoaded) return
+          catalogStorageLoaded = true
+          var ls = catalogStorage()
+          if (!ls) return
+          try {
+            var raw = ls.getItem(CATALOG_STORAGE_KEY)
+            if (!raw) return
+            var parsed = JSON.parse(raw)
+            var entries = parsed && typeof parsed === 'object' && parsed.entries && typeof parsed.entries === 'object' ? parsed.entries : null
+            if (!entries) return
+            for (var path in entries) {
+              if (!Object.prototype.hasOwnProperty.call(entries, path) || !path) continue
+              var entry = entries[path]
+              if (!validCatalogEntry(entry)) continue
+              catalogCache.entries[path] = {
+                workspace: entry.workspace,
+                identities: entry.identities,
+                at: typeof entry.at === 'number' ? entry.at : 0,
+              }
+            }
+          } catch (ignored) {
+            /* corrupt or unavailable storage: start cold */
+          }
+        }
+
+        function persistCatalog() {
+          var ls = catalogStorage()
+          if (!ls) return
+          try {
+            var paths = Object.keys(catalogCache.entries)
+            if (paths.length > CATALOG_STORAGE_MAX) {
+              paths.sort(function (a, b) { return (catalogCache.entries[b].at || 0) - (catalogCache.entries[a].at || 0) })
+              for (var i = CATALOG_STORAGE_MAX; i < paths.length; i++) delete catalogCache.entries[paths[i]]
+            }
+            ls.setItem(CATALOG_STORAGE_KEY, JSON.stringify({ version: 1, entries: catalogCache.entries }))
+          } catch (ignored) {
+            /* quota / privacy mode: the in-memory cache still works */
+          }
+        }
+
+        loadPersistedCatalog()
 
         function rememberCatalog(value) {
           if (!value || !value.workspace) return
@@ -409,6 +476,7 @@
           }
           catalogCache.lastPath = path
           catalogCache.lastAt = now
+          persistCatalog()
         }
 
             function wsKeyForSession(wsSnap, sessionId) {
@@ -499,6 +567,18 @@
               if (it && it.id === identityId) { stateCache.delete(key); return }
             }
           })
+          // v0.4.5: the persisted catalog may still list the deleted identity;
+          // purge it too so a restart cannot seed the deleted identity.
+          var catalogChanged = false
+          Object.keys(catalogCache.entries).forEach(function (path) {
+            var entry = catalogCache.entries[path]
+            var items = entry && entry.identities && Array.isArray(entry.identities.items) ? entry.identities.items : null
+            if (!items) return
+            for (var i = 0; i < items.length; i++) {
+              if (items[i] && items[i].id === identityId) { delete catalogCache.entries[path]; catalogChanged = true; return }
+            }
+          })
+          if (catalogChanged) persistCatalog()
         }
 
         // ------------------------------------------------------------------
