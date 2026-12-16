@@ -46,6 +46,7 @@ import type { IdentityConfig } from "../types.js";
 import { uuidv7 } from "../util/uuid.js";
 import type { PersonaSwitch } from "../session.js";
 import type { AgentIdentityPluginConfig } from "./index.js";
+import { HostArchiveError, type HostSessionsAdapter, type HostSessionSnapshot } from "./host-sessions.js";
 
 /**
  * P3-beta Host RPC layer for the new-session Identity Picker.
@@ -79,6 +80,8 @@ export const RPC_ENDPOINTS = [
   "getPersonaPack",
   "createPersonaPack",
   "updatePersonaPack",
+  "archiveAnchor",
+  "unarchiveAnchor",
 ] as const;
 export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number];
 
@@ -121,6 +124,8 @@ export interface IdentityRpcServiceOptions {
   warn?: (message: string) => void;
   /** Optional clock for deterministic tests. */
   now?: () => Date;
+  /** v0.4.2: optional Host session adapter (titles, activity, archive). */
+  hostSessions?: HostSessionsAdapter;
 }
 
 // ---------------------------------------------------------------------------
@@ -319,6 +324,28 @@ export interface ClientAnchor {
   title: string | null;
   status: "ok" | "stale";
   reason: { code: string; message: string } | null;
+  /** v0.4.2: Host archive state; null = unknown (Host service unavailable). Never guessed. */
+  archived: boolean | null;
+  /** v0.4.2: ISO time of last known activity (Host), falling back to the bound time. */
+  lastActive: string;
+  /** v0.4.2: non-archived sessions that inherited this anchor (derived live). */
+  successors: ClientAnchorSuccessor[];
+}
+
+export interface ClientAnchorSuccessor {
+  sessionId: string;
+  shortId: string;
+  title: string | null;
+  archived: boolean | null;
+}
+
+export interface ClientAnchorHost {
+  /** Host archive/unarchive services are present. */
+  archiveSupported: boolean;
+  /** Archive state was read successfully for this list. */
+  archiveKnown: boolean;
+  /** Sanitized degradation notes (no paths / ids / chat content). */
+  warnings: string[];
 }
 
 export interface ClientSelection {
@@ -363,6 +390,8 @@ export interface ClientState {
   emphasized: boolean;
   identities: ClientIdentityList;
   anchors: ClientAnchor[];
+  /** v0.4.2: Host capability / degradation info for the anchor list. */
+  anchorHost: ClientAnchorHost;
   /** Present only in the createIdentity response: the slug just created. */
   createdIdentityId?: string;
 }
@@ -649,6 +678,7 @@ export class IdentityRpcService {
   private readonly resolveWorkspace: RpcWorkspaceResolver;
   private readonly warn: (message: string) => void;
   private readonly now: () => Date;
+  private readonly hostSessions: HostSessionsAdapter | undefined;
 
   constructor(options: IdentityRpcServiceOptions) {
     this.config = options.config;
@@ -656,6 +686,7 @@ export class IdentityRpcService {
     this.resolveWorkspace = options.resolveWorkspace;
     this.warn = options.warn ?? ((message) => console.warn(message));
     this.now = options.now ?? (() => new Date());
+    this.hostSessions = options.hostSessions;
   }
 
   private dirs(): { stateDir: string; identitiesDir: string } {
@@ -690,6 +721,8 @@ export class IdentityRpcService {
       if (endpoint === "getPersonaPack") return await this.handleGetPersonaPack(payload, signal);
       if (endpoint === "createPersonaPack") return await this.handleWritePersonaPack("create", payload, signal);
       if (endpoint === "updatePersonaPack") return await this.handleWritePersonaPack("update", payload, signal);
+      if (endpoint === "archiveAnchor") return await this.handleArchiveAnchor(true, payload, signal);
+      if (endpoint === "unarchiveAnchor") return await this.handleArchiveAnchor(false, payload, signal);
       return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
@@ -808,7 +841,11 @@ export class IdentityRpcService {
     return this.ok(value);
   }
 
-  private async buildState(sessionId: string, signal: AbortSignal): Promise<ClientState> {
+  private async buildState(
+    sessionId: string,
+    signal: AbortSignal,
+    archivedOverride?: Set<string> | null
+  ): Promise<ClientState> {
     const { stateDir, identitiesDir } = this.dirs();
     const rawDefault = await this.workspaceDefaultFor(sessionId, signal);
     const workspace = this.inspectWorkspaceDefault(stateDir, identitiesDir, rawDefault);
@@ -822,7 +859,7 @@ export class IdentityRpcService {
     });
 
     const identities = this.buildIdentities(identitiesDir);
-    const anchors = this.buildAnchors(stateDir, identitiesDir);
+    const { anchors, anchorHost } = await this.buildAnchors(stateDir, identitiesDir, signal, archivedOverride);
 
     const selection = this.buildSelection(alphaState, workspace, stateDir, identitiesDir, sessionId);
     const overridesWorkspace =
@@ -843,6 +880,7 @@ export class IdentityRpcService {
       emphasized,
       identities,
       anchors,
+      anchorHost,
     };
   }
 
@@ -1038,9 +1076,26 @@ export class IdentityRpcService {
     return { items, invalid };
   }
 
-  private buildAnchors(stateDir: string, identitiesDir: string): ClientAnchor[] {
+  private async buildAnchors(
+    stateDir: string,
+    identitiesDir: string,
+    signal: AbortSignal | undefined,
+    archivedOverride?: Set<string> | null
+  ): Promise<{ anchors: ClientAnchor[]; anchorHost: ClientAnchorHost }> {
     const recent: RecentAnchor[] = listRecentAnchors({ stateDir, identitiesDir });
-    return recent.map((anchor) => {
+    let snap: HostSessionSnapshot = { titles: new Map(), lastActive: new Map(), archived: null, warnings: [] };
+    if (this.hostSessions) {
+      const ids = new Set<string>();
+      for (const a of recent) {
+        ids.add(a.anchor_id);
+        for (const s of a.successor_ids) ids.add(s);
+      }
+      snap = await this.hostSessions.snapshot([...ids], signal, archivedOverride);
+    } else {
+      snap.warnings.push("host sessions unavailable");
+    }
+    const archivedOf = (id: string): boolean | null => (snap.archived ? snap.archived.has(id) : null);
+    const anchors = recent.map((anchor): ClientAnchor => {
       const name = nameOfIdentity(identitiesDir, anchor.identity_id);
       let status: "ok" | "stale" = anchor.status;
       let reason: ChoiceProblem | null = anchor.reason ?? null;
@@ -1056,11 +1111,84 @@ export class IdentityRpcService {
         time: anchor.bound_at,
         shortId: shortId(anchor.anchor_id),
         label: anchor.label,
-        title: anchor.title,
+        title: snap.titles.get(anchor.anchor_id) ?? null,
         status,
         reason: reason ? { code: reason.code, message: reason.message } : null,
+        archived: archivedOf(anchor.anchor_id),
+        lastActive: snap.lastActive.get(anchor.anchor_id) ?? anchor.bound_at,
+        successors: anchor.successor_ids
+          // Unknown archive state is kept (shown as unknown); only known-archived successors are dropped.
+          .filter((id) => archivedOf(id) !== true)
+          .map((id) => ({
+            sessionId: id,
+            shortId: shortId(id),
+            title: snap.titles.get(id) ?? null,
+            archived: archivedOf(id),
+          })),
       };
-  });
+    });
+    return {
+      anchors,
+      anchorHost: {
+        archiveSupported: !!this.hostSessions && this.hostSessions.canArchive(),
+        archiveKnown: snap.archived !== null,
+        warnings: snap.warnings,
+      },
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // archiveAnchor / unarchiveAnchor (v0.4.2)
+  // -------------------------------------------------------------------------
+
+  private async handleArchiveAnchor(
+    archive: boolean,
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientState>> {
+    assertOnlyKeys(payload, ["sessionId", "anchorId"], archive ? "archiveAnchor payload" : "unarchiveAnchor payload");
+    const sessionId = requireSessionId(payload);
+    const anchorId = payload["anchorId"];
+    if (typeof anchorId !== "string" || anchorId.trim() === "" || anchorId.length > 200) {
+      throw invalidArgs("anchorId must be a non-empty string.");
+    }
+    let agent: unknown;
+    try {
+      agent = this.getAgent(sessionId);
+    } catch {
+      agent = undefined;
+    }
+    if (agent === undefined || agent === null) {
+      throw invalidArgs(`Unknown session: ${sessionId}`);
+    }
+    if (anchorId === sessionId) {
+      throw invalidArgs("The current session cannot archive itself from the picker.");
+    }
+    const { stateDir, identitiesDir } = this.dirs();
+    // Only anchors from the current lock set may be touched.
+    const known = listRecentAnchors({ stateDir, identitiesDir }).some((a) => a.anchor_id === anchorId);
+    if (!known) {
+      throw new AgentIdentityError("ANCHOR_UNAVAILABLE", "该旧对话不在可接续列表中。");
+    }
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    if (!this.hostSessions || !this.hostSessions.canArchive()) {
+      throw new AgentIdentityError("ARCHIVE_UNAVAILABLE", "当前宿主不支持归档，列表保持不变。");
+    }
+    let archivedSet: Set<string> | null;
+    try {
+      archivedSet = archive
+        ? await this.hostSessions.archive(anchorId, signal)
+        : await this.hostSessions.unarchive(anchorId, signal);
+    } catch (error) {
+      if (error instanceof HostArchiveError && error.reason === "unavailable") {
+        throw new AgentIdentityError("ARCHIVE_UNAVAILABLE", "当前宿主不支持归档，列表保持不变。");
+      }
+      throw new AgentIdentityError("ARCHIVE_FAILED", archive ? "归档失败，请稍后重试。" : "撤销归档失败，请稍后重试。");
+    }
+    const value = await this.buildState(sessionId, signal, archivedSet);
+    return this.ok(value);
   }
 
   // -------------------------------------------------------------------------

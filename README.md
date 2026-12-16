@@ -1,4 +1,4 @@
-﻿# agent-identity
+# agent-identity
 
 > 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
 
@@ -358,6 +358,16 @@ Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host �
 - **人格菜单**：说明「说话方式，随时可换，不改身份与记忆」；底部「管理人格包…」进入列表（默认包只读，自定义包有「编辑」，另有「＋ 新建人格包…」），再进入表单（slug / 名称 / 描述 / 若干积木块：文件名 + 内容，可上移 / 下移 / 删除 / 添加；显示字符数与预算）。保存失败时所有输入保留并显示错误；Esc 逐级返回。
 - **新增 Host RPC**（channel `/agent-identity`，共 9 个端点）：`listPersonaPacks {sessionId, identityId}`、`getPersonaPack {sessionId, identityId, personaPack}`、`createPersonaPack` / `updatePersonaPack {sessionId, identityId, slug, name, description, blocks:[{file,text}]}`。写入成功返回 `{pack, list, state}`，Client 用它刷新列表与身份状态。`default` 包只读，更新不存在的包 / 创建已存在的包 / 非法文件名均返回结构化错误；写入只发生在 Host，Client 不碰文件。
 - 版本 `0.4.1`；单测见 `test/p4-d32-pack-write.test.ts` 与 `test/p3-client-persona.test.ts`（含 `d32 client` 用例）。尚未做真机手工演示。
+
+### P4-D3.3：接续旧对话列表（v0.4.2，2026-12-16）
+
+- **列表**：身份菜单 → 「接续旧对话」按身份分组（组标题 = 身份名 + 条数，组内按最近活动倒序；身份已删除的进「身份不可用」组）。行显示 Host 会话标题（读不到则退回短 ID）、最近活动时间、「已归档」标记，以及「原身份：<名> · 由 <B 标题/短 ID> 接续」（一条旧对话被多个新会话接续时全部列出，已归档的接续会话不列）。
+- **默认过滤**：隐藏已归档与不可用（原身份已删除 / 被替换）的行；勾选「含已归档 / 不可用」后全部显示，不可用行显示原因且不可选。
+- **搜索**：标题子串（不区分大小写）、会话 ID 前缀（≥4 位）或完整 ID；按字面匹配，不当正则。非空搜索会自动跨已归档 / 不可用行（设计决定：搜索就是为了找旧的）。无结果显示「没有匹配的旧对话」。
+- **归档 / 撤销**：每行「…」菜单提供「复制会话 ID」「归档 / 撤销归档」；成功后出现「撤销」toast。归档走 DSH `workspaceController.archiveSession / unarchiveSession`，只作用于该旧会话，不改任何身份锁与身份文件；不提供「恢复旧聊天」。
+- **新增 Host RPC**（共 11 个端点）：`archiveAnchor` / `unarchiveAnchor {sessionId, anchorId}`，成功返回刷新后的 state；`anchorId` 必须在当前锁集合内且不能是本会话，错误码 `INVALID_ARGS` / `ANCHOR_UNAVAILABLE` / `ARCHIVE_UNAVAILABLE`（宿主无归档服务）/ `ARCHIVE_FAILED`。`state.anchors[]` 新增 `archived`（true/false/**null=未知**）、`lastActive`、`successors[]`，并新增 `state.anchorHost {archiveSupported, archiveKnown, warnings}`。
+- **Host 读取与降级**（`src/dsh/host-sessions.ts`）：标题读 `sessionQuery.readTitleSnapshots`，活动时间读标题更新时间 / `listSessions().header.createdAt`，归档集合读 `workspaceController.follow()` 首帧 baseline；每次调用都带 AbortSignal 与 2.5 秒超时。任一服务缺失或失败时 state 照常返回：标题为空、`archived = null`（**不当作未归档，也不当作已归档**）、活动时间回退到绑定时间，警告只含服务名与简短原因，不含路径或聊天内容。
+- 版本 `0.4.2`；单测见 `test/p4-d33-anchor-list.test.ts`。尚未做真机手工演示。
 ## 安装 / 构建
 
 ```bash

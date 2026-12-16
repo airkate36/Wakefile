@@ -1,0 +1,450 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { IdentityRpcService, type ClientAnchor, type ClientState, type RpcResult } from "../src/dsh/identity-rpc.js";
+import { HostSessionsAdapter, type HostSessionServices } from "../src/dsh/host-sessions.js";
+import { bindValidatedChoice, listRecentAnchors } from "../src/choice.js";
+import { makeTempDir, rmrf, writeDirFile, writeIdentity } from "./helpers.js";
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+function writeId(identitiesDir: string, slug: string, name: string): void {
+  const dir = path.join(identitiesDir, slug);
+  writeIdentity(dir, { id: slug, uid: randomUUID(), name });
+  writeDirFile(dir, "persona/00-base.md", `# ${slug}\n\n你是${name}。\n`);
+  writeDirFile(dir, "handoff.md", "");
+}
+
+interface FakeHost {
+  archived: Set<string>;
+  titles: Map<string, string>;
+  calls: string[];
+  failArchive: boolean;
+  failFollow: boolean;
+  failTitles: boolean;
+  services: HostSessionServices;
+}
+
+function fakeHost(): FakeHost {
+  const host: FakeHost = {
+    archived: new Set(),
+    titles: new Map(),
+    calls: [],
+    failArchive: false,
+    failFollow: false,
+    failTitles: false,
+    services: {},
+  };
+  host.services = {
+    sessionQuery: {
+      readTitleSnapshots: async (ids: string[]) => {
+        host.calls.push("readTitleSnapshots");
+        if (host.failTitles) throw new Error("title store down at C:\\secret\\path");
+        return ids.map((id) =>
+          host.titles.has(id)
+            ? { sessionId: id, status: "fulfilled", value: { title: { title: host.titles.get(id), updatedAt: Date.parse("2026-12-10T08:00:00Z") } } }
+            : { sessionId: id, status: "rejected", reason: "none" }
+        );
+      },
+      listSessions: async () => [],
+    },
+    workspaceController: {
+      archiveSession: async ({ sessionId }: { sessionId: string }) => {
+        host.calls.push(`archive:${sessionId}`);
+        if (host.failArchive) throw new Error("boom");
+        host.archived.add(sessionId);
+        return { archivedSessionIds: [...host.archived] };
+      },
+      unarchiveSession: async ({ sessionId }: { sessionId: string }) => {
+        host.calls.push(`unarchive:${sessionId}`);
+        if (host.failArchive) throw new Error("boom");
+        host.archived.delete(sessionId);
+        return { archivedSessionIds: [...host.archived] };
+      },
+      follow: (_signal?: AbortSignal) => {
+        host.calls.push("follow");
+        if (host.failFollow) throw new Error("follow unavailable");
+        return (async function* () {
+          yield { type: "baseline", value: { items: [], archivedSessionIds: [...host.archived], pinnedSessionIds: [] } };
+          await new Promise(() => {}); // never ends: the adapter must stop after the first frame
+        })();
+      },
+    },
+  };
+  return host;
+}
+
+interface Fx {
+  root: string;
+  identitiesDir: string;
+  stateDir: string;
+  service: IdentityRpcService;
+  host: FakeHost;
+}
+
+function fixture(opts: { services?: () => HostSessionServices; noAdapter?: boolean } = {}): Fx {
+  const root = makeTempDir("ai-d33-");
+  const identitiesDir = path.join(root, "identities");
+  const stateDir = path.join(root, "state");
+  writeId(identitiesDir, "alpha", "远");
+  writeId(identitiesDir, "beta", "青岚");
+  const host = fakeHost();
+  const agents = new Map<string, unknown>([["s1", { id: "s1" }]]);
+  const hostSessions = opts.noAdapter
+    ? undefined
+    : new HostSessionsAdapter({ getServices: opts.services ?? (() => host.services), timeoutMs: 400 });
+  const service = new IdentityRpcService({
+    config: { identitiesDir, stateDir, identityByWorkspace: { [root]: "alpha" } },
+    getAgent: (id) => agents.get(id),
+    resolveWorkspace: {
+      mapped: () => true,
+      match: () => "alpha",
+      fallbackSlug: () => null,
+      ensure: async () => root,
+    },
+    warn: () => {},
+    ...(hostSessions ? { hostSessions } : {}),
+  });
+  return { root, identitiesDir, stateDir, service, host };
+}
+
+function bind(fx: Fx, sessionId: string, slug: "alpha" | "beta", anchorId: string | null = null): void {
+  const dir = path.join(fx.identitiesDir, slug);
+  const cfg = JSON.parse(fs.readFileSync(path.join(dir, "identity.json"), "utf8"));
+  bindValidatedChoice(fx.stateDir, sessionId, {
+    mode: "identity" as const,
+    source: "explicit" as const,
+    identityId: slug,
+    identityUid: cfg.uid as string,
+    identityDir: dir,
+    cfg,
+    personaDigest: "d",
+    personaPack: "default",
+    anchorId,
+  } as never);
+}
+
+const SIGNAL = new AbortController().signal;
+async function call<T = ClientState>(fx: Fx, endpoint: string, payload: unknown): Promise<RpcResult<T>> {
+  return (await fx.service.call(endpoint, payload, SIGNAL)) as RpcResult<T>;
+}
+function ok<T>(res: RpcResult<T>): T {
+  assert.equal(res.ok, true, res.ok ? "" : `unexpected failure ${res.error.code}: ${res.error.message}`);
+  return (res as { ok: true; value: T }).value;
+}
+function anchor(st: ClientState, id: string): ClientAnchor {
+  const a = st.anchors.find((x) => x.anchorId === id);
+  assert.ok(a, `anchor ${id} missing`);
+  return a!;
+}
+function lockFiles(fx: Fx): Record<string, string> {
+  const dir = path.join(fx.stateDir, "sessions");
+  const out: Record<string, string> = {};
+  for (const n of fs.existsSync(dir) ? fs.readdirSync(dir) : []) out[n] = fs.readFileSync(path.join(dir, n), "utf8");
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Client loader (pure list model)
+// ---------------------------------------------------------------------------
+
+const CLIENT_PATH = fileURLToPath(new URL("../../client/client.js", import.meta.url));
+interface ModelHooks {
+  buildAnchorModel(
+    anchors: unknown[],
+    opts: { query?: string; includeArchived?: boolean }
+  ): { groups: Array<{ key: string; title: string; rows: Array<{ anchorId: string }> }>; count: number; hidden: number; searching: boolean };
+  anchorSuccessorText(a: unknown): string;
+}
+function loadModel(): ModelHooks {
+  const React = {
+    createElement: () => ({}),
+    useState: (i: unknown) => [i, () => {}],
+    useRef: (i: unknown) => ({ current: i }),
+    useCallback: (f: unknown) => f,
+    useEffect: () => {},
+  };
+  let captured: { factory?: (req: (id: string) => unknown) => unknown } | null = null;
+  vm.runInNewContext(fs.readFileSync(CLIENT_PATH, "utf8"), {
+    console,
+    window: { __ModuleLoader__: { load: (spec: never) => { captured = spec; } } },
+  });
+  const mod = captured!.factory!((id) => {
+    if (id === "react") return React;
+    throw new Error(id);
+  }) as { __test: ModelHooks };
+  return mod.__test;
+}
+const M = loadModel();
+const plain = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+
+function row(over: Partial<ClientAnchor> & { anchorId: string }): ClientAnchor {
+  return {
+    identityId: "alpha",
+    identityName: "远",
+    identityKnown: true,
+    time: "2026-12-01T00:00:00.000Z",
+    shortId: over.anchorId.slice(0, 8),
+    label: over.anchorId,
+    title: null,
+    status: "ok",
+    reason: null,
+    archived: false,
+    lastActive: "2026-12-01T00:00:00.000Z",
+    successors: [],
+    ...over,
+  } as ClientAnchor;
+}
+
+// ---------------------------------------------------------------------------
+// Client model: filter / search / group / sort
+// ---------------------------------------------------------------------------
+
+test("d33 model: default hides archived and unavailable rows; the checkbox shows them; unknown archive state is not hidden", () => {
+  const rows = [
+    row({ anchorId: "a-live" }),
+    row({ anchorId: "a-archived", archived: true }),
+    row({ anchorId: "a-stale", status: "stale", identityKnown: false, identityName: null }),
+    row({ anchorId: "a-unknown", archived: null }),
+  ];
+  const def = plain(M.buildAnchorModel(rows, {}));
+  const ids = def.groups.flatMap((g) => g.rows.map((r) => r.anchorId)).sort();
+  assert.deepEqual(ids, ["a-live", "a-unknown"]);
+  assert.equal(def.hidden, 2);
+  const all = plain(M.buildAnchorModel(rows, { includeArchived: true }));
+  assert.equal(all.count, 4);
+  assert.equal(all.hidden, 0);
+});
+
+test("d33 model: search matches title substring (case-insensitive), id prefix >=4 chars, full id; no match gives empty; query is not a regex", () => {
+  const rows = [
+    row({ anchorId: "session-0e81b27c-aaaa", title: "Alpha 设计讨论" }),
+    row({ anchorId: "session-9f00ffee-bbbb", title: "周报 (v2)" }),
+    row({ anchorId: "xyz", title: null }),
+  ];
+  const ids = (q: string) => plain(M.buildAnchorModel(rows, { query: q })).groups.flatMap((g) => g.rows.map((r) => r.anchorId));
+  assert.deepEqual(ids("alpha"), ["session-0e81b27c-aaaa"]);
+  assert.deepEqual(ids("设计"), ["session-0e81b27c-aaaa"]);
+  assert.deepEqual(ids("session-0e81"), ["session-0e81b27c-aaaa"]);
+  assert.deepEqual(ids("sess"), ["session-0e81b27c-aaaa", "session-9f00ffee-bbbb"].sort());
+  assert.deepEqual(ids("ses"), [], "3-char id prefixes are too short to match ids");
+  assert.deepEqual(ids("xyz"), ["xyz"], "a full id matches regardless of length");
+  assert.deepEqual(ids("(v2)"), ["session-9f00ffee-bbbb"], "regex metacharacters are literal");
+  assert.deepEqual(ids(".*"), []);
+  const none = plain(M.buildAnchorModel(rows, { query: "没有这个" }));
+  assert.equal(none.count, 0);
+  assert.equal(none.searching, true);
+});
+
+test("d33 model: a non-empty search crosses archived / unavailable rows", () => {
+  const rows = [row({ anchorId: "old-archived", title: "旧事", archived: true })];
+  assert.equal(M.buildAnchorModel(rows, {}).count, 0);
+  assert.equal(M.buildAnchorModel(rows, { query: "旧事" }).count, 1);
+});
+
+test("d33 model: groups by identity (title = name + count), rows by lastActive desc, unavailable identity last-seen group", () => {
+  const rows = [
+    row({ anchorId: "alpha-1", lastActive: "2026-12-02T00:00:00.000Z" }),
+    row({ anchorId: "beta-1", identityId: "beta", identityName: "青岚", lastActive: "2026-12-05T00:00:00.000Z" }),
+    row({ anchorId: "alpha-2", lastActive: "2026-12-04T00:00:00.000Z" }),
+    row({ anchorId: "gone-1", identityId: "ghost", identityName: null, identityKnown: false, status: "stale", lastActive: "2026-12-03T00:00:00.000Z" }),
+  ];
+  const m = plain(M.buildAnchorModel(rows, { includeArchived: true }));
+  assert.deepEqual(m.groups.map((g) => g.title), ["青岚 · 1", "远 · 2", "身份不可用 · 1"]);
+  assert.deepEqual(m.groups[1]!.rows.map((r) => r.anchorId), ["alpha-2", "alpha-1"]);
+});
+
+test("d33 model: successor text lists every successor", () => {
+  const a = row({
+    anchorId: "A",
+    successors: [
+      { sessionId: "B", shortId: "B", title: "续作 B", archived: false },
+      { sessionId: "C", shortId: "session-…", title: null, archived: false },
+    ],
+  });
+  assert.equal(M.anchorSuccessorText(a), "由 续作 B、session-… 接续");
+  assert.equal(M.anchorSuccessorText(row({ anchorId: "Z" })), "");
+});
+
+// ---------------------------------------------------------------------------
+// RPC: state enrichment
+// ---------------------------------------------------------------------------
+
+test("d33 rpc: state carries titles, archived flags, lastActive; archived A hides behind live successor B", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  bind(fx, "session-B-bbbbbbbb", "alpha", "session-A-aaaaaaaa");
+  fx.host.titles.set("session-A-aaaaaaaa", "A 对话");
+  fx.host.titles.set("session-B-bbbbbbbb", "B 续作");
+  fx.host.archived.add("session-A-aaaaaaaa");
+  const st = ok(await call(fx, "state", { sessionId: "s1" }));
+  const a = anchor(st, "session-A-aaaaaaaa");
+  assert.equal(a.title, "A 对话");
+  assert.equal(a.archived, true);
+  assert.equal(a.lastActive, "2026-12-10T08:00:00.000Z");
+  assert.deepEqual(a.successors.map((s) => [s.sessionId, s.title, s.archived]), [["session-B-bbbbbbbb", "B 续作", false]]);
+  assert.equal(anchor(st, "session-B-bbbbbbbb").archived, false);
+  assert.equal(st.anchorHost.archiveKnown, true);
+  assert.equal(st.anchorHost.archiveSupported, true);
+});
+
+test("d33 rpc: A -> B and A -> C: both successors listed; archived successors are dropped", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  bind(fx, "session-B-bbbbbbbb", "alpha", "session-A-aaaaaaaa");
+  bind(fx, "session-C-cccccccc", "alpha", "session-A-aaaaaaaa");
+  let st = ok(await call(fx, "state", { sessionId: "s1" }));
+  assert.deepEqual(anchor(st, "session-A-aaaaaaaa").successors.map((s) => s.sessionId), ["session-B-bbbbbbbb", "session-C-cccccccc"]);
+  fx.host.archived.add("session-C-cccccccc");
+  st = ok(await call(fx, "state", { sessionId: "s1" }));
+  assert.deepEqual(anchor(st, "session-A-aaaaaaaa").successors.map((s) => s.sessionId), ["session-B-bbbbbbbb"]);
+});
+
+test("d33 rpc: deleted identity row stays visible with reason, status stale and no successor guess", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-X-xxxxxxxx", "beta");
+  fs.rmSync(path.join(fx.identitiesDir, "beta"), { recursive: true, force: true });
+  const st = ok(await call(fx, "state", { sessionId: "s1" }));
+  const a = anchor(st, "session-X-xxxxxxxx");
+  assert.equal(a.status, "stale");
+  assert.equal(a.identityKnown, false);
+  assert.equal(a.reason?.code, "ANCHOR_IDENTITY_MISSING");
+  const model = plain(M.buildAnchorModel(st.anchors, { includeArchived: true }));
+  assert.equal(model.groups[0]!.title, "身份不可用 · 1");
+  assert.equal(M.buildAnchorModel(st.anchors, {}).count, 0, "hidden by default");
+});
+
+test("d33 spike degradation: no Host adapter / missing services / failing reads -> archived null (never false), title null, no throw", async (t) => {
+  const none = fixture({ noAdapter: true });
+  t.after(() => rmrf(none.root));
+  bind(none, "session-A-aaaaaaaa", "alpha");
+  let st = ok(await call(none, "state", { sessionId: "s1" }));
+  assert.equal(anchor(st, "session-A-aaaaaaaa").archived, null);
+  assert.equal(st.anchorHost.archiveSupported, false);
+  assert.equal(st.anchorHost.archiveKnown, false);
+
+  const missing = fixture({ services: () => ({}) });
+  t.after(() => rmrf(missing.root));
+  bind(missing, "session-A-aaaaaaaa", "alpha");
+  st = ok(await call(missing, "state", { sessionId: "s1" }));
+  assert.equal(anchor(st, "session-A-aaaaaaaa").archived, null);
+  assert.equal(anchor(st, "session-A-aaaaaaaa").lastActive, anchor(st, "session-A-aaaaaaaa").time);
+  assert.equal(M.buildAnchorModel(st.anchors, {}).count, 1, "unknown archive state is not hidden");
+
+  const broken = fixture();
+  t.after(() => rmrf(broken.root));
+  bind(broken, "session-A-aaaaaaaa", "alpha");
+  broken.host.failTitles = true;
+  broken.host.failFollow = true;
+  st = ok(await call(broken, "state", { sessionId: "s1" }));
+  const a = anchor(st, "session-A-aaaaaaaa");
+  assert.equal(a.title, null);
+  assert.equal(a.archived, null);
+  assert.ok(st.anchorHost.warnings.length >= 1);
+  assert.ok(!JSON.stringify(st.anchorHost.warnings).includes("secret"), "warnings carry no raw error text / paths");
+});
+
+test("d33 spike degradation: a hanging Host read times out instead of blocking state", async (t) => {
+  const fx = fixture({
+    services: () => ({
+      sessionQuery: { readTitleSnapshots: () => new Promise(() => {}) },
+      workspaceController: { follow: () => (async function* () { await new Promise(() => {}); })() },
+    }),
+  });
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  const started = Date.now();
+  const st = ok(await call(fx, "state", { sessionId: "s1" }));
+  assert.ok(Date.now() - started < 3000);
+  assert.equal(anchor(st, "session-A-aaaaaaaa").archived, null);
+});
+
+// ---------------------------------------------------------------------------
+// RPC: archive / unarchive
+// ---------------------------------------------------------------------------
+
+test("d33 rpc: archiveAnchor / unarchiveAnchor go through the Host, return fresh state and never touch locks", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  bind(fx, "session-B-bbbbbbbb", "alpha");
+  const before = lockFiles(fx);
+  const st = ok(await call(fx, "archiveAnchor", { sessionId: "s1", anchorId: "session-A-aaaaaaaa" }));
+  assert.equal(anchor(st, "session-A-aaaaaaaa").archived, true);
+  assert.equal(anchor(st, "session-B-bbbbbbbb").archived, false);
+  assert.deepEqual([...fx.host.archived], ["session-A-aaaaaaaa"]);
+  assert.deepEqual(fx.host.calls.filter((c) => c.startsWith("archive")), ["archive:session-A-aaaaaaaa"]);
+  const st2 = ok(await call(fx, "unarchiveAnchor", { sessionId: "s1", anchorId: "session-A-aaaaaaaa" }));
+  assert.equal(anchor(st2, "session-A-aaaaaaaa").archived, false);
+  assert.equal(fx.host.archived.size, 0);
+  assert.deepEqual(lockFiles(fx), before, "session locks are untouched");
+  assert.equal(listRecentAnchors({ stateDir: fx.stateDir, identitiesDir: fx.identitiesDir }).length, 2);
+});
+
+test("d33 rpc: archive parameter validation (unknown session, bad anchor, not in lock set, self, extra keys)", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  const bad = async (payload: unknown, code: string) => {
+    const r = await call(fx, "archiveAnchor", payload);
+    assert.equal(r.ok, false);
+    assert.equal((r as { ok: false; error: { code: string } }).error.code, code);
+  };
+  await bad({ sessionId: "nope", anchorId: "session-A-aaaaaaaa" }, "INVALID_ARGS");
+  await bad({ sessionId: "s1" }, "INVALID_ARGS");
+  await bad({ sessionId: "s1", anchorId: "" }, "INVALID_ARGS");
+  await bad({ sessionId: "s1", anchorId: 7 }, "INVALID_ARGS");
+  await bad({ sessionId: "s1", anchorId: "session-A-aaaaaaaa", extra: 1 }, "INVALID_ARGS");
+  await bad({ sessionId: "s1", anchorId: "s1" }, "INVALID_ARGS");
+  await bad({ sessionId: "s1", anchorId: "session-not-bound" }, "ANCHOR_UNAVAILABLE");
+  assert.deepEqual(fx.host.calls.filter((c) => c.startsWith("archive")), [], "no Host write on rejected requests");
+});
+
+test("d33 rpc: Host write failure or missing service -> typed error, no state change, locks untouched", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  const before = lockFiles(fx);
+  fx.host.failArchive = true;
+  const failed = await call(fx, "archiveAnchor", { sessionId: "s1", anchorId: "session-A-aaaaaaaa" });
+  assert.equal(failed.ok, false);
+  assert.equal((failed as { ok: false; error: { code: string; message: string } }).error.code, "ARCHIVE_FAILED");
+  assert.ok(!(failed as { ok: false; error: { message: string } }).error.message.includes("boom"));
+  assert.equal(fx.host.archived.size, 0);
+
+  const nosvc = fixture({ services: () => ({}) });
+  t.after(() => rmrf(nosvc.root));
+  bind(nosvc, "session-A-aaaaaaaa", "alpha");
+  const r = await call(nosvc, "archiveAnchor", { sessionId: "s1", anchorId: "session-A-aaaaaaaa" });
+  assert.equal(r.ok, false);
+  assert.equal((r as { ok: false; error: { code: string } }).error.code, "ARCHIVE_UNAVAILABLE");
+
+  const noadapter = fixture({ noAdapter: true });
+  t.after(() => rmrf(noadapter.root));
+  bind(noadapter, "session-A-aaaaaaaa", "alpha");
+  const r2 = await call(noadapter, "unarchiveAnchor", { sessionId: "s1", anchorId: "session-A-aaaaaaaa" });
+  assert.equal((r2 as { ok: false; error: { code: string } }).error.code, "ARCHIVE_UNAVAILABLE");
+  assert.deepEqual(lockFiles(fx), before);
+});
+
+test("d33 choice: listRecentAnchors keeps old fields and derives successor_ids live", (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  bind(fx, "session-B-bbbbbbbb", "alpha", "session-A-aaaaaaaa");
+  const list = listRecentAnchors({ stateDir: fx.stateDir, identitiesDir: fx.identitiesDir });
+  const a = list.find((x) => x.anchor_id === "session-A-aaaaaaaa")!;
+  assert.equal(a.status, "ok");
+  assert.equal(a.title, null);
+  assert.deepEqual(a.successor_ids, ["session-B-bbbbbbbb"]);
+  assert.deepEqual(list.find((x) => x.anchor_id === "session-B-bbbbbbbb")!.successor_ids, []);
+});

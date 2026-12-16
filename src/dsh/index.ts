@@ -25,6 +25,7 @@ import {
 import { recallForWake } from "../provider/index.js";
 import type { WakeResult } from "../types.js";
 import { IdentityRpcService, mountIdentityRpc } from "./identity-rpc.js";
+import { HostSessionsAdapter } from "./host-sessions.js";
 
 /**
  * DSH host adapter (v0.2.0).
@@ -88,6 +89,10 @@ export interface HostContextLike {
   inject?(services: string[], callback: (sub: any) => unknown): unknown;
   /** DSH agent registry (`ctx.agents.get(sessionId)`); optional in tests. */
   agents?: { get(id: string): unknown };
+  /** v0.4.2: optional Host services for the "接续旧对话" list (all tolerated missing). */
+  sessionQuery?: unknown;
+  workspaceController?: unknown;
+  get?(name: string): unknown;
 }
 
 export interface AgentLike {
@@ -1437,6 +1442,21 @@ export function apply(
           },
         },
         warn: (message) => console.warn(`${LOG_PREFIX} ${message}`),
+        hostSessions: new HostSessionsAdapter({
+          getServices: () => {
+            const pick = (name: "sessionQuery" | "workspaceController"): any => {
+              try {
+                const direct = (ctx as any)[name];
+                if (direct) return direct;
+                return typeof ctx.get === "function" ? ctx.get(name) : undefined;
+              } catch {
+                return undefined;
+              }
+            };
+            return { sessionQuery: pick("sessionQuery"), workspaceController: pick("workspaceController") };
+          },
+          warn: (message) => console.warn(`${LOG_PREFIX} ${message}`),
+        }),
       });
       ctx.inject(["connection", "webServer"], (sub: any) => {
         try {

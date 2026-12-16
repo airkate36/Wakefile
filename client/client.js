@@ -60,6 +60,80 @@
           return chars.length ? chars[0].toUpperCase() : '?'
         }
 
+        // ------------------------------------------------------------------
+        // v0.4.2: "接续旧对话" list model (pure; exported through __test).
+        // ------------------------------------------------------------------
+        var ANCHOR_UNAVAILABLE_GROUP = '__unavailable__'
+
+        function anchorTimeValue(a) {
+          var t = a && typeof a.lastActive === 'string' && a.lastActive ? Date.parse(a.lastActive) : NaN
+          if (isNaN(t)) t = a && typeof a.time === 'string' ? Date.parse(a.time) : NaN
+          return isNaN(t) ? 0 : t
+        }
+
+        function anchorUnavailable(a) {
+          return !!a && (a.status !== 'ok' || a.identityKnown === false)
+        }
+
+        // Plain substring / prefix matching only (the query is never a RegExp).
+        function anchorMatches(a, query) {
+          var q = String(query || '').trim().toLowerCase()
+          if (!q) return true
+          var title = String(a.title || '').toLowerCase()
+          if (title.indexOf(q) !== -1) return true
+          var id = String(a.anchorId || '').toLowerCase()
+          if (id === q) return true
+          return q.length >= 4 && id.indexOf(q) === 0
+        }
+
+        function buildAnchorModel(anchors, opts) {
+          var query = opts && typeof opts.query === 'string' ? opts.query.trim() : ''
+          var searching = query.length > 0
+          // A non-empty search deliberately crosses archived / unavailable rows.
+          var showAll = !!(opts && opts.includeArchived) || searching
+          var list = Array.isArray(anchors) ? anchors : []
+          var hidden = 0
+          var rows = []
+          for (var i = 0; i < list.length; i++) {
+            var a = list[i]
+            if (!anchorMatches(a, query)) continue
+            // archived === null means "unknown": never treated as archived.
+            if (!showAll && (a.archived === true || anchorUnavailable(a))) {
+              hidden++
+              continue
+            }
+            rows.push(a)
+          }
+          rows.sort(function (x, y) {
+            var d = anchorTimeValue(y) - anchorTimeValue(x)
+            if (d !== 0) return d
+            return String(x.anchorId) < String(y.anchorId) ? -1 : 1
+          })
+          var groups = []
+          var byKey = {}
+          for (var j = 0; j < rows.length; j++) {
+            var r = rows[j]
+            var key = r.identityKnown === false || !r.identityName ? ANCHOR_UNAVAILABLE_GROUP : String(r.identityId)
+            if (!byKey[key]) {
+              byKey[key] = { key: key, name: key === ANCHOR_UNAVAILABLE_GROUP ? '身份不可用' : String(r.identityName), rows: [] }
+              groups.push(byKey[key])
+            }
+            byKey[key].rows.push(r)
+          }
+          for (var g = 0; g < groups.length; g++) {
+            groups[g].title = groups[g].name + ' · ' + groups[g].rows.length
+          }
+          return { groups: groups, count: rows.length, hidden: hidden, searching: searching, query: query }
+        }
+
+        function anchorSuccessorText(a) {
+          var succ = a && Array.isArray(a.successors) ? a.successors : []
+          if (!succ.length) return ''
+          var parts = []
+          for (var i = 0; i < succ.length; i++) parts.push(succ[i].title || succ[i].shortId || succ[i].sessionId)
+          return '由 ' + parts.join('、') + ' 接续'
+        }
+
         function pad2(n) {
           return n < 10 ? '0' + n : '' + n
         }
@@ -442,6 +516,15 @@
           '.ai-idp-anchor-meta{display:flex;align-items:center;gap:6px;margin-top:4px;color:#71869a;font-size:9.5px;min-width:0}',
           '.ai-idp-mini{display:inline-flex;align-items:center;height:16px;padding:0 5px;border-radius:4px;background:rgba(108,151,214,.09);color:#8eacd0;white-space:nowrap}',
           '.ai-idp-anchor-reason{margin-top:4px;color:#a98a8a;font-size:9.5px;line-height:1.45}',
+          '.ai-idp-anchor-tools{display:flex;flex-direction:column;gap:6px;padding:4px 8px 8px}',
+          '.ai-idp-anchor-check{display:flex;align-items:center;gap:6px;color:#71869a;font-size:10px}',
+          '.ai-idp-anchor-group-title{padding:6px 10px 2px;color:#8eacd0;font-size:10px;letter-spacing:.02em}',
+          '.ai-idp-anchor-row{position:relative}',
+          '.ai-idp-anchor-row.is-archived .ai-idp-anchor-title{opacity:.72}',
+          '.ai-idp-anchor-more{position:absolute;top:6px;right:34px;min-width:22px;height:20px;border:0;border-radius:5px;background:transparent;color:#8eacd0;cursor:pointer;font:inherit}',
+          '.ai-idp-anchor-more:focus-visible{outline:2px solid rgba(126,166,229,.6)}',
+          '.ai-idp-anchor-menu{display:flex;flex-wrap:wrap;gap:6px;padding:4px 10px 8px 46px}',
+          '.ai-idp-anchor-toast{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
           '.ai-idp-form{padding:2px 15px 14px;margin:0}',
           '.ai-idp-field{display:block;margin-top:11px}',
           '.ai-idp-field-label{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;color:#91a2b2;font-size:10.5px}',
@@ -584,6 +667,10 @@
           var packFormState = useState({ mode: 'create', slug: '', name: '', description: '', blocks: [{ file: '00-main.md', text: '' }], error: null, busy: false, loading: false })
           var packForm = packFormState[0]
           var setPackForm = packFormState[1]
+          // v0.4.2: 接续旧对话列表 UI state (search / archived filter / row menu / toast).
+          var anchorUiState = useState({ query: '', includeArchived: false, menuFor: null, busyId: null, error: null, toast: null })
+          var anchorState = anchorUiState[0]
+          var setAnchorState = anchorUiState[1]
 
           var mountedRef = useRef(true)
           var abortRef = useRef(null)
@@ -1139,6 +1226,185 @@
                 setUi(function (u) { return Object.assign({}, u, { busy: null }) })
               }
             })
+          }
+
+          // v0.4.2: anchor list body (search, group, archive filter, row menu).
+          function setAnchorUi(patch) {
+            setAnchorState(function (s) { return Object.assign({}, s, patch) })
+          }
+
+          function copyAnchorId(anchorId) {
+            var done = function (text) { setAnchorUi({ menuFor: null, toast: { text: text, undo: null }, error: null }) }
+            try {
+              if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                navigator.clipboard.writeText(anchorId).then(function () { done('已复制会话 ID') }, function () { done('复制失败，请手动选择') })
+                return
+              }
+            } catch (ignoredCopy) { /* fall through */ }
+            done('当前环境不支持复制')
+          }
+
+          function archiveAnchorRow(anchorId, archive) {
+            if (anchorState.busyId || ui.busy || sending || !sessionId) return
+            setAnchorUi({ busyId: anchorId, menuFor: null, error: null, toast: null })
+            var payload = { sessionId: sessionId, anchorId: anchorId }
+            var req
+            if (archive) req = rpcCall(rpc, 'archiveAnchor', payload)
+            else req = rpcCall(rpc, 'unarchiveAnchor', payload)
+            req.then(function (res) {
+              if (!mountedRef.current) return
+              if (res.ok) {
+                setSnap({ status: 'ready', data: res.value, error: null })
+                setAnchorUi({ busyId: null, toast: { text: archive ? '已归档旧对话' : '已撤销归档', undo: { anchorId: anchorId, archive: !archive } } })
+              } else if (!res.aborted) {
+                setAnchorUi({ busyId: null, error: res.error })
+              } else {
+                setAnchorUi({ busyId: null })
+              }
+            })
+          }
+
+          function renderAnchorBody(data, busy) {
+            var anchors = data.anchors || []
+            var host = data.anchorHost || { archiveSupported: false, archiveKnown: false, warnings: [] }
+            var model = buildAnchorModel(anchors, { query: anchorState.query, includeArchived: anchorState.includeArchived })
+            var curA = currentChecked(data)
+            var items = []
+            items.push(h('div', { key: 'anchor-tools', className: 'ai-idp-anchor-tools' },
+              h('input', {
+                className: 'ai-idp-input',
+                name: 'anchor-search',
+                type: 'search',
+                autoComplete: 'off',
+                spellCheck: 'false',
+                placeholder: '搜索标题，或输入会话 ID 前缀（≥4 位）',
+                'aria-label': '搜索旧对话',
+                value: anchorState.query,
+                onChange: function (e) { setAnchorUi({ query: e && e.target ? String(e.target.value) : '' }) },
+              }),
+              h('label', { className: 'ai-idp-anchor-check' },
+                h('input', {
+                  type: 'checkbox',
+                  name: 'anchor-include-archived',
+                  checked: !!anchorState.includeArchived,
+                  onChange: function (e) { setAnchorUi({ includeArchived: !!(e && e.target && e.target.checked) }) },
+                }),
+                h('span', {}, '含已归档 / 不可用')
+              )
+            ))
+            if (anchorState.error) {
+              items.push(h(AlertBlock, { key: 'anchor-error', error: anchorState.error, allowRetry: false, busy: false }))
+            }
+            if (anchorState.toast) {
+              items.push(h('div', { key: 'anchor-toast', className: 'ai-idp-saved ai-idp-anchor-toast', role: 'status', 'aria-live': 'polite' },
+                h('span', {}, anchorState.toast.text),
+                anchorState.toast.undo
+                  ? h('button', { type: 'button', className: 'ai-idp-retry', onClick: function () { archiveAnchorRow(anchorState.toast.undo.anchorId, anchorState.toast.undo.archive) } }, '撤销')
+                  : null,
+                h('button', { type: 'button', className: 'ai-idp-retry', 'aria-label': '关闭提示', onClick: function () { setAnchorUi({ toast: null }) } }, '×')
+              ))
+            }
+            if (host.warnings && host.warnings.length && !host.archiveKnown) {
+              items.push(h('div', { key: 'anchor-degraded', className: 'ai-idp-anchor-reason', role: 'note' }, '宿主会话信息不完整：部分标题 / 归档状态不可用，不会按已归档处理。'))
+            }
+            if (!model.count) {
+              var emptyText = model.searching
+                ? '没有匹配的旧对话'
+                : anchors.length
+                  ? '没有可接续的旧对话（已隐藏 ' + model.hidden + ' 条已归档或不可用）。勾选“含已归档 / 不可用”可查看。'
+                  : '暂无已绑定旧会话'
+              items.push(h('div', { key: 'anchor-empty', className: 'ai-idp-empty', role: 'status' }, emptyText))
+            }
+            for (var gi = 0; gi < model.groups.length; gi++) {
+              var group = model.groups[gi]
+              var rowEls = group.rows.map(function (a) {
+                var stale = anchorUnavailable(a)
+                var name = a.identityName || a.identityId || '未知身份'
+                var title = a.title || a.label || a.shortId || a.anchorId
+                var reasonText = '锚点不可用'
+                if (a.reason && a.reason.code === 'ANCHOR_IDENTITY_MISSING') reasonText = '原身份已删除'
+                else if (a.reason && a.reason.code === 'ANCHOR_IDENTITY_CONFLICT') reasonText = '接续身份冲突'
+                else if (!a.identityKnown) reasonText = '原身份已删除'
+                var checked = !stale && curA.kind === 'anchor' && curA.anchorId === a.anchorId
+                var menuOpen = anchorState.menuFor === a.anchorId
+                var rowBusy = anchorState.busyId === a.anchorId
+                var succText = anchorSuccessorText(a)
+                return h(
+                  'div',
+                  { key: 'anchor-' + a.anchorId, className: 'ai-idp-anchor-row' + (a.archived === true ? ' is-archived' : '') },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      role: 'menuitemradio',
+                      'aria-checked': checked ? 'true' : 'false',
+                      'aria-disabled': stale || busy || sending || rowBusy ? 'true' : undefined,
+                      disabled: stale || busy || sending || rowBusy,
+                      className: 'ai-idp-item ai-idp-anchor',
+                      onClick: stale
+                        ? undefined
+                        : function () {
+                            selectChoice({ mode: 'identity', identityId: a.identityId, anchorId: a.anchorId }, '已接续旧对话的身份：' + name)
+                          },
+                    },
+                    h('span', { className: 'ai-idp-avatar', 'aria-hidden': 'true' }, firstChar(name)),
+                    h(
+                      'span',
+                      { className: 'ai-idp-body' },
+                      h(
+                        'span',
+                        { className: 'ai-idp-line' },
+                        h('span', { className: 'ai-idp-item-title ai-idp-anchor-title' }, title),
+                        a.lastActive || a.time ? h('time', { className: 'ai-idp-anchor-time', dateTime: a.lastActive || a.time }, formatTime(a.lastActive || a.time)) : null
+                      ),
+                      h(
+                        'span',
+                        { className: 'ai-idp-anchor-meta' },
+                        h('span', { className: 'ai-idp-mini' }, name),
+                        a.archived === true ? h('span', { className: 'ai-idp-tag' }, '已归档') : null,
+                        h('span', {}, stale ? reasonText : '身份锚点可用')
+                      ),
+                      a.archived === true || stale ? h('span', { className: 'ai-idp-anchor-reason' }, '原身份：' + name + (succText ? ' · ' + succText : '')) : succText ? h('span', { className: 'ai-idp-anchor-reason' }, succText) : null,
+                      stale && a.reason && a.reason.message
+                        ? h('span', { className: 'ai-idp-anchor-reason' }, String(a.reason.message))
+                        : stale
+                          ? h('span', { className: 'ai-idp-anchor-reason' }, '这条旧对话的锚点已不可用，无法接续。')
+                          : null,
+                      !stale && a.anchorId ? h('span', { className: 'ai-idp-anchor-reason' }, '锚点 ' + String(a.shortId || a.anchorId)) : null
+                    ),
+                    h(
+                      'span',
+                      { className: 'ai-idp-trail' },
+                      stale ? h('span', { className: 'ai-idp-tag is-warn' }, reasonText) : checked ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : h(Icon, { name: 'right', size: 13 })
+                    )
+                  ),
+                  h('button', {
+                    type: 'button',
+                    role: 'menuitem',
+                    className: 'ai-idp-anchor-more',
+                    'aria-label': '更多操作：' + title,
+                    'aria-haspopup': 'true',
+                    'aria-expanded': menuOpen ? 'true' : 'false',
+                    disabled: !!anchorState.busyId || busy || sending,
+                    onClick: function () { setAnchorUi({ menuFor: menuOpen ? null : a.anchorId }) },
+                  }, '…'),
+                  menuOpen
+                    ? h('div', { className: 'ai-idp-anchor-menu', role: 'group', 'aria-label': '旧对话操作' },
+                        h('button', { type: 'button', role: 'menuitem', className: 'ai-idp-retry', onClick: function () { copyAnchorId(a.anchorId) } }, '复制会话 ID'),
+                        host.archiveSupported
+                          ? a.archived === true
+                            ? h('button', { type: 'button', role: 'menuitem', className: 'ai-idp-retry', onClick: function () { archiveAnchorRow(a.anchorId, false) } }, '撤销归档')
+                            : h('button', { type: 'button', role: 'menuitem', className: 'ai-idp-retry', onClick: function () { archiveAnchorRow(a.anchorId, true) } }, '归档')
+                          : h('span', { className: 'ai-idp-anchor-reason' }, '当前宿主不支持归档')
+                      )
+                    : null
+                )
+              })
+              items.push(h('div', { key: 'anchor-group-' + group.key, className: 'ai-idp-anchor-group', role: 'group', 'aria-label': group.title },
+                h('div', { className: 'ai-idp-anchor-group-title' }, group.title),
+                rowEls))
+            }
+            return h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '可接续的旧对话' }, items)
           }
 
           function onPopKeyDown(e) {
@@ -1792,68 +2058,7 @@
                   ? h(AlertBlock, { error: snap.error, allowRetry: true, busy: busy, onRetry: function () { doFetch(true) } })
                   : h('div', { className: 'ai-idp-loading' }, '正在读取旧对话锚点…')
               } else if (data) {
-                var anchors = data.anchors || []
-                if (!anchors.length) {
-                  body = h('div', { className: 'ai-idp-empty', role: 'status' }, '暂无已绑定旧会话')
-                } else {
-                  var curA = currentChecked(data)
-                  var rows = anchors.map(function (a) {
-                    var stale = a.status !== 'ok' || a.identityKnown === false
-                    var name = a.identityName || a.identityId || '未知身份'
-                    var title = a.title || a.label || a.shortId || a.anchorId
-                    var reasonText = '锚点不可用'
-                    if (a.reason && a.reason.code === 'ANCHOR_IDENTITY_MISSING') reasonText = '原身份已删除'
-                    else if (a.reason && a.reason.code === 'ANCHOR_IDENTITY_CONFLICT') reasonText = '接续身份冲突'
-                    else if (!a.identityKnown) reasonText = '原身份已删除'
-                    var checked = !stale && curA.kind === 'anchor' && curA.anchorId === a.anchorId
-                    return h(
-                      'button',
-                      {
-                        key: 'anchor-' + a.anchorId,
-                        type: 'button',
-                        role: 'menuitemradio',
-                        'aria-checked': checked ? 'true' : 'false',
-                        'aria-disabled': stale || busy || sending ? 'true' : undefined,
-                        disabled: stale || busy || sending,
-                        className: 'ai-idp-item ai-idp-anchor',
-                        onClick: stale
-                          ? undefined
-                          : function () {
-                              selectChoice({ mode: 'identity', identityId: a.identityId, anchorId: a.anchorId }, '已接续旧对话的身份：' + name)
-                            },
-                      },
-                      h('span', { className: 'ai-idp-avatar', 'aria-hidden': 'true' }, firstChar(name)),
-                      h(
-                        'span',
-                        { className: 'ai-idp-body' },
-                        h(
-                          'span',
-                          { className: 'ai-idp-line' },
-                          h('span', { className: 'ai-idp-item-title ai-idp-anchor-title' }, title),
-                          a.time ? h('time', { className: 'ai-idp-anchor-time', dateTime: a.time }, formatTime(a.time)) : null
-                        ),
-                        h(
-                          'span',
-                          { className: 'ai-idp-anchor-meta' },
-                          h('span', { className: 'ai-idp-mini' }, name),
-                          h('span', {}, stale ? reasonText : '身份锚点可用')
-                        ),
-                        stale && a.reason && a.reason.message
-                          ? h('span', { className: 'ai-idp-anchor-reason' }, String(a.reason.message))
-                          : stale
-                            ? h('span', { className: 'ai-idp-anchor-reason' }, '这条旧对话的锚点已不可用，无法接续。')
-                            : null,
-                        !stale && a.anchorId ? h('span', { className: 'ai-idp-anchor-reason' }, '锚点 ' + String(a.shortId || a.anchorId)) : null
-                      ),
-                      h(
-                        'span',
-                        { className: 'ai-idp-trail' },
-                        stale ? h('span', { className: 'ai-idp-tag is-warn' }, reasonText) : checked ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : h(Icon, { name: 'right', size: 13 })
-                      )
-                    )
-                  })
-                  body = h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '可接续的旧对话' }, rows)
-                }
+                body = renderAnchorBody(data, busy)
               }
               footer = h(
                 'footer',
@@ -2381,6 +2586,9 @@
               workspaceBadge: workspaceBadge,
               defaultDescription: defaultDescription,
               currentChecked: currentChecked,
+              buildAnchorModel: buildAnchorModel,
+              anchorMatches: anchorMatches,
+              anchorSuccessorText: anchorSuccessorText,
               packDisplayName: packDisplayName,
               packSuffix: packSuffix,
               packsOfIdentity: packsOfIdentity,

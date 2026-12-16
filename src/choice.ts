@@ -749,6 +749,12 @@ export interface RecentAnchor {
   title: null;
   status: "ok" | "stale";
   reason?: { code: ErrorCode; message: string };
+  /**
+   * v0.4.2: ids of other sessions whose lock carries `anchor_id === anchor_id`
+   * (derived live from the lock files, never persisted). Archive state is a
+   * Host concern and is applied later by the DSH layer.
+   */
+  successor_ids: string[];
 }
 
 function shortSessionId(sessionId: string): string {
@@ -777,6 +783,7 @@ export function listRecentAnchors(input: {
   }
   const anchors: RecentAnchor[] = [];
   const seen = new Set<string>();
+  const successorMap = new Map<string, string[]>();
   for (const name of names) {
     if (!name.endsWith(".json")) continue;
     const p = path.join(dir, name);
@@ -789,6 +796,11 @@ export function listRecentAnchors(input: {
     if (!lock || lock.mode !== "identity") continue;
     if (seen.has(lock.session_id)) continue;
     seen.add(lock.session_id);
+    if (typeof lock.anchor_id === "string" && lock.anchor_id !== "" && lock.anchor_id !== lock.session_id) {
+      const list = successorMap.get(lock.anchor_id) ?? [];
+      list.push(lock.session_id);
+      successorMap.set(lock.anchor_id, list);
+    }
     const base: RecentAnchor = {
       anchor_id: lock.session_id,
       identity_id: lock.identity_id!,
@@ -797,6 +809,7 @@ export function listRecentAnchors(input: {
       label: `${shortSessionId(lock.session_id)} · ${lock.identity_id} · ${lock.bound_at}`,
       title: null,
       status: "ok",
+      successor_ids: [],
     };
     try {
       const dirOf = resolveIdentityDir(lock.identity_id!, input.identitiesDir);
@@ -820,6 +833,9 @@ export function listRecentAnchors(input: {
       };
     }
     anchors.push(base);
+  }
+  for (const a of anchors) {
+    a.successor_ids = (successorMap.get(a.anchor_id) ?? []).slice().sort();
   }
   anchors.sort((a, b) => (a.bound_at < b.bound_at ? 1 : a.bound_at > b.bound_at ? -1 : a.anchor_id < b.anchor_id ? -1 : 1));
   return input.limit !== undefined ? anchors.slice(0, Math.max(0, input.limit)) : anchors;
