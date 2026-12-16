@@ -1124,6 +1124,17 @@
               packForm.error,
               ui.notice,
               ui.formErr,
+              edit,
+              deleteUi,
+              prop,
+              anchorState,
+              packMgr.error,
+              packMgr.notice,
+              packMgr.confirming,
+              packForm.name,
+              packForm.description,
+              packForm.slug,
+              ui.creating,
             ]
           )
 
@@ -3057,7 +3068,7 @@
                     h(
                       'div',
                       { key: 'confirm', className: 'ai-idp-confirm', role: 'alertdialog', 'data-confirm': prop.confirming },
-                      h('div', { className: 'ai-idp-confirm-text' }, prop.confirming === 'accept' ? '确认接受？将写入「' + edit.name + '」的新定义版本（v' + (pd.currentVersion + 1) + '，作者：用户）。' : '确认拒绝？该提议将标记为已拒绝，身份定义不会改动。'),
+                      h('div', { className: 'ai-idp-confirm-text' }, prop.confirming === 'accept' ? '确认接受？将写入「' + edit.name + '」的新定义版本（v' + (pd.currentVersion + 1) + '，决定者：用户；版本作者仍记为提议者）。' : '确认拒绝？该提议将标记为已拒绝，身份定义不会改动。'),
                       h(
                         'div',
                         { className: 'ai-idp-trail' },
