@@ -637,11 +637,6 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
     const rendered = rest.map((s) => renderSection(s));
     const costs = rendered.map((r) => codePointLength(r));
     let remaining = available;
-    const warnDroppedAfter = (index: number): void => {
-      for (const later of rest.slice(index + 1)) {
-        warnings.push(`${later.kind.toUpperCase()}_OVER_BUDGET`);
-      }
-    };
     for (let i = 0; i < rest.length; i++) {
       const spec = rest[i]!;
       const cost = costs[i]!;
@@ -662,15 +657,15 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
         }
         appendTruncated(spec, remaining, true);
         warnings.push("DEFINITION_OVER_BUDGET");
-        warnDroppedAfter(i);
         return;
       }
       if (spec.kind === "handoff") {
         // Handoff alone does not fit in what is left: truncate it with the
         // existing marker; provider (if any) is dropped.
         appendTruncated(spec, remaining);
-        warnings.push("HANDOFF_OVER_BUDGET");
-        warnDroppedAfter(i);
+        if (rest.slice(i + 1).some((later) => later.kind === "anchor")) {
+          warnings.push("ANCHOR_OVER_BUDGET");
+        }
         return;
       }
       // Provider: fill whatever remains, possibly truncated.
@@ -680,8 +675,9 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
         return;
       }
       appendTruncated(spec, remaining);
-      warnings.push(`${spec.kind.toUpperCase()}_OVER_BUDGET`);
-      warnDroppedAfter(i);
+      if (rest.slice(i + 1).some((later) => later.kind === "anchor")) {
+        warnings.push("ANCHOR_OVER_BUDGET");
+      }
       return;
     }
   };
