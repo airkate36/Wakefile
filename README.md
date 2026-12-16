@@ -356,6 +356,7 @@ Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host �
 
 - **两个独立入口**：新会话头部的「身份」chip 只管身份 / 不启用 / 接续旧对话 / 新建身份，不再带「· 人格 xxx」后缀，菜单里也没有「人格包」行；旁边新增独立的「人格」chip（显示「人格 <包名>」，默认显示「默认人格」）。选择「不启用」、身份无效或发送中时人格 chip 置灰并给出原因；会话锁定后不再显示人格 chip，头部只剩只读的「身份 <名>」加 D3.1 的人格切换按钮。
 - **人格菜单**：说明「说话方式，随时可换，不改身份与记忆」；底部「管理人格包…」进入列表（默认包只读，自定义包有「编辑」，另有「＋ 新建人格包…」），再进入表单（slug / 名称 / 描述 / 若干积木块：文件名 + 内容，可上移 / 下移 / 删除 / 添加；显示字符数与预算）。保存失败时所有输入保留并显示错误；Esc 逐级返回。
+- **输入限制**：`name` 最长 120 字，`description` 最长 500 字，积木最多 32 块；slug 为 `[a-z0-9][a-z0-9-]{0,47}`，`default` 为保留名。
 - **新增 Host RPC**（channel `/agent-identity`，共 9 个端点）：`listPersonaPacks {sessionId, identityId}`、`getPersonaPack {sessionId, identityId, personaPack}`、`createPersonaPack` / `updatePersonaPack {sessionId, identityId, slug, name, description, blocks:[{file,text}]}`。写入成功返回 `{pack, list, state}`，Client 用它刷新列表与身份状态。`default` 包只读，更新不存在的包 / 创建已存在的包 / 非法文件名均返回结构化错误；写入只发生在 Host，Client 不碰文件。
 - 版本 `0.4.1`；单测见 `test/p4-d32-pack-write.test.ts` 与 `test/p3-client-persona.test.ts`（含 `d32 client` 用例）。尚未做真机手工演示。
 

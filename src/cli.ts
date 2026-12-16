@@ -43,7 +43,7 @@ Usage:
   agent-id define accept <id|path> <pid> [--note <text>] [--json]
   agent-id define reject <id|path> <pid> [--note <text>] [--json]
       review proposals; accept (the ONLY write point) applies via setDefinition; reject only records the decision
-  agent-id wake <id|path> [--session <sid>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug> (with --dry-run)]
+  agent-id wake <id|path> [--session <sid>] [--anchor <old-session-id>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug>]
   agent-id wake --anchor <old-session-id> [--session <sid>] [--dry-run] [--json]
   agent-id recall <id|path> [--session <sid>] [--anchor <sid>] "query"
   agent-id remember <id|path> [--session <sid>] [--identities-dir <dir>] [--state-dir <dir>] "text"
