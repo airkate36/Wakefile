@@ -614,11 +614,19 @@ export function getDefinitionProposal(
   identityDir: string,
   pid: string
 ): ProposalView {
+  return getDefinitionProposalDetail(identityDir, pid).view;
+}
+
+/** One identity + history read shared by the RPC handler (D4b P3 duplicate-load fix). */
+export function getDefinitionProposalDetail(
+  identityDir: string,
+  pid: string
+): { view: ProposalView; current: ReturnType<typeof describeDefinition> } {
   const dir = path.resolve(identityDir);
   const cfg = loadIdentity(dir);
   const current = describeDefinition(dir, cfg);
   const proposals = loadDefinitionProposals(dir);
-  return proposalView(selectProposal(proposals, pid), current.version);
+  return { view: proposalView(selectProposal(proposals, pid), current.version), current };
 }
 
 // ---------------------------------------------------------------------------

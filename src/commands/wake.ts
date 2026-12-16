@@ -3,7 +3,12 @@ import { AgentIdentityError } from "../errors.js";
 import { loadIdentity, resolveIdentityDir } from "../identity.js";
 import { loadWakeConfig, runWake } from "../wake.js";
 import { recallForWake } from "../provider/index.js";
-import { normalizePersonaPack, readPendingChoice, validateChoice } from "../choice.js";
+import {
+  clearPendingChoice,
+  normalizePersonaPack,
+  readPendingChoice,
+  validateChoice,
+} from "../choice.js";
 import type { IdentityConfig } from "../types.js";
 import { parseArgs, opt } from "../util/args.js";
 
@@ -114,6 +119,12 @@ export async function run(argv: string[]): Promise<number | void> {
     lockSource: "explicit" as const,
     ...(anchorId !== null ? { anchorId } : {}),
   });
+
+  // P4-D3.1 S3: a successful CLI wake that locked this session supersedes
+  // the pending choice, matching the Host path.
+  if (!dryRun && sessionId !== undefined) {
+    clearPendingChoice(paths.stateDir, sessionId);
+  }
 
   if (options["json"] === true) {
     process.stdout.write(JSON.stringify(result, null, 2) + "\n");

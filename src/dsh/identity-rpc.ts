@@ -33,7 +33,7 @@ import {
 } from "../definition.js";
 import {
   acceptDefinitionProposal,
-  getDefinitionProposal,
+  getDefinitionProposalDetail,
   listDefinitionProposals,
   rejectDefinitionProposal,
   type ProposalView,
@@ -2052,8 +2052,7 @@ export class IdentityRpcService {
     assertOnlyKeys(payload, ["sessionId", "identityId", "proposalId"], "getDefinitionProposal payload");
     const proposalId = requireProposalId(payload["proposalId"]);
     const { identityId, dir } = this.proposalTarget(payload, signal);
-    const view = getDefinitionProposal(dir, proposalId);
-    const info = describeDefinition(dir, loadIdentity(dir));
+    const { view, current: info } = getDefinitionProposalDetail(dir, proposalId);
     return this.ok({
       identityId,
       currentVersion: info.version,
