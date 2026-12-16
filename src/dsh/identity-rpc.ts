@@ -1298,7 +1298,14 @@ export class IdentityRpcService {
       warnings: [],
     };
     if (this.hostSessions) {
-      snap = await this.hostSessions.snapshot([anchor.anchor_id, ...anchor.successor_ids], signal);
+      // gist() above already read the anchor's own session log; don't read it
+      // a second time just to populate snapshot.gists.
+      snap = await this.hostSessions.snapshot(
+        [anchor.anchor_id, ...anchor.successor_ids],
+        signal,
+        undefined,
+        false
+      );
     }
     const archivedOf = (id: string): boolean | null => (snap.archived ? snap.archived.has(id) : null);
     const value: ClientAnchorDetail = {

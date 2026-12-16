@@ -824,12 +824,13 @@ export function listRecentAnchors(input: {
     } catch (err) {
       base.status = "stale";
       const p2 = toChoiceProblem(err);
+      const identityMissing =
+        p2.code === "IDENTITY_NOT_FOUND" || p2.code === "IDENTITY_INVALID";
       base.reason = {
-        code:
-          p2.code === "IDENTITY_NOT_FOUND" || p2.code === "IDENTITY_INVALID"
-            ? "ANCHOR_IDENTITY_MISSING"
-            : p2.code,
-        message: p2.message,
+        code: identityMissing ? "ANCHOR_IDENTITY_MISSING" : p2.code,
+        message: identityMissing
+          ? `identity ${lock.identity_id} is missing or invalid`
+          : "identity state is temporarily unreadable",
       };
     }
     anchors.push(base);

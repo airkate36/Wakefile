@@ -928,6 +928,8 @@ test("p3 list: identities include invalid ones with a reason; anchors list ok/st
   const stale = anchors.find((a) => a.anchor_id === "session-old-b")!;
   assert.equal(stale.status, "stale");
   assert.equal(stale.reason?.code, "ANCHOR_IDENTITY_MISSING");
+  assert.equal(stale.reason?.message, "identity beta is missing or invalid");
+  assert.equal(JSON.stringify(stale.reason).includes(fx.identitiesDir), false);
   assert.equal(listRecentAnchors({ stateDir: fx.stateDir, identitiesDir: fx.identitiesDir, limit: 1 }).length, 1);
 });
 

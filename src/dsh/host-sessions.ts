@@ -355,12 +355,13 @@ export class HostSessionsAdapter {
   async snapshot(
     ids: string[],
     signal: AbortSignal | undefined,
-    archivedOverride?: Set<string> | null
+    archivedOverride?: Set<string> | null,
+    includeGists = true
   ): Promise<HostSessionSnapshot> {
     // An explicit archive-set override (returned by a just-finished write) is
     // never cached or shared: it describes a one-off post-write state.
-    if (archivedOverride !== undefined && archivedOverride !== null) {
-      return this.computeSnapshot(ids, signal, archivedOverride);
+    if ((archivedOverride !== undefined && archivedOverride !== null) || !includeGists) {
+      return this.computeSnapshot(ids, signal, archivedOverride, includeGists);
     }
     if (signal?.aborted) return abortedSnapshot();
 
@@ -388,7 +389,7 @@ export class HostSessionsAdapter {
         done: false,
       };
       const promise = Promise.resolve()
-        .then(() => this.computeSnapshot(unique, controller.signal, undefined))
+        .then(() => this.computeSnapshot(unique, controller.signal, undefined, true))
         .catch(() => degradedSnapshot("snapshot failed"))
         .then((snap) => {
           entry.done = true;
@@ -462,7 +463,8 @@ export class HostSessionsAdapter {
   private async computeSnapshot(
     ids: string[],
     signal: AbortSignal | undefined,
-    archivedOverride?: Set<string> | null
+    archivedOverride?: Set<string> | null,
+    includeGists = true
   ): Promise<HostSessionSnapshot> {
     const unique = [...new Set(ids)];
     const out: HostSessionSnapshot = {
@@ -529,7 +531,7 @@ export class HostSessionsAdapter {
     // `gist: null` on that row, never blocking titles/archived state.
     // v0.4.3 hotfix2: at most `readSessionConcurrency` decompression reads in
     // flight at once (was unbounded Promise.all over every locked session).
-    if (sessionQuery && typeof sessionQuery.readSession === "function" && unique.length > 0) {
+    if (includeGists && sessionQuery && typeof sessionQuery.readSession === "function" && unique.length > 0) {
       const readSession = sessionQuery.readSession.bind(sessionQuery);
       let next = 0;
       const workers = Math.min(this.readSessionConcurrency, unique.length);

@@ -473,8 +473,9 @@ function countPackReferences(stateDir: string, slug: string): number {
       let data: unknown;
       try {
         data = JSON.parse(raw);
-      } catch {
-        continue; // corrupt records are handled by other code paths
+      } catch (err) {
+        // Fail closed: a corrupt state record may still be using this pack.
+        throw ioError("扫描 persona 包引用失败", err);
       }
       if (
         data !== null &&
@@ -527,9 +528,19 @@ export function deletePersonaPack(
       `有 ${refs} 个会话正在使用该人格包，请先切换后再删除`
     );
   }
+  // Move the complete pack out of the visible slug namespace first. Directory
+  // rename is atomic on the same volume; a crash afterwards can only leave an
+  // invalid `.deleting-*` tombstone (never listed as a pack), not a half pack
+  // that could later be mistaken for a valid one.
+  const tomb = path.join(packsDir!, `.deleting-${slug}-${randomBytes(6).toString("hex")}`);
   try {
-    fs.rmSync(dest, { recursive: true, force: false });
+    fs.renameSync(dest, tomb);
   } catch (err) {
     throw ioError("删除 persona 包失败", err);
+  }
+  try {
+    fs.rmSync(tomb, { recursive: true, force: true });
+  } catch {
+    /* best effort: tombstones are hidden and cleaned up on a later delete */
   }
 }

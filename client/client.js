@@ -1399,7 +1399,32 @@
             req.then(function (res) {
               if (!mountedRef.current) return
               if (res.ok) {
-                setSnap({ status: 'ready', data: res.value, error: null })
+                // Archive responses can briefly lose title enrichment for the
+                // just-archived row. Keep the titles already on screen until a
+                // fresh state read supplies them again.
+                var merged = res.value
+                try {
+                  var prevAnchors = (snap && snap.data && snap.data.anchors) || []
+                  var prevById = {}
+                  for (var pi = 0; pi < prevAnchors.length; pi++) prevById[prevAnchors[pi].anchorId] = prevAnchors[pi]
+                  var nextAnchors = (merged && merged.anchors) || []
+                  for (var ni = 0; ni < nextAnchors.length; ni++) {
+                    var na = nextAnchors[ni]
+                    var old = prevById[na.anchorId]
+                    if (na && !na.title && old && old.title) na.title = old.title
+                    if (na && na.successors && na.successors.length) {
+                      var oldSucc = (old && old.successors) || []
+                      for (var si = 0; si < na.successors.length; si++) {
+                        var nsucc = na.successors[si]
+                        if (nsucc.title) continue
+                        for (var oi = 0; oi < oldSucc.length; oi++) {
+                          if (oldSucc[oi].sessionId === nsucc.sessionId && oldSucc[oi].title) { nsucc.title = oldSucc[oi].title; break }
+                        }
+                      }
+                    }
+                  }
+                } catch (ignoredMerge) { /* keep the fresh value on any shape surprise */ }
+                setSnap({ status: 'ready', data: merged, error: null })
                 setAnchorUi({ busyId: null, toast: { text: archive ? '已归档旧对话' : '已撤销归档', undo: { anchorId: anchorId, archive: !archive } } })
               } else if (!res.aborted) {
                 setAnchorUi({ busyId: null, error: res.error })

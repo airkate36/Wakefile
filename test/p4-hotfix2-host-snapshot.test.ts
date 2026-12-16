@@ -306,3 +306,14 @@ test("hotfix2 host: an explicit archivedOverride bypasses the cache and is not s
   assert.equal(h.c.follow, 1);
   assert.equal(h.c.titles, 2, "override call recomputed instead of hitting the cache");
 });
+
+test("hotfix2 host: includeGists=false skips readSession and does not poison the cached snapshot", async () => {
+  const h = makeHost();
+  const metaOnly = await h.adapter.snapshot(["a", "b"], undefined, undefined, false);
+  assert.equal(h.c.reads.length, 0, "detail path already read the anchor's events itself");
+  assert.equal(metaOnly.gists.size, 0);
+  assert.equal(metaOnly.titles.get("a"), "title-a");
+  const full = await h.adapter.snapshot(["a", "b"], undefined);
+  assert.deepEqual([...h.c.reads].sort(), ["a", "b"]);
+  assert.ok(full.gists.get("a")?.includes("question-a"));
+});

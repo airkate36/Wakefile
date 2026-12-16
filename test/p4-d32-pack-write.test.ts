@@ -658,3 +658,24 @@ test("D3.4 RPC delete: 全链路 + 引用中拒绝 + 跨身份隔离", async () 
     rmrf(fx.root);
   }
 });
+
+test("D3.4 S3: corrupt lock fails closed; successful delete leaves no visible or tombstone pack", () => {
+  const { root, dir } = mkIdentity();
+  const stateDir = path.join(root, "state");
+  try {
+    createPersonaPack(dir, IDENTITY, GOOD);
+    writeDirFile(stateDir, "sessions/corrupt.json", "{");
+    assert.throws(
+      () => deletePersonaPack(stateDir, dir, IDENTITY, "concise"),
+      (e: unknown) => isAgentIdentityError(e) && e.code === "STATE_IO_ERROR"
+    );
+    assert.ok(fs.existsSync(path.join(dir, "persona-packs", "concise", "pack.json")), "fail-closed must keep pack");
+    fs.rmSync(path.join(stateDir, "sessions", "corrupt.json"));
+    deletePersonaPack(stateDir, dir, IDENTITY, "concise");
+    const leftovers = fs.readdirSync(path.join(dir, "persona-packs")).filter((n) => n.startsWith(".deleting-"));
+    assert.deepEqual(leftovers, []);
+    assert.deepEqual(listPersonaPacks(dir, IDENTITY).map((p) => p.slug), ["default"]);
+  } finally {
+    rmrf(root);
+  }
+});
