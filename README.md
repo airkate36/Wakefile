@@ -62,7 +62,7 @@ identities/<id>/
 - `blocks` 每项是相对该包目录的普通 `.md` 路径：不许绝对路径、盘符、`..`、空段，不许符号链接（路径上任何一段是链接都拒绝），必须是已存在的普通文件；否则报错并指出包 slug。
 - 新包**只按 manifest 的 `blocks`** 拼装，不自动收集目录里未列出的 `.md`；块之间用 `\n` 连接，整体 `trimEnd()`。块内容原样读取（合法 UTF-8，空文件允许、按空块参与拼接）。
 - `persona-packs/` 不存在视为零个新包，老身份完全无感。`persona-packs/` 本身若是符号链接或非目录，报错而不静默跳过。
-- 坏包不跳过：`list` 和 `preview` 都会失败并给出包 slug（缺 `pack.json`、schema 错、slug 不匹配、空 `blocks`、缺块等）。
+- 坏包不跳过：`list` 全量校验所有包，遇坏包失败并给出包 slug；`preview --pack <slug>` 与 `wake --dry-run --persona-pack <slug>` 只校验被请求的包（缺省 `default` 只看老 persona，不被无关坏包拖死）。缺 `pack.json`、schema 错、slug 不匹配、空 `blocks`、缺块等均报错。
 - 读取只读：不写文件、不写 session/lock/pending、不联网。
 - 导出/导入：`persona-packs/` 下所有普通文件随身份一起导出并进入 manifest；导入沿用安全规则（白名单 `persona-packs/`、拒绝符号链接与越界路径）。编辑/新建包本轮只靠文件编辑，没有 CLI 写命令。
 
