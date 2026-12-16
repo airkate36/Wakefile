@@ -16,12 +16,14 @@ const SOURCE = fs.readFileSync(CLIENT_PATH, "utf8");
 interface HookRuntime {
   React: Record<string, unknown>;
   reset(): void;
+  runEffects(): void;
 }
 
 /** Tiny hook runtime so the component body can be called once (no effects). */
 function makeReactStub(): HookRuntime {
   let states: unknown[] = [];
   let refs: { current: unknown }[] = [];
+  let effects: (() => unknown)[] = [];
   let stateIdx = 0;
   let refIdx = 0;
   const Fragment = Symbol("Fragment");
@@ -46,8 +48,8 @@ function makeReactStub(): HookRuntime {
     useCallback(fn: unknown) {
       return fn;
     },
-    useEffect() {
-      /* effects are not exercised by the render smoke test */
+    useEffect(fn: unknown) {
+      effects.push(fn as () => unknown);
     },
   };
   return {
@@ -55,6 +57,15 @@ function makeReactStub(): HookRuntime {
     reset() {
       states = [];
       refs = [];
+      stateIdx = 0;
+      refIdx = 0;
+      effects = [];
+    },
+    runEffects() {
+      const pending = effects;
+      effects = [];
+      for (const fn of pending) fn();
+      // A real React render after an effect starts hook indices from zero.
       stateIdx = 0;
       refIdx = 0;
     },
@@ -540,4 +551,66 @@ test("v0.4.4: stateCache keeps newest 50 sessions and forgetState drops snapshot
   H.forgetState("with-alpha", "alpha");
   assert.equal(H.cachedState("with-alpha"), null);
   H.stateCache.clear();
+});
+
+test("v0.4.4: returning to a cached session paints its ready frame first and still refreshes state in the background", async () => {
+  const fresh = loadBundle();
+  const H = fresh.module.__test as unknown as {
+    stateCache: Map<string, unknown>;
+    rememberState(sessionId: string, value: unknown): void;
+  };
+  let picked: ((props: Record<string, unknown>) => unknown) | null = null;
+  fresh.module.apply({
+    connection: { rpc: { call: async () => ({ ok: true, value: {} }) } },
+    slots: {
+      inject: (slot: string, cb: () => unknown) => (slot === "conversation.hero.options" ? cb() : () => {}),
+      register: (def: unknown, comp: unknown) => {
+        if ((def as { name?: string }).name === "conversation.hero.options") {
+          picked = comp as (props: Record<string, unknown>) => unknown;
+        }
+        return () => {};
+      },
+    },
+  });
+  assert.ok(picked);
+  const comp = picked as (props: Record<string, unknown>) => unknown;
+  const cached = state({ sessionId: "cached-session" });
+  H.stateCache.clear();
+  H.rememberState("cached-session", cached);
+  fresh.hooks.reset();
+  let calls = 0;
+  const rpc = {
+    call: async () => {
+      calls += 1;
+      return { ok: true, value: state({ sessionId: "cached-session" }) };
+    },
+  };
+  comp({ sessionId: "cached-session", rpc });
+  fresh.hooks.runEffects();
+  const tree = comp({ sessionId: "cached-session", rpc }) as unknown;
+  const texts: string[] = [];
+  const classes: string[] = [];
+  const visit = (node: unknown): void => {
+    if (node === null || node === undefined) return;
+    if (Array.isArray(node)) {
+      for (const n of node) visit(n);
+      return;
+    }
+    if (typeof node === "object") {
+      const el = node as { type?: unknown; props?: Record<string, unknown>; children?: unknown[] };
+      if (typeof el.type === "function") return;
+      const cls = el.props && typeof el.props["className"] === "string" ? (el.props["className"] as string) : "";
+      if (cls) classes.push(cls);
+      for (const k of el.children ?? []) {
+        if (typeof k === "string" || typeof k === "number") texts.push(String(k));
+        else visit(k);
+      }
+    }
+  };
+  visit(tree);
+  assert.ok(classes.includes("ai-idp-chip"));
+  assert.ok(texts.includes("远"), `cached ready frame should already show the identity; texts=${texts.join("|")}`);
+  assert.ok(!texts.includes("…"), "cached frame must not be replaced by a loading ellipsis");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(calls, 1, "a background state refresh must still be sent after the cached frame");
 });
