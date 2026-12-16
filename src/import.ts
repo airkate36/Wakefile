@@ -281,7 +281,7 @@ export function importIdentity(packagePath: string, opts: ImportOptions = {}): I
       }
       let other: unknown;
       try {
-        other = JSON.parse(raw.replace(/^\uFEFF/, ""));
+        other = parseJsonText(raw);
       } catch {
         throw new AgentIdentityError(
           "IDENTITY_INVALID",

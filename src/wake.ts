@@ -294,7 +294,8 @@ function seedQuery(cfg: IdentityConfig, handoffText: string): string | null {
 }
 
 /**
- * Assemble the wake document honoring budget, truncation, digest, provider
+ * Assemble the wake document honoring the soft budget (maxChars — oversize
+ * sections are trimmed with a notice, never a hard failure), digest, provider
  * recall, and session binding. Pure with respect to stdout/stderr — callers
  * handle output. Warnings accumulate in `result.warnings`.
  */
