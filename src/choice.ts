@@ -914,7 +914,7 @@ export type SessionChoiceState =
       identity_dir: string;
       persona_pack: string;
     }
-  | { status: "none"; mode: "none"; valid: true }
+  | { status: "none"; mode: "none"; valid: true; persona_pack: string }
   | {
       status: "invalid";
       /** Where the invalid selection came from. */
@@ -1005,7 +1005,14 @@ export function getSessionChoiceState(input: SessionChoiceStateInput): SessionCh
     return { status: "invalid", origin: "pending", problem: toChoiceProblem(err) };
   }
   const decision = resolveChoicePriority(pending, workspaceIdentity);
-  if (decision.kind === "none") return { status: "none", mode: "none", valid: true };
+  if (decision.kind === "none") {
+    return {
+      status: "none",
+      mode: "none",
+      valid: true,
+      persona_pack: DEFAULT_PERSONA_PACK_SLUG,
+    };
+  }
   if (decision.kind === "explicit-none") {
     return {
       status: "pending",
@@ -1031,7 +1038,12 @@ export function getSessionChoiceState(input: SessionChoiceStateInput): SessionCh
           : { mode: "identity", identityId: decision.identityId, source: "workspace" },
     });
     if (validated.mode === "none") {
-      return { status: "none", mode: "none", valid: true };
+      return {
+        status: "none",
+        mode: "none",
+        valid: true,
+        persona_pack: DEFAULT_PERSONA_PACK_SLUG,
+      };
     }
     if (validated.source === "workspace") {
       return {
