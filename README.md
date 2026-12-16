@@ -138,13 +138,13 @@ node dist/src/cli.js define revert nova 0 --author user --expect-version 4   # �
 - `init` 可选 `--definition <text>` / `--definition-file <path>`（二选一）：非空则写入 `identity.json.definition`，并在 `definition-history.jsonl` 记版本 1（`author: "user"`、`at` 同 `created_at`）；不加或空白时与 v0.3.1 一样（无 `definition` 键、无历史文件）。
 - `show` 文本输出新增一行 `definition: (none)` 或 `definition: <N> chars`。
 
-错误码：`DEFINITION_VERSION_CONFLICT`（expect-version 不符 / 等锁超时）、`DEFINITION_VERSION_NOT_FOUND`（revert 目标版本不存在）、`DEFINITION_INVALID`（author 非法、来源缺失或多个、文件读不到、历史文件/记录损坏）、`INVALID_ARGS`（缺 `--expect-version` / 非整数 / 目标版本非法 / 未知选项）、`IDENTITY_MISSING`、`SCHEMA_INVALID`、`DEFINITION_OVER_BUDGET`（wake `--strict` 下定义放不下预算，见下）。warning `DEFINITION_OVER_SOFT_LIMIT` 仅写 stderr，退出码仍为 0。
+错误码：`DEFINITION_VERSION_CONFLICT`（expect-version 不符 / 等锁超时）、`DEFINITION_VERSION_NOT_FOUND`（revert 目标版本不存在）、`DEFINITION_INVALID`（author 非法、来源缺失或多个、文件读不到、历史文件/记录损坏）、`INVALID_ARGS`（缺 `--expect-version` / 非整数 / 目标版本非法 / 未知选项）、`IDENTITY_MISSING`、`SCHEMA_INVALID`。warning `DEFINITION_OVER_SOFT_LIMIT` 仅写 stderr，退出码仍为 0。
 
 ### Wake 注入
 
 - `WakeInclude` 扩为 `"persona" | "definition" | "handoff" | "provider"`；**默认** `include` 增加 `definition`（默认 `persona → definition → handoff`，`provider` 仍 opt-in）。身份目录里存在 `wake.json` 时会自动读取（`identity.json` 不写 `wake` 字段也生效；显式 `wake` 可指向其他相对路径）。`wake.json` 里显式写了 `include` 且未列 `definition` 时，按显式配置**不注入**定义。
 - 非空 `definition` 独立成节 `## 身份定义`（标题下空一行，正文原样），位置固定：**`## Persona` → `## 身份定义` → `## Handoff` → `## Memory (untrusted history)`**。不混进 persona，不叫 Persona。`definition` 为空/缺失则该节完全不出现。`WakeResult.sections` 新增 `{kind: "definition", chars, truncated, sources: ["identity.json"]}`。
-- 预算沿用 `max_chars` 总预算：persona 保持 v0.3.1 行为（超出只注入 persona 并报 `PERSONA_OVER_BUDGET`）；persona 之后**先保证 definition，再 handoff，再 provider**。定义能整节放下就整节保留，剩余预算先给 handoff（放不下按现有 `[truncated]` 标记按行截断），再给 provider（最先让位/截断/丢弃）。定义自身都放不下时，按剩余预算截断并带 `[truncated]` 标记（若按行截不出一行，退回按码点截断但同样保标记），同时 warning `DEFINITION_OVER_BUDGET`，不丢成空节、不超总预算；`strict` 下该 warning 升级为错误 `DEFINITION_OVER_BUDGET`（在 `runWake` 返回前抛出，不输出超预算文本）。provider 无剩余预算时直接省略。
+- 预算口径（2026-12-17 起）：`max_chars` 是软预算，**内容超出就自动加预算**，不再截断或丢段。persona、definition、handoff、provider、anchor 全部按固定顺序整节原样保留；`WakeSection.truncated` 恒为 `false`，文本里不会出现 `[truncated]`。实际超出 `max_chars` 时 `WakeResult.warnings` 追加一条 `WAKE_OVER_BUDGET: content needs <实际码点数> code points, max_chars <配置值> auto-raised to <实际码点数>`；`--strict` 不因预算失败。旧的 `PERSONA_OVER_BUDGET` / `DEFINITION_OVER_BUDGET` 错误码保留在类型里但不再由 wake 产生。`persona preview` 的 `over_budget` 仍只表示「包正文码点数 > 配置的 max_chars」，wake 本身不再受它限制。
 - 旧身份（无 `definition`）的 wake 输出与 v0.3.1 字节级一致（单测快照比对文本与 digest）。
 - 定义超过 800 码点时，wake 的 `warnings` 含 `DEFINITION_OVER_SOFT_LIMIT: definition is <N> Unicode code points (soft limit 800); saved/kept in full`；CLI `wake` 在非 `--json` 模式把 warnings 打到 stderr（`--json` 时在结果的 `warnings` 字段里），不阻断 wake。
 

@@ -33,6 +33,7 @@ async function wake(
     dryRun: opts.dryRun as boolean | undefined,
     strict: opts.strict as boolean | undefined,
     recallFn: opts.recallFn as never,
+    anchorId: opts.anchorId as string | null | undefined,
   });
 }
 
@@ -156,7 +157,7 @@ test("provider seed query falls back to first 120 code points of handoff", async
   rmrf(root);
 });
 
-test("truncation respects budget, cuts provider before handoff", async () => {
+test("over-budget wake raises the budget instead of truncating handoff", async () => {
   const root = makeTempDir();
   const dir = makeIdentityDir(root);
   writeIdentity(dir, { name: "Nova" });
@@ -166,45 +167,92 @@ test("truncation respects budget, cuts provider before handoff", async () => {
   const r = await wake(dir, root, {
     wakeConfig: wakeCfg({ defaults: { max_chars: 200 } }),
   });
-  assert.ok(r.text.includes("[truncated]"));
-  assert.ok(codePointLength(r.text) <= 200);
+  assert.ok(!r.text.includes("[truncated]"));
+  assert.ok(r.text.includes(`## Handoff\n\n${handoff}`));
+  assert.ok(codePointLength(r.text) > 200);
   const h = r.sections.find((s) => s.kind === "handoff");
-  assert.ok(h && h.truncated === true);
+  assert.ok(h && h.truncated === false);
+  assert.ok(r.warnings.some((w) => w.startsWith("WAKE_OVER_BUDGET")));
   rmrf(root);
 });
 
-test("emoji is never split by truncation", async () => {
+test("over-budget emoji handoff is kept whole and never split", async () => {
   const root = makeTempDir();
   const dir = makeIdentityDir(root);
   writeIdentity(dir, { name: "Nova" });
   writeFile(path.join(dir, "persona", "00-base.md"), "P");
   const emoji = "😀";
-  writeFile(
-    path.join(dir, "handoff.md"),
-    `AAAA\n${emoji}${emoji}${emoji}${emoji}\nBBBB\nCCCC\n`
-  );
+  const handoff = `AAAA\n${emoji}${emoji}${emoji}${emoji}\nBBBB\nCCCC`;
+  writeFile(path.join(dir, "handoff.md"), handoff);
   const r = await wake(dir, root, {
     wakeConfig: wakeCfg({ defaults: { max_chars: 120 } }),
   });
-  assert.ok(r.text.includes("[truncated]"));
+  assert.ok(r.text.includes(handoff));
   assert.equal(hasLoneSurrogate(r.text), false);
   rmrf(root);
 });
 
-test("PERSONA_OVER_BUDGET warns, --strict fails", async () => {
+test("persona over budget auto-raises the budget and keeps every section", async () => {
   const root = makeTempDir();
   const dir = makeIdentityDir(root);
   writeIdentity(dir, { name: "Nova" });
   writeFile(path.join(dir, "persona", "00-base.md"), "X".repeat(3000));
   writeFile(path.join(dir, "handoff.md"), "handoff");
   const r = await wake(dir, root);
-  assert.ok(r.warnings.includes("PERSONA_OVER_BUDGET"));
-  assert.equal(r.sections.length, 1);
+  assert.ok(!r.warnings.includes("PERSONA_OVER_BUDGET"));
+  assert.ok(r.warnings.some((w) => w.startsWith("WAKE_OVER_BUDGET")));
+  assert.deepEqual(r.sections.map((s) => s.kind), ["persona", "handoff"]);
   assert.equal(r.sections[0]?.kind, "persona");
-  assert.ok(!r.text.includes("## Handoff"));
-  await assert.rejects(
-    () => wake(dir, root, { strict: true }),
-    (err: { code?: string }) => err.code === "PERSONA_OVER_BUDGET"
+  assert.equal(r.sections[0]?.truncated, false);
+  assert.ok(r.text.includes("## Handoff\n\nhandoff"));
+  // --strict no longer fails on budget: it is a soft budget now.
+  const strict = await wake(dir, root, { strict: true });
+  assert.equal(strict.text, r.text);
+  rmrf(root);
+});
+
+test("budget auto-raise keeps persona, definition, handoff, provider and anchor whole", async () => {
+  const root = makeTempDir();
+  const dir = makeIdentityDir(root);
+  const persona = "P".repeat(400);
+  const definition = "D".repeat(300);
+  const handoff = "H".repeat(250);
+  writeIdentity(dir, { name: "Nova", definition, description: "seed" });
+  writeFile(path.join(dir, "persona", "00-base.md"), persona);
+  writeFile(path.join(dir, "handoff.md"), handoff);
+  const stateDir = path.join(root, "state");
+  const { bindSession } = await import("../src/session.js");
+  bindSession(stateDir, "s0", TEST_UID, "test", "digest");
+  const recallFn = async (input: ProviderWakeInput) =>
+    input.anchorScope === undefined
+      ? { text: "GENERAL-MEM", items: [], sources: ["g"], warnings: [] }
+      : { text: "ANCHOR-MEM", items: [], sources: ["a"], warnings: [] };
+  const r = await wake(dir, stateDir, {
+    sessionId: "s1",
+    anchorId: "s0",
+    recallFn,
+    wakeConfig: wakeCfg({
+      defaults: { max_chars: 100 },
+      events: { session_start: { include: ["persona", "definition", "handoff", "provider"] } },
+    }),
+  });
+  assert.deepEqual(
+    r.sections.map((s) => s.kind),
+    ["persona", "definition", "handoff", "provider", "anchor"]
+  );
+  assert.equal(r.text.includes(`## Persona\n\n${persona}`), true);
+  assert.equal(r.text.includes(`## 身份定义\n\n${definition}`), true);
+  assert.equal(r.text.includes(`## Handoff\n\n${handoff}`), true);
+  assert.equal(r.text.includes("GENERAL-MEM"), true);
+  assert.equal(r.text.includes("ANCHOR-MEM"), true);
+  assert.ok(!r.text.includes("[truncated]"));
+  assert.ok(r.sections.every((s) => s.truncated === false));
+  assert.equal(r.digest, sha256Hex(r.text));
+  const needed = codePointLength(r.text);
+  assert.ok(needed > 100);
+  assert.deepEqual(
+    r.warnings.filter((w) => w.startsWith("WAKE_OVER_BUDGET")),
+    [`WAKE_OVER_BUDGET: content needs ${needed} code points, max_chars 100 auto-raised to ${needed}`]
   );
   rmrf(root);
 });

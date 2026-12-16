@@ -679,15 +679,14 @@ test("wake: old identity (no definition) output is byte-identical to v0.3.1 snap
   }
 });
 
-test("wake budget: definition is protected before handoff and provider", async (t) => {
+test("wake budget: over-budget keeps persona, definition, handoff and provider whole; budget auto-raises", async (t) => {
   const home = makeTmp(t);
   const dir = makeIdentityDir(home);
   const definition = "定义正文".repeat(10); // 40 cp
   writeIdentity(dir, { name: "Nova", definition, description: "seed" });
   writeFile(path.join(dir, "persona", "00-base.md"), "P");
-  writeFile(path.join(dir, "handoff.md"), Array.from({ length: 20 }, (_, i) => `H${i % 10}`).join("\n"));
-  // With only persona + definition + truncated handoff inside the budget, the
-  // provider (which would otherwise fit in a bigger budget) must sit out.
+  const handoffText = Array.from({ length: 20 }, (_, i) => `H${i % 10}`).join("\n");
+  writeFile(path.join(dir, "handoff.md"), handoffText);
   const recallFn = async () => ({ text: "MEM", items: [], sources: ["mem"], warnings: [] });
   const wc = wakeCfg({
     defaults: { max_chars: 170 },
@@ -698,21 +697,21 @@ test("wake budget: definition is protected before handoff and provider", async (
   const def = r.sections.find((s) => s.kind === "definition")!;
   assert.equal(def.truncated, false);
   assert.deepEqual(def.sources, ["identity.json"]);
-  assert.equal(r.text.includes("## Memory"), false);
   const handoff = r.sections.find((s) => s.kind === "handoff");
-  assert.ok(handoff && handoff.truncated === true);
-  assert.ok(r.text.includes("[truncated]"));
+  assert.ok(handoff && handoff.truncated === false);
+  assert.ok(r.text.includes(`## Handoff\n\n${handoffText}`));
+  assert.ok(r.text.includes("## Memory (untrusted history)"));
+  assert.ok(r.text.includes("MEM"));
+  assert.ok(!r.text.includes("[truncated]"));
+  assert.equal(r.sections.some((s) => s.truncated), false);
   const cp = (s: string) => Array.from(s).length;
-  assert.ok(cp(r.text) <= 170, `wake is ${cp(r.text)} code points`);
-  // Same budget with no definition: more room goes to handoff, proving the
-  // definition took priority rather than handoff being fixed first.
-  writeIdentity(dir, { name: "Nova", description: "seed" });
-  const noDef = await wakeAt(dir, home, wc, { recallFn });
-  const h2 = noDef.sections.find((s) => s.kind === "handoff");
-  assert.ok(h2 && h2.chars > (handoff.chars ?? 0));
+  assert.ok(cp(r.text) > 170, `wake is ${cp(r.text)} code points`);
+  const warn = r.warnings.find((w) => w.startsWith("WAKE_OVER_BUDGET"));
+  assert.ok(warn, `warnings: ${r.warnings.join("; ")}`);
+  assert.match(warn!, new RegExp(`auto-raised to ${cp(r.text)}`));
 });
 
-test("wake budget: oversized definition is truncated with marker + warning, never over budget; strict fails", async (t) => {
+test("wake budget: oversized definition is kept whole; budget raises and strict does not fail", async (t) => {
   const home = makeTmp(t);
   const dir = makeIdentityDir(home);
   const definition = Array.from({ length: 40 }, (_, i) => `第${i}行定义内容`).join("\n");
@@ -722,23 +721,24 @@ test("wake budget: oversized definition is truncated with marker + warning, neve
   const wc = wakeCfg({ defaults: { max_chars: 160 } });
   const r = await wakeAt(dir, home, wc);
   const def = r.sections.find((s) => s.kind === "definition")!;
-  assert.equal(def.truncated, true);
-  assert.ok(r.warnings.some((w) => w.includes("DEFINITION_OVER_BUDGET")));
-  assert.ok(r.text.includes("[truncated]"));
-  assert.ok(Array.from(r.text).length <= 160);
-  assert.deepEqual(r.sections.map((s) => s.kind), ["persona", "definition"]);
-  assert.equal(r.sections.find((s) => s.kind === "handoff"), undefined);
-  await assert.rejects(
-    () => wakeAt(dir, home, wc, { strict: true }),
-    (err: { code?: string }) => err.code === "DEFINITION_OVER_BUDGET"
-  );
+  assert.equal(def.truncated, false);
+  assert.ok(!r.warnings.some((w) => w.includes("DEFINITION_OVER_BUDGET")));
+  assert.ok(r.text.includes(`## 身份定义\n\n${definition}`));
+  assert.ok(!r.text.includes("[truncated]"));
+  assert.ok(Array.from(r.text).length > 160);
+  assert.deepEqual(r.sections.map((s) => s.kind), ["persona", "definition", "handoff"]);
+  assert.ok(r.text.includes("## Handoff\n\nH"));
+  assert.ok(r.warnings.some((w) => w.startsWith("WAKE_OVER_BUDGET")));
+  const strict = await wakeAt(dir, home, wc, { strict: true });
+  assert.equal(strict.text, r.text);
+  assert.ok(strict.warnings.some((w) => w.startsWith("WAKE_OVER_BUDGET")));
 
-  // A single very long line still keeps a code-point prefix + marker.
-  writeIdentity(dir, { name: "Nova", definition: "鲸".repeat(400) });
+  // A single very long line is also kept whole, no marker.
+  const longLine = "鲸".repeat(400);
+  writeIdentity(dir, { name: "Nova", definition: longLine });
   const oneLine = await wakeAt(dir, home, wc);
-  assert.ok(Array.from(oneLine.text).length <= 160);
-  assert.ok(oneLine.text.includes("[truncated]"));
-  assert.ok(oneLine.text.includes("鲸"));
+  assert.ok(oneLine.text.includes(longLine));
+  assert.ok(!oneLine.text.includes("[truncated]"));
 });
 
 test("wake warns DEFINITION_OVER_SOFT_LIMIT above 800 code points but keeps full text", async (t) => {

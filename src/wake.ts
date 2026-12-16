@@ -14,8 +14,6 @@ import { assertNoSymlinkEscape, resolveWithin } from "./util/paths.js";
 import {
   codePointLength,
   sha256Hex,
-  truncateAtLines,
-  truncateCodePoints,
 } from "./util/text.js";
 import { loadHandoff } from "./handoff.js";
 import { loadPersona } from "./persona.js";
@@ -99,12 +97,6 @@ function renderSection(s: SectionSpec): string {
   let out = `\n\n${s.heading}\n\n`;
   if (s.disclaimer) out += `${s.disclaimer}\n`;
   out += s.body;
-  return out;
-}
-
-function renderSectionPrefix(s: SectionSpec): string {
-  let out = `\n\n${s.heading}\n\n`;
-  if (s.disclaimer) out += `${s.disclaimer}\n`;
   return out;
 }
 
@@ -578,132 +570,30 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
     });
   }
 
+  // Assemble every included section whole, in the fixed order. `max_chars` is
+  // a soft budget: when the content needs more room the budget is raised to
+  // fit it (the user's rule: 预算超出加预算), so persona, definition, handoff,
+  // provider and anchor memory are never truncated or dropped. A single
+  // WAKE_OVER_BUDGET warning records that the effective budget grew.
   const header = renderHeader(cfg.name, cfg.uid, opts.headerNote);
   let text = header;
-  let budget = settings.maxChars - codePointLength(header);
   const sections: WakeSection[] = [];
-
-  const append = (
-    rendered: string,
-    truncated: boolean,
-    spec: SectionSpec
-  ): void => {
+  for (const spec of specs) {
+    const rendered = renderSection(spec);
     text += rendered;
-    budget -= codePointLength(rendered);
     sections.push({
       kind: spec.kind,
       chars: codePointLength(rendered),
-      truncated,
+      truncated: false,
       sources: spec.sources,
     });
-  };
+  }
 
-  const TRUNCATION_MARKER = "[truncated]";
-  const appendTruncated = (
-    spec: SectionSpec,
-    available: number,
-    charFallback = false
-  ): void => {
-    const prefix = renderSectionPrefix(spec);
-    const prefixChars = codePointLength(prefix);
-    const bodyBudget = available - prefixChars;
-    if (bodyBudget <= 0) return;
-    const res = truncateAtLines(spec.body, bodyBudget);
-    if (res.text !== "") {
-      append(prefix + res.text, true, spec);
-      return;
-    }
-    // Line-boundary truncation could not keep a single whole line. Only the
-    // definition falls back to a code-point cut so that its text is not
-    // silently dropped when the budget is very small; old identities keep the
-    // v0.3.1 behavior byte-for-byte.
-    if (!charFallback || bodyBudget <= TRUNCATION_MARKER.length) return;
-    const cut = truncateCodePoints(spec.body, bodyBudget - TRUNCATION_MARKER.length);
-    if (cut === "") return;
-    append(prefix + cut + TRUNCATION_MARKER, true, spec);
-  };
-
-  /**
-   * Fit the sections after persona (definition, handoff, provider, in that
-   * fixed order) into `available` code points. Priority: definition is kept
-   * whole whenever it fits; then handoff gets what remains; provider is filled
-   * last and is the first to be truncated or dropped.
-   *
-   * For an old identity (no definition) the arithmetic is identical to the
-   * v0.3.1 two-section path, so its wake bytes/digest do not change.
-   */
-  const fitRest = (rest: SectionSpec[], available: number, strict: boolean): void => {
-    if (rest.length === 0) return;
-    const rendered = rest.map((s) => renderSection(s));
-    const costs = rendered.map((r) => codePointLength(r));
-    let remaining = available;
-    for (let i = 0; i < rest.length; i++) {
-      const spec = rest[i]!;
-      const cost = costs[i]!;
-      if (cost <= remaining) {
-        append(rendered[i]!, false, spec);
-        remaining -= cost;
-        continue;
-      }
-      if (spec.kind === "definition") {
-        // The definition does not fit whole: keep as much of it as the
-        // remaining budget allows (with the existing [truncated] marker), and
-        // drop everything after it. Never silently emit nothing or overshoot.
-        if (strict) {
-          throw new AgentIdentityError(
-            "DEFINITION_OVER_BUDGET",
-            `Definition (${cost} code points incl. heading) exceeds the remaining wake budget (${remaining} code points of max_chars ${settings.maxChars}).`
-          );
-        }
-        appendTruncated(spec, remaining, true);
-        warnings.push("DEFINITION_OVER_BUDGET");
-        return;
-      }
-      if (spec.kind === "handoff") {
-        // Handoff alone does not fit in what is left: truncate it with the
-        // existing marker; provider (if any) is dropped.
-        appendTruncated(spec, remaining);
-        if (rest.slice(i + 1).some((later) => later.kind === "anchor")) {
-          warnings.push("ANCHOR_OVER_BUDGET");
-        }
-        return;
-      }
-      // Provider: fill whatever remains, possibly truncated.
-      if (spec.kind === "anchor") {
-        appendTruncated(spec, remaining);
-        warnings.push("ANCHOR_OVER_BUDGET");
-        return;
-      }
-      appendTruncated(spec, remaining);
-      if (rest.slice(i + 1).some((later) => later.kind === "anchor")) {
-        warnings.push("ANCHOR_OVER_BUDGET");
-      }
-      return;
-    }
-  };
-
-  const personaSpec = specs.find((s) => s.kind === "persona");
-  const rest = specs.filter((s) => s.kind !== "persona");
-  const strict = opts.strict === true;
-
-  if (personaSpec) {
-    const personaRendered = renderSection(personaSpec);
-    if (codePointLength(personaRendered) > budget) {
-      // Persona alone exceeds budget: emit only persona, never truncate it.
-      append(personaRendered, false, personaSpec);
-      if (strict) {
-        throw new AgentIdentityError(
-          "PERSONA_OVER_BUDGET",
-          `Persona (${codePointLength(personaRendered)} code points) exceeds max_chars ${settings.maxChars}.`
-        );
-      }
-      warnings.push("PERSONA_OVER_BUDGET");
-    } else {
-      append(personaRendered, false, personaSpec);
-      fitRest(rest, budget, strict);
-    }
-  } else {
-    fitRest(rest, budget, strict);
+  const needed = codePointLength(text);
+  if (needed > settings.maxChars) {
+    warnings.push(
+      `WAKE_OVER_BUDGET: content needs ${needed} code points, max_chars ${settings.maxChars} auto-raised to ${needed}`
+    );
   }
 
   const digest = sha256Hex(text);
