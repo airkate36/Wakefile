@@ -268,6 +268,34 @@ test("p3 adapter: pending explicit none locks mode none and admits the user mess
   assert.equal(agent.injected.length, 0);
 });
 
+test("v0.4.4: an unmapped workspace can still choose an identity explicitly", async (t) => {
+  const fx = fixture({ workspace: "C:\\work\\projects" });
+  t.after(() => rmrf(fx.root));
+  const warn = silentWarn();
+  t.after(() => warn.restore());
+  const { agent, host } = await startSession(
+    fx,
+    { identitiesDir: fx.identitiesDir, stateDir: fx.stateDir, identityByWorkspace: { "C:\\work\\alpha": "alpha" } },
+    "session-unmapped-pick"
+  );
+  writePendingChoice({
+    stateDir: fx.stateDir,
+    identitiesDir: fx.identitiesDir,
+    sessionId: "session-unmapped-pick",
+    choice: { mode: "identity", identityId: "beta" },
+  });
+  const claimed = [userMessage("hi")];
+  const decision = await host.dispatch({ agent, messages: claimed, turn: 1, step: 1 }, claimed);
+  assert.equal(decision!.kind, "enter");
+  if (decision!.kind !== "enter") return;
+  assert.equal(decision!.messages.length, 2);
+  assert.match(decision!.messages[0]!.content[0]!.text!, /^# Wake — 青岚/);
+  const lock = readSessionLock(fx.stateDir, "session-unmapped-pick");
+  assert.equal(lock?.identity_id, "beta");
+  assert.equal(lock?.source, "explicit");
+  assert.equal(readPendingChoice(fx.stateDir, "session-unmapped-pick"), null);
+});
+
 test("p3 adapter: workspace default is used when there is no pending; the map is honoured", async (t) => {
   const fx = fixture({ workspace: "C:\\work\\alpha" });
   t.after(() => rmrf(fx.root));

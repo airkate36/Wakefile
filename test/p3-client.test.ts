@@ -523,3 +523,21 @@ test("IdentityPicker renders a loading chip for a session and nothing without on
   assert.ok(texts.includes("身份"));
   assert.ok(texts.includes("…"), "initial chip shows the loading ellipsis");
 });
+
+test("v0.4.4: stateCache keeps newest 50 sessions and forgetState drops snapshots listing a deleted identity", () => {
+  const H = bundle.module.__test as unknown as {
+    stateCache: Map<string, unknown>;
+    rememberState(sessionId: string, value: unknown): void;
+    cachedState(sessionId: string): unknown;
+    forgetState(sessionId: string, identityId: string): void;
+  };
+  H.stateCache.clear();
+  for (let i = 0; i < 55; i++) H.rememberState("s" + i, { i, identities: { items: [] } });
+  assert.equal(H.stateCache.size, 50);
+  assert.equal(H.cachedState("s0"), null);
+  assert.deepEqual(plain(H.cachedState("s54")), { i: 54, identities: { items: [] } });
+  H.rememberState("with-alpha", { identities: { items: [{ id: "alpha" }, { id: "beta" }] } });
+  H.forgetState("with-alpha", "alpha");
+  assert.equal(H.cachedState("with-alpha"), null);
+  H.stateCache.clear();
+});
