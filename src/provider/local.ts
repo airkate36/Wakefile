@@ -68,6 +68,8 @@ export class LocalProvider implements MemoryProvider {
     }
 
     const needle = req.query.toLowerCase();
+    const scope =
+      req.anchor_scope !== undefined ? new Set(req.anchor_scope) : null;
     const items: MemoryItem[] = [];
 
     let files: string[];
@@ -117,7 +119,14 @@ export class LocalProvider implements MemoryProvider {
         if (!record.text.toLowerCase().includes(needle)) {
           continue;
         }
-        items.push(mapItem(record, source));
+        const item = mapItem(record, source);
+        if (scope !== null) {
+          const sid = item.meta?.["session_id"];
+          if (typeof sid !== "string" || sid === "" || !scope.has(sid)) {
+            continue;
+          }
+        }
+        items.push(item);
       }
     }
 

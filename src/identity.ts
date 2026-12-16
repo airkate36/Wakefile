@@ -16,6 +16,7 @@ const IDENTITY_KEYS = new Set([
   "handoff",
   "wake",
   "providers",
+  "anchor_memory",
   "created_at",
 ]);
 
@@ -122,6 +123,16 @@ export function validateIdentity(data: unknown): IdentityConfig {
         `identity.json ${field} must be a non-empty string path.`
       );
     }
+  }
+  if (
+    obj["anchor_memory"] !== undefined &&
+    obj["anchor_memory"] !== "chain" &&
+    obj["anchor_memory"] !== "off"
+  ) {
+    throw new AgentIdentityError(
+      "SCHEMA_INVALID",
+      'identity.json anchor_memory must be "chain" or "off".'
+    );
   }
   if (
     obj["created_at"] !== undefined &&

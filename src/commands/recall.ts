@@ -1,7 +1,7 @@
 import { resolvePaths } from "../config.js";
 import { AgentIdentityError } from "../errors.js";
 import { loadIdentity, resolveIdentityDir } from "../identity.js";
-import { readSessionLock } from "../session.js";
+import { readSessionLock, resolveAnchorChain } from "../session.js";
 import { recallForWake } from "../provider/index.js";
 import { PROVIDER_DEFAULT_LIMIT } from "../wake.js";
 import { parseArgs, opt } from "../util/args.js";
@@ -9,13 +9,14 @@ import { parseArgs, opt } from "../util/args.js";
 export async function run(argv: string[]): Promise<number | void> {
   const { positionals, options } = parseArgs(argv, [
     "session",
+    "anchor",
     "identities-dir",
     "state-dir",
   ]);
   if (positionals.length !== 2) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      'Usage: agent-id recall <id|path> [--session <sid>] "query"'
+      'Usage: agent-id recall <id|path> [--session <sid>] [--anchor <sid>] "query"'
     );
   }
 
@@ -27,6 +28,7 @@ export async function run(argv: string[]): Promise<number | void> {
   const cfg = loadIdentity(identityDir);
   const query = positionals[1]!;
   const sessionId = opt(options, "session");
+  const anchorId = opt(options, "anchor");
 
   if (sessionId !== undefined) {
     const lock = readSessionLock(paths.stateDir, sessionId);
@@ -38,17 +40,42 @@ export async function run(argv: string[]): Promise<number | void> {
     }
   }
 
+  let anchorScope: string[] | undefined;
+  if (anchorId !== undefined) {
+    const anchorLock = readSessionLock(paths.stateDir, anchorId);
+    if (anchorLock === null) {
+      throw new AgentIdentityError(
+        "INVALID_ARGS",
+        `Anchor session ${anchorId} has no binding record.`
+      );
+    }
+    if (anchorLock.mode !== "identity") {
+      throw new AgentIdentityError(
+        "INVALID_ARGS",
+        `Anchor session ${anchorId} has no identity binding.`
+      );
+    }
+    if (anchorLock.identity_uid !== cfg.uid) {
+      throw new AgentIdentityError(
+        "SESSION_IDENTITY_LOCKED",
+        `Anchor session ${anchorId} is bound to another identity (uid ${anchorLock.identity_uid}).`
+      );
+    }
+    anchorScope = resolveAnchorChain(paths.stateDir, anchorId);
+  }
+
   const out = await recallForWake({
     identityDir,
     uid: cfg.uid,
     query,
     limit: PROVIDER_DEFAULT_LIMIT,
     sessionId,
+    ...(anchorScope !== undefined ? { anchorScope } : {}),
   });
 
   if (out.text !== "") {
     process.stdout.write(out.text + "\n");
-  } else {
+  } else if (out.warnings.includes("未配置 provider")) {
     // No provider (or empty recall): hint, not an error.
     process.stdout.write("未配置 provider\n");
   }

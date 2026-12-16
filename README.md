@@ -424,6 +424,15 @@ node dist/src/cli.js define accept nova <pid> --note "用户已审阅"   # 人�
 node dist/src/cli.js wake nova --dry-run       # 出现 ## 身份定义
 ```
 
+### P3-gamma：锚点过滤记忆（v0.5.0，2026-12-17）
+
+- `identity.json` 新增可选 `"anchor_memory": "chain" | "off"`，默认 `"chain"`。
+- 当会话有 `anchor_id` 时，`wake` 在原有身份记忆之外再召回「锚点记忆」：范围 = 当前会话 + `anchor_id` 链上所有会话（沿会话锁追溯，带环检测、最多 32 层）。锚点记忆单独放 `## Anchor Memory (untrusted history)` 段，并标每条来源；与 provider 原有结果重复时以锚点侧优先并去重。`anchor_memory: "off"` 不召回锚点段。
+- `local` provider 的 `remember` 在带 `--session` 时把 `meta.session_id` 写入条目；`recall` 带锚点范围时只返回 `meta.session_id` 在范围内（或不需要锚点范围的旧调用照旧全部可召回）的条目。没有 `meta.session_id` 的旧记忆不会被误归到任一对话。
+- `mcp` provider 的 `tools.recall.args` 可绑定 `$anchor_scope`，`tools.remember.args` 可绑定 `$meta`；Host 会查 `tools/list` 的 `inputSchema.properties`，工具没声明对应参数就报 `ANCHOR_UNSUPPORTED`，wake 只给 `provider 不支持锚点过滤，接续记忆段已省略` 的警告并省略锚点段，**不会静默扩成该身份全部记忆**。未配置 `$meta` 绑定的旧配置仍可写入（不写 `meta`）。
+- CLI：`agent-id recall <id> [query] [--session <sid>] [--anchor <sid>]`；`--anchor` 找不到锁、锁不是身份模式、或锁属于别的身份时非零退出。`agent-id remember <id> "..." --session <sid>`（已有参数）现在把 session 归属写入条目。
+- 新增错误码 `ANCHOR_UNSUPPORTED`。实机（真实 agent-memory-mcp）当前工具 schema 未声明锚点参数时只会给出上面那条降级警告；等上游暴露参数后配置绑定即可。
+
 ## 安装 / 构建
 
 ```bash

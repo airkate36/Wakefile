@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { AgentIdentityError } from "../errors.js";
+import { AgentIdentityError, isAgentIdentityError } from "../errors.js";
 import type { MemoryItem } from "../types.js";
 import {
   DEFAULT_RECALL_LIMIT,
@@ -16,6 +16,8 @@ export interface ProviderWakeInput {
   query: string;
   limit?: number;
   sessionId?: string;
+  /** P3-gamma: ids of the anchor chain to filter recall by. */
+  anchorScope?: string[];
   timeoutMs?: number;
 }
 
@@ -25,12 +27,16 @@ export interface ProviderWakeOutput {
   sources: string[];
   warnings: string[];
   providerName?: string;
+  /** P3-gamma: explicitly false when the active provider cannot filter by anchor. */
+  anchorSupported?: boolean;
 }
 
 export interface ProviderRememberInput {
   identityDir: string;
   uid: string;
   text: string;
+  /** P3-gamma: write meta.session_id for this conversation (optional). */
+  sessionId?: string;
   timeoutMs?: number;
 }
 
@@ -40,6 +46,11 @@ export interface ProviderRememberOutput {
 }
 
 export type { MemoryItem, MemoryProvider, ProviderInfo, RecallRequest } from "../types.js";
+
+export const ANCHOR_UNSUPPORTED_WARNING =
+  "provider 不支持锚点过滤，接续记忆段已省略";
+export const ANCHOR_EMPTY_WARNING =
+  "锚点过滤未命中可归属该对话的记忆，接续记忆段已省略";
 
 /**
  * Reads providers.json from identityDir, selects the active provider and runs
@@ -94,13 +105,36 @@ export async function recallForWake(
   }, timeoutMs);
 
   try {
-    const items = await provider.recall({
+    const request: import("../types.js").RecallRequest = {
       namespace: { identity_uid: input.uid, scope: "private" },
       query: input.query,
       limit,
       session_id: input.sessionId,
       signal: controller.signal
-    });
+    };
+    if (input.anchorScope !== undefined) {
+      request.anchor_scope = [...input.anchorScope];
+    }
+    let items: MemoryItem[];
+    try {
+      items = await provider.recall(request);
+    } catch (error) {
+      if (
+        input.anchorScope !== undefined &&
+        isAgentIdentityError(error) &&
+        error.code === "ANCHOR_UNSUPPORTED"
+      ) {
+        return {
+          text: "",
+          items: [],
+          sources: [],
+          warnings: [ANCHOR_UNSUPPORTED_WARNING],
+          providerName: name,
+          anchorSupported: false
+        };
+      }
+      throw error;
+    }
 
     const text = items.map((item) => item.text).join("\n");
     const sources = collectSources(items);
@@ -177,9 +211,13 @@ export async function rememberWithProvider(
   }, timeoutMs);
 
   try {
+    const item: import("../types.js").MemoryItemInput = { text: input.text };
+    if (input.sessionId !== undefined) {
+      item.meta = { session_id: input.sessionId };
+    }
     const result = await provider.remember(
       { identity_uid: input.uid, scope: "private" },
-      { text: input.text },
+      item,
       { idempotencyKey: randomUUID(), signal: controller.signal }
     );
     const out: ProviderRememberOutput = { providerName: name };

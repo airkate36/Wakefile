@@ -19,6 +19,8 @@ export interface IdentityConfig {
   handoff?: string;
   wake?: string;
   providers?: string;
+  /** P3-gamma: anchor-scoped memory. Defaults to "chain"; "off" disables it. */
+  anchor_memory?: "chain" | "off";
   created_at?: string;
 }
 
@@ -62,8 +64,10 @@ export interface ProvidersConfig {
   providers: Record<string, ProviderConfig>;
 }
 
+export type WakeSectionKind = WakeInclude | "anchor";
+
 export interface WakeSection {
-  kind: WakeInclude;
+  kind: WakeSectionKind;
   chars: number;
   truncated: boolean;
   sources: string[];
@@ -106,6 +110,7 @@ export interface RecallRequest {
   query: string;
   limit: number;
   session_id?: string;
+  anchor_scope?: string[];
   signal: AbortSignal;
 }
 

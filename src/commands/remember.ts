@@ -45,6 +45,7 @@ export async function run(argv: string[]): Promise<number | void> {
     identityDir,
     uid: cfg.uid,
     text,
+    ...(sessionId !== undefined ? { sessionId } : {}),
   });
 
   const idPart = out.id !== undefined ? `, id: ${out.id}` : "";

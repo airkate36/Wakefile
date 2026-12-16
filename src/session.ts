@@ -250,6 +250,42 @@ export function readSessionLock(
   return lock;
 }
 
+export const MAX_ANCHOR_DEPTH = 32;
+
+/**
+ * P3-gamma: resolve the anchor scope from a session lock by walking
+ * `anchor_id` links. Pure read-only; never writes or rewrites a lock.
+ * Returns ids in walk order (current session first), includes the starting id
+ * even when no lock exists for it (the anchor id recorded by its child still
+ * names that conversation). Stops at depth 32 / cycles / a missing ancestor
+ * lock. Corrupt locks and IO failures propagate from readSessionLock.
+ */
+export function resolveAnchorChain(
+  stateDir: string,
+  sessionId: string,
+  maxDepth: number = MAX_ANCHOR_DEPTH
+): string[] {
+  if (typeof sessionId !== "string" || sessionId === "") return [];
+  const limit =
+    Number.isInteger(maxDepth) && maxDepth > 0
+      ? Math.min(maxDepth, MAX_ANCHOR_DEPTH)
+      : MAX_ANCHOR_DEPTH;
+  const scope: string[] = [];
+  const visited = new Set<string>();
+  let current: string = sessionId;
+  let lock: SessionLock | null = readSessionLock(stateDir, current);
+  while (current !== "" && scope.length < limit && !visited.has(current)) {
+    visited.add(current);
+    scope.push(current);
+    if (lock === null) break;
+    if (lock.mode !== "identity" || lock.anchor_id === null) break;
+    const next = lock.anchor_id;
+    lock = readSessionLock(stateDir, next);
+    current = next;
+  }
+  return scope;
+}
+
 function describeChoice(choice: SessionChoice): string {
   if (choice.mode === "none") return "none";
   const anchor = (choice.anchorId ?? null) === null ? "" : `, anchor ${choice.anchorId}`;

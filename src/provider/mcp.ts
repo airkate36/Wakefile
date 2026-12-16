@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { AgentIdentityError } from "../errors.js";
+import { AgentIdentityError, isAgentIdentityError } from "../errors.js";
 import { VERSION } from "../version.js";
 import type {
   Isolation,
@@ -126,8 +126,10 @@ export class McpProvider implements MemoryProvider {
   readonly #env: Record<string, string>;
   readonly #tool: string;
   readonly #bindingArgs: Record<string, string>;
+  readonly #anchorArgKey: string | undefined;
   readonly #rememberTool: string | undefined;
   readonly #rememberArgs: Record<string, string>;
+  readonly #metaArgKey: string | undefined;
 
   constructor(identityDir: string, name: string, cfg: ProviderConfig) {
     if (cfg.trusted !== true) {
@@ -164,16 +166,20 @@ export class McpProvider implements MemoryProvider {
     this.#env = buildChildEnv(cfg.env ?? {}, identityDir);
     this.#tool = tool;
     this.#bindingArgs = {};
+    let anchorArgKey: string | undefined;
     for (const [key, value] of Object.entries(cfg.tools?.recall?.args ?? {})) {
-      if (value === "$query" || value === "$limit") {
+      if (value === "$query" || value === "$limit" || value === "$anchor_scope") {
         this.#bindingArgs[key] = value;
+        if (value === "$anchor_scope") anchorArgKey = key;
       } else {
         this.#bindingArgs[key] = expandValue(value, identityDir);
       }
     }
+    this.#anchorArgKey = anchorArgKey;
 
     this.#rememberTool = undefined;
     this.#rememberArgs = {};
+    let metaArgKey: string | undefined;
     const rememberBinding = cfg.tools?.remember;
     if (rememberBinding !== undefined) {
       const rememberTool = rememberBinding.tool;
@@ -185,13 +191,19 @@ export class McpProvider implements MemoryProvider {
       }
       const rememberArgs: Record<string, string> = {};
       for (const [key, value] of Object.entries(rememberBinding.args ?? {})) {
-        // remember bindings only understand "$text"; any other $-variable is a
-        // mistake and is rejected by expandValue instead of leaking through.
-        rememberArgs[key] = value === "$text" ? value : expandValue(value, identityDir);
+        // remember bindings understand "$text" and "$meta"; any other
+        // $-variable is a mistake and is rejected by expandValue.
+        rememberArgs[key] =
+          value === "$text" || value === "$meta"
+            ? value
+            : expandValue(value, identityDir);
+        if (value === "$meta") metaArgKey = key;
       }
       this.#rememberTool = rememberTool;
       this.#rememberArgs = rememberArgs;
+      this.#metaArgKey = metaArgKey;
     }
+    this.#metaArgKey = metaArgKey;
   }
 
   info(): Promise<ProviderInfo> {
@@ -206,17 +218,36 @@ export class McpProvider implements MemoryProvider {
   }
 
   recall(req: RecallRequest): Promise<MemoryItem[]> {
+    if (req.anchor_scope !== undefined && this.#anchorArgKey === undefined) {
+      return Promise.reject(
+        new AgentIdentityError(
+          "ANCHOR_UNSUPPORTED",
+          'mcp provider has no "$anchor_scope" recall binding; anchor filtering unsupported'
+        )
+      );
+    }
     const recallArgs: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(this.#bindingArgs)) {
       if (value === "$query") {
         recallArgs[key] = req.query;
       } else if (value === "$limit") {
         recallArgs[key] = req.limit;
+      } else if (value === "$anchor_scope") {
+        if (req.anchor_scope !== undefined) {
+          recallArgs[key] = JSON.stringify(req.anchor_scope);
+        }
       } else {
         recallArgs[key] = value;
       }
     }
-    return this.#callTool(this.#tool, recallArgs, req.signal);
+    return this.#callTool(
+      this.#tool,
+      recallArgs,
+      req.signal,
+      req.anchor_scope !== undefined && this.#anchorArgKey !== undefined
+        ? { requiredParam: this.#anchorArgKey }
+        : undefined
+    );
   }
 
   remember(
@@ -241,9 +272,32 @@ export class McpProvider implements MemoryProvider {
     }
     const rememberArgs: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(this.#rememberArgs)) {
-      rememberArgs[key] = value === "$text" ? item.text : value;
+      rememberArgs[key] =
+        value === "$text"
+          ? item.text
+          : value === "$meta"
+            ? JSON.stringify(item.meta ?? {})
+            : value;
     }
-    return this.#callTool(rememberTool, rememberArgs, options.signal).then(() => ({}));
+    const metaSent = this.#metaArgKey !== undefined && item.meta !== undefined;
+    return this.#callTool(
+      rememberTool,
+      rememberArgs,
+      options.signal,
+      metaSent ? { requiredParam: this.#metaArgKey } : undefined
+    ).then(
+      () => ({}),
+      (error: unknown) => {
+        // Older providers do not accept a meta argument: keep them working,
+        // without provenance (anchor filtering will simply find no items).
+        if (metaSent && isAgentIdentityError(error) && error.code === "ANCHOR_UNSUPPORTED") {
+          const fallbackArgs = { ...rememberArgs };
+          delete fallbackArgs[this.#metaArgKey!];
+          return this.#callTool(rememberTool, fallbackArgs, options.signal).then(() => ({}));
+        }
+        throw error;
+      }
+    );
   }
 
   /**
@@ -254,7 +308,8 @@ export class McpProvider implements MemoryProvider {
   #callTool(
     toolName: string,
     toolArgs: Record<string, unknown>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    options?: { requiredParam?: string }
   ): Promise<MemoryItem[]> {
     return new Promise<MemoryItem[]>((resolve, reject) => {
       let child: ReturnType<typeof spawn>;
@@ -462,11 +517,32 @@ export class McpProvider implements MemoryProvider {
             list && typeof list === "object" && Array.isArray((list as { tools?: unknown }).tools)
               ? ((list as { tools: Array<{ name?: unknown }> }).tools)
               : [];
-          if (!tools.some((tool) => tool && tool.name === toolName)) {
+          const listedTool = tools.find((tool) => tool && tool.name === toolName);
+          if (!listedTool) {
             throw new AgentIdentityError(
               "PROVIDER_ERROR",
               `mcp server does not expose tool "${toolName}"`
             );
+          }
+          if (options?.requiredParam !== undefined) {
+            const schema = (listedTool as { inputSchema?: unknown }).inputSchema;
+            const props =
+              schema !== null &&
+              typeof schema === "object" &&
+              (schema as { properties?: unknown }).properties !== null &&
+              typeof (schema as { properties?: unknown }).properties === "object" &&
+              !Array.isArray((schema as { properties?: unknown }).properties)
+                ? ((schema as { properties: Record<string, unknown> }).properties)
+                : undefined;
+            if (
+              props === undefined ||
+              !Object.prototype.hasOwnProperty.call(props, options.requiredParam)
+            ) {
+              throw new AgentIdentityError(
+                "ANCHOR_UNSUPPORTED",
+                `mcp tool "${toolName}" does not declare "${options.requiredParam}" in inputSchema.properties; anchor filtering unsupported`
+              );
+            }
           }
 
           const result = await send("tools/call", {
