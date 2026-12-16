@@ -130,7 +130,7 @@ function corrupt(message: string, p: string): AgentIdentityError {
 export function parseSessionLockRecord(raw: string, p: string): SessionLock {
   let data: unknown;
   try {
-    data = JSON.parse(raw);
+    data = JSON.parse(raw.replace(/^\uFEFF/, ""));
   } catch {
     throw corrupt("Session lock is not valid JSON", p);
   }

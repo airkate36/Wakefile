@@ -19,7 +19,7 @@ export async function run(argv: string[]): Promise<number | void> {
     "state-dir",
     "persona-pack",
   ]);
-  const anchorId = opt(options, "anchor") ?? null;
+  let anchorId = opt(options, "anchor") ?? null;
   if (
     positionals.length !== 1 &&
     !(anchorId !== null && positionals.length === 0)
@@ -87,6 +87,11 @@ export async function run(argv: string[]): Promise<number | void> {
       const pending = readPendingChoice(paths.stateDir, sessionId);
       if (pending !== null && pending.mode === "identity" && pending.identity_id === cfg.id) {
         effectivePack = normalizePersonaPack(pending.persona_pack);
+        // P4-D3.1 S3: a pending `choice set --anchor` must not lose its
+        // continuation chain when `wake --session` is called without --anchor.
+        if (anchorId === null && typeof pending.anchor_id === "string" && pending.anchor_id !== "") {
+          anchorId = pending.anchor_id;
+        }
       }
     }
   }
@@ -106,7 +111,8 @@ export async function run(argv: string[]): Promise<number | void> {
     recallFn: recallForWake,
     ...(effectivePack !== undefined ? { personaPack: effectivePack } : {}),
     ...(anchorNote !== undefined ? { headerNote: anchorNote } : {}),
-    ...(anchorId !== null ? { lockSource: "explicit" as const, anchorId } : {}),
+    lockSource: "explicit" as const,
+    ...(anchorId !== null ? { anchorId } : {}),
   });
 
   if (options["json"] === true) {
