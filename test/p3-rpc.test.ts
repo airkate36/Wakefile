@@ -174,6 +174,20 @@ test("p3 rpc: state in an unmapped workspace is 'none' (mapped:false) and never 
   assert.equal(v.identities.items.length >= 2, true);
 });
 
+test("p3 rpc: unmapped workspace can explicitly choose none and the pending choice is kept", async (t) => {
+  const fx = fixture({ workspace: path.join("outside", "elsewhere") });
+  t.after(() => rmrf(fx.root));
+  const v = mustOk(await call(fx, "select", { sessionId: "s1", choice: { mode: "none" } }));
+  assert.equal(v.workspace.mapped, false);
+  assert.equal(v.selection.source, "pending");
+  assert.equal(v.selection.mode, "none");
+  assert.equal(v.selection.identityId, null);
+  assert.equal(readPendingChoice(fx.stateDir, "s1")!.mode, "none");
+  const again = mustOk(await call(fx, "state", { sessionId: "s1" }));
+  assert.equal(again.selection.source, "pending");
+  assert.equal(again.selection.mode, "none");
+});
+
 test("p3 rpc: state reports a deleted workspace-default identity as an invalid workspace (not a silent none)", async (t) => {
   const fx = fixture();
   t.after(() => rmrf(fx.root));
