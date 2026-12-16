@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { AgentIdentityError } from "./errors.js";
-import { writeFileExclusive } from "./util/fs.js";
+import { writeFileExclusive, writeTextFileAtomic } from "./util/fs.js";
 
 /** Whether a session carries an identity (`identity`) or explicitly disabled it (`none`). */
 export type ChoiceMode = "identity" | "none";
@@ -572,17 +572,9 @@ export function switchPersonaPack(
   if (parsed.session_id !== sessionId) {
     throw corrupt("Session lock session_id mismatch", p);
   }
-  const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
   try {
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify(parsed, null, 2) + "\n", "utf8");
-    fs.renameSync(tmp, p);
+    writeTextFileAtomic(p, JSON.stringify(parsed, null, 2) + "\n");
   } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      /* best effort */
-    }
     throw new AgentIdentityError(
       "STATE_IO_ERROR",
       `Cannot write session lock (please retry): ${(err as Error).message}`

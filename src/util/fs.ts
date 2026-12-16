@@ -92,20 +92,34 @@ export function writeTextFileAtomic(p: string, content: string): void {
  * resolution.
  */
 export function writeFileExclusive(p: string, content: string): boolean {
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  let fd: number;
+  const dir = path.dirname(p);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(
+    dir,
+    `.${path.basename(p)}.${process.pid}.${randomBytes(4).toString("hex")}.excl.tmp`
+  );
+  let fd: number | undefined;
   try {
-    fd = fs.openSync(p, "wx");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
-    throw err;
-  }
-  try {
+    fd = fs.openSync(tmp, "wx");
     fs.writeFileSync(fd, content, "utf8");
-  } finally {
+    fs.fsyncSync(fd);
     fs.closeSync(fd);
+    fd = undefined;
+    // Publish the fully written file atomically: the final name never exists
+    // with zero or partial content. Concurrent creators get EEXIST.
+    try {
+      fs.linkSync(tmp, p);
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw err;
+    }
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore cleanup failure */ }
+    }
+    try { fs.unlinkSync(tmp); } catch { /* already moved or never created */ }
   }
-  return true;
 }
 
 export function listDirectories(dir: string): string[] {
