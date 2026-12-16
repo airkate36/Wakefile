@@ -382,7 +382,7 @@ Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host �
 - **全工作区入口**：身份/人格入口不再要求 `identityByWorkspace` 有该工作区。映射只作「跟随工作区」默认；未映射工作区（如 `C:\work\unmapped`、默认工作区、新目录）也显示选择器，显式选身份/不启用即生效，不选直接发送则不注入。优先级仍是显式 > 工作区映射 > 不注入，DSH 本体无改动。
 - **跨对话状态缓存**：Client 以 `sessionId` 为键缓存最近成功的 Host `state`（上限 50 条）；右上角身份、人格两个入口切换对话时先用缓存立即显示，后台再刷新。缓存只用于显示，写入仍由 Host 校验；刷新失败保留旧数据。
 - **身份可删**：身份编辑里新增「删除身份…」；预览显示引用数量（已锁会话、待生效选择、外部记忆 provider、坏记录）并阻止误删；必须勾选知情确认才会删除。Host 删除前把整个身份目录（人格、人格包、定义历史、本地记忆）备份到 `state/trash/identities/<slug>-<时间>-<随机>/`，写 manifest；CLI `agent-id identity delete <slug> --yes [--force]` 可把仍被引用时的阻塞原因打印出来，`--force` 只解绑并备份锁/待定文件，不删除 DSH 对话记录、不能越过外部 provider 或损坏引用；`agent-id identity restore <备份目录或 backupId>` 恢复身份及被解绑引用（目标已存在则拒绝）。
-- **RPC**（`/agent-identity`）：新增 `identityDeletePreview`、`deleteIdentity`；Client 不发送路径，删除回执里的 `backupId` 是目录名，不是绝对路径。新增 Host 服务 `sessionQuery`、`workspaceController` 只用于读取会话标题/归档状态，服务缺失时按既有降级策略处理。
+- **RPC**（`/agent-identity`）：新增 `identityDeletePreview`、`deleteIdentity`；Client 不发送路径，删除回执里的 `backupId` 是目录名，不是绝对路径。读取 Host 服务 `sessionQuery`、`workspaceController` 只用于会话标题/归档状态，服务缺失时按既有降级策略处理。
 - **测试**：`npm test` 详见本次提交；`test/p4-v044-identity-delete.test.ts` 覆盖备份/恢复/引用阻塞/force/confirm/外部 provider/坏引用 fail-closed。
 - **DSH 版本适配**：长期兼容矩阵与升级检查点见 `C:\work\alpha\docs\规划-agent-identity-20261216.md`（未写入本仓库）。
 
