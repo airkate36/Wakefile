@@ -166,9 +166,11 @@ let component: ((props: Record<string, unknown>) => AnyEl | null) | null = null;
 bundle.apply({
   connection: { rpc: { call: async () => ({ ok: true, value: {} }) } },
   slots: {
-    inject: (_slot: string, cb: () => unknown) => cb(),
-    register: (_def: unknown, comp: unknown) => {
-      component = comp as (props: Record<string, unknown>) => AnyEl | null;
+    inject: (slot: string, cb: () => unknown) => (slot === "conversation.hero.options" ? cb() : () => {}),
+    register: (def: unknown, comp: unknown) => {
+      if ((def as { name?: string }).name === "conversation.hero.options") {
+        component = comp as (props: Record<string, unknown>) => AnyEl | null;
+      }
       return () => {};
     },
   },

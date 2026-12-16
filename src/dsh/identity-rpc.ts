@@ -9,6 +9,7 @@ import {
   listRecentAnchors,
   loadChoiceIdentity,
   readPendingChoice,
+  switchPersonaPackValidated,
   toChoiceProblem,
   validateChoice,
   writePendingChoice,
@@ -33,6 +34,7 @@ import {
 import { isValidSlug } from "../identity.js";
 import { loadPersona } from "../persona.js";
 import { uuidv7 } from "../util/uuid.js";
+import type { PersonaSwitch } from "../session.js";
 import type { AgentIdentityPluginConfig } from "./index.js";
 
 /**
@@ -57,7 +59,7 @@ import type { AgentIdentityPluginConfig } from "./index.js";
 
 export const RPC_CHANNEL = "/agent-identity";
 
-export const RPC_ENDPOINTS = ["state", "select", "createIdentity", "setDefinition"] as const;
+export const RPC_ENDPOINTS = ["state", "select", "createIdentity", "setDefinition", "switchPersona"] as const;
 export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number];
 
 const RPC_METHODS = new Set<string>(RPC_ENDPOINTS);
@@ -313,6 +315,8 @@ export interface ClientSelection {
   selectedAt: string | null;
   /** P4-D3a: normalized persona pack slug of the effective selection ("default" when unset/none). */
   personaPack: string;
+  /** P4-D3.1: append-only persona-pack switch history for the locked session. */
+  personaSwitches: PersonaSwitch[];
   error: ClientErrorShape | null;
 }
 
@@ -506,6 +510,7 @@ function emptySelection(): ClientSelection {
     boundAt: null,
     selectedAt: null,
     personaPack: "default",
+    personaSwitches: [],
     error: null,
   };
 }
@@ -620,6 +625,7 @@ export class IdentityRpcService {
       if (endpoint === "state") return await this.handleState(payload, signal);
       if (endpoint === "select") return await this.handleSelect(payload, signal);
       if (endpoint === "createIdentity") return await this.handleCreateIdentity(payload, signal);
+      if (endpoint === "switchPersona") return await this.handleSwitchPersona(payload, signal);
       return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
@@ -813,6 +819,7 @@ export class IdentityRpcService {
             locked: true,
             boundAt: state.bound_at,
             personaPack: state.persona_pack,
+            personaSwitches: state.persona_switches,
             error: toClientError(
               new AgentIdentityError(code, state.problem?.message ?? "locked identity is no longer valid"),
               "identity"
@@ -831,6 +838,7 @@ export class IdentityRpcService {
           locked: true,
           boundAt: state.bound_at,
           personaPack: state.persona_pack,
+          personaSwitches: state.persona_switches,
         };
       }
       case "pending": {
@@ -988,7 +996,42 @@ export class IdentityRpcService {
         status,
         reason: reason ? { code: reason.code, message: reason.message } : null,
       };
+  });
+  }
+
+  // -------------------------------------------------------------------------
+  // switchPersona (P4-D3.1)
+  // -------------------------------------------------------------------------
+
+  private async handleSwitchPersona(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientState>> {
+    assertOnlyKeys(payload, ["sessionId", "personaPack"], "switchPersona payload");
+    const sessionId = requireSessionId(payload);
+    const personaPack = requireSlug(payload["personaPack"], "personaPack");
+    let agent: unknown;
+    try {
+      agent = this.getAgent(sessionId);
+    } catch {
+      agent = undefined;
+    }
+    if (agent === undefined || agent === null) {
+      throw invalidArgs(`Unknown session: ${sessionId}`);
+    }
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    const { stateDir, identitiesDir } = this.dirs();
+    switchPersonaPackValidated({
+      stateDir,
+      identitiesDir,
+      sessionId,
+      personaPack,
+      by: "client",
     });
+    const value = await this.buildState(sessionId, signal);
+    return this.ok(value);
   }
 
   // -------------------------------------------------------------------------

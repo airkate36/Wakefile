@@ -39,7 +39,7 @@ Usage:
   agent-id wake --anchor <old-session-id> [--session <sid>] [--dry-run] [--json]
   agent-id recall <id|path> [--session <sid>] "query"
   agent-id remember <id|path> [--session <sid>] [--identities-dir <dir>] [--state-dir <dir>] "text"
-  agent-id choice <state|identities|anchors|set|clear|pending> ...   (new-session identity selection)
+  agent-id choice <state|identities|anchors|set|clear|pending|pack> ...   (new-session identity selection; pack switches a locked session's persona)
   agent-id persona list <id|path> [--json]          list persona packs (default + persona-packs/<slug>)
   agent-id persona preview <id|path> [--pack <slug>] [--json]
       preview an assembled persona pack with chars / max_chars / sources (read-only)

@@ -10,6 +10,7 @@ import {
   writePendingChoice,
   isInvalidChoiceError,
   isRetryableStateError,
+  switchPersonaPackValidated,
   toChoiceProblem,
 } from "../choice.js";
 import { opt, parseArgs } from "../util/args.js";
@@ -27,6 +28,9 @@ const USAGE = `Usage: agent-id choice <subcommand> [args] [--identities-dir <dir
       Validate and write (or replace) the pending selection for a session that
       has not been locked yet. --persona-pack picks a persona pack for the new
       session; omitted = default (with --anchor: inherit the anchor's pack).
+  agent-id choice pack <session-id> <pack-slug> [--by <source>]
+      Switch the persona pack of a locked identity session (identity and
+      anchor are unchanged; the switch is appended to the lock history).
   agent-id choice clear <session-id>
       Drop the pending selection (back to the workspace default).`;
 
@@ -38,6 +42,7 @@ export async function run(argv: string[]): Promise<number | void> {
     "identities-dir",
     "state-dir",
     "persona-pack",
+    "by",
   ]);
   const [sub, ...rest] = positionals;
   if (!sub) throw new AgentIdentityError("INVALID_ARGS", USAGE);
@@ -153,6 +158,34 @@ export async function run(argv: string[]): Promise<number | void> {
       clearPendingChoice(stateDir, sessionId);
       print({ ok: true, cleared: sessionId });
       return;
+    }
+    case "pack": {
+      const sessionId = rest[0];
+      const personaPack = rest[1];
+      if (!sessionId || !personaPack || rest.length > 2) {
+        throw new AgentIdentityError("INVALID_ARGS", USAGE);
+      }
+      const by = opt(options, "by") ?? "cli";
+      if (by.trim() === "") {
+        throw new AgentIdentityError("INVALID_ARGS", "--by requires a non-empty source.");
+      }
+      try {
+        const result = switchPersonaPackValidated({
+          stateDir,
+          identitiesDir,
+          sessionId,
+          personaPack,
+          by,
+        });
+        print({ ok: true, ...result });
+        return;
+      } catch (error) {
+        if (isInvalidChoiceError(error) || isRetryableStateError(error)) {
+          print({ ok: false, error: toChoiceProblem(error) });
+          return 1;
+        }
+        throw error;
+      }
     }
     case "pending": {
       const sessionId = rest[0];

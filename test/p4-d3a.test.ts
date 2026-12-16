@@ -13,6 +13,7 @@ import {
   parsePending,
   pendingPath,
   readPendingChoice,
+  switchPersonaPackValidated,
   validateChoice,
   writePendingChoice,
   writePendingRecord,
@@ -969,4 +970,128 @@ test("D3a CLI: wake --anchor 缺省继承旧锁的 concise，显式 --persona-pa
   assert.equal(readSessionLock(path.join(home, "state"), "s-new2")?.persona_pack, "formal");
   // the old lock is read-only and keeps concise
   assert.equal(readSessionLock(path.join(home, "state"), "s-old")?.persona_pack, "concise");
+});
+
+test("D3.1 RPC switchPersona: 已锁会话切包成功返回新 state，身份不改；坏包报错不写", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  const concise = validateChoice({
+    stateDir: fx.stateDir,
+    identitiesDir: fx.identitiesDir,
+    choice: { mode: "identity", identityId: "alpha", personaPack: "concise" },
+  });
+  assert.equal(concise.mode, "identity");
+  if (concise.mode !== "identity") return;
+  bindValidatedChoice(fx.stateDir, "s-d31-rpc", concise);
+  const service = new IdentityRpcService({
+    config: { identitiesDir: fx.identitiesDir, stateDir: fx.stateDir },
+    getAgent: (id) => (id === "s-d31-rpc" ? { id } : undefined),
+    resolveWorkspace: {
+      mapped: () => true,
+      match: () => null,
+      fallbackSlug: () => null,
+      ensure: async () => fx.root,
+    },
+    warn: () => {},
+  });
+  const signal = new AbortController().signal;
+  const stateBefore = (await service.call("state", { sessionId: "s-d31-rpc" }, signal)) as RpcResult<ClientState>;
+  assert.equal(stateBefore.ok, true);
+  if (!stateBefore.ok) return;
+  assert.equal(stateBefore.value.selection.personaPack, "concise");
+
+  const switched = (await service.call(
+    "switchPersona",
+    { sessionId: "s-d31-rpc", personaPack: "formal" },
+    signal
+  )) as RpcResult<ClientState>;
+  assert.equal(switched.ok, true, switched.ok ? "" : JSON.stringify(switched.error));
+  if (!switched.ok) return;
+  assert.equal(switched.value.selection.source, "locked");
+  assert.equal(switched.value.selection.identityId, "alpha");
+  assert.equal(switched.value.selection.personaPack, "formal");
+  assert.equal(switched.value.selection.personaSwitches?.length, 1);
+  const lockAfter = readSessionLock(fx.stateDir, "s-d31-rpc");
+  assert.equal(lockAfter?.identity_id, "alpha");
+  assert.equal(lockAfter?.persona_pack, "formal");
+  assert.equal(lockAfter?.persona_switches?.[0]?.by, "client");
+  assert.equal(lockAfter?.persona_switches?.[0]?.from, "concise");
+  assert.equal(lockAfter?.persona_switches?.[0]?.to, "formal");
+
+  const lockRaw = fs.readFileSync(sessionLockPath(fx.stateDir, "s-d31-rpc"), "utf8");
+  const bad = (await service.call(
+    "switchPersona",
+    { sessionId: "s-d31-rpc", personaPack: "ghost" },
+    signal
+  )) as RpcResult<ClientState>;
+  assert.equal(bad.ok, false);
+  if (!bad.ok) assert.match(bad.error.message, /ghost/);
+  assert.equal(fs.readFileSync(sessionLockPath(fx.stateDir, "s-d31-rpc"), "utf8"), lockRaw);
+});
+
+test("D3.1 switchPersonaPackValidated: 只改人格包字段并追加 switch 记录，幂等与坏包不写", (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  const concise = validateChoice({
+    stateDir: fx.stateDir,
+    identitiesDir: fx.identitiesDir,
+    choice: { mode: "identity", identityId: "alpha", personaPack: "concise" },
+  });
+  assert.equal(concise.mode, "identity");
+  if (concise.mode !== "identity") return;
+  bindValidatedChoice(fx.stateDir, "s-switch", concise);
+  const before = readSessionLock(fx.stateDir, "s-switch");
+  assert.ok(before);
+  const lockPath = sessionLockPath(fx.stateDir, "s-switch");
+  const beforeRaw = fs.readFileSync(lockPath, "utf8");
+
+  const changed = switchPersonaPackValidated({
+    stateDir: fx.stateDir,
+    identitiesDir: fx.identitiesDir,
+    sessionId: "s-switch",
+    personaPack: "formal",
+    by: "cli",
+    at: "2026-12-16T13:00:00.000Z",
+  });
+  assert.equal(changed.changed, true);
+  assert.equal(changed.seq, 1);
+  const after = readSessionLock(fx.stateDir, "s-switch");
+  assert.ok(after);
+  assert.equal(after.identity_id, "alpha");
+  assert.equal(after.identity_uid, before!.identity_uid);
+  assert.equal(after.anchor_id, before!.anchor_id);
+  assert.equal(after.persona_pack, "formal");
+  assert.equal(after.persona_switches?.length, 1);
+  assert.deepEqual(after.persona_switches?.[0], {
+    seq: 1,
+    from: "concise",
+    to: "formal",
+    at: "2026-12-16T13:00:00.000Z",
+    by: "cli",
+  });
+
+  const rawAfterSwitch = fs.readFileSync(lockPath, "utf8");
+  const same = switchPersonaPackValidated({
+    stateDir: fx.stateDir,
+    identitiesDir: fx.identitiesDir,
+    sessionId: "s-switch",
+    personaPack: "formal",
+  });
+  assert.equal(same.changed, false);
+  assert.equal(same.seq, null);
+  assert.equal(fs.readFileSync(lockPath, "utf8"), rawAfterSwitch);
+  assert.equal(readSessionLock(fx.stateDir, "s-switch")?.persona_switches?.length, 1);
+
+  assertCode(
+    () =>
+      switchPersonaPackValidated({
+        stateDir: fx.stateDir,
+        identitiesDir: fx.identitiesDir,
+        sessionId: "s-switch",
+        personaPack: "ghost",
+      }),
+    "IDENTITY_INVALID"
+  );
+  assert.equal(fs.readFileSync(lockPath, "utf8"), rawAfterSwitch);
+  assert.notEqual(beforeRaw, rawAfterSwitch);
 });

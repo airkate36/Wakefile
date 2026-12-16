@@ -44,6 +44,70 @@ export interface SessionLock {
    * silently treating it as default.
    */
   persona_pack?: string;
+  /**
+   * P4-D3.1: append-only persona pack switch history for a locked session.
+   * Each entry records the switch from one pack slug to another; the identity
+   * (uid / id / anchor) is never touched by a switch.
+   */
+  persona_switches?: PersonaSwitch[];
+}
+
+/** P4-D3.1: one persona pack switch on a locked session. */
+export interface PersonaSwitch {
+  /** 1-based monotonic sequence number within the session. */
+  seq: number;
+  /** Effective pack before the switch (`default` when absent on an old lock). */
+  from: string;
+  /** New effective pack slug. */
+  to: string;
+  /** ISO-8601 timestamp of the switch. */
+  at: string;
+  /** Trigger source, e.g. `cli` / `rpc` / `client`. */
+  by?: string;
+}
+
+const PACK_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** Normalize a persona pack value: absent / null / empty / "default" => `default`. */
+export function normalizePackSlug(value: string | null | undefined): string {
+  if (value === undefined || value === null || value === "" || value === "default") return "default";
+  return value;
+}
+
+function parsePersonaSwitches(raw: unknown, p: string): PersonaSwitch[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw corrupt("Session lock persona_switches must be an array", p);
+  const out: PersonaSwitch[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw corrupt("Session lock persona_switches entry must be an object", p);
+    }
+    const s = item as Record<string, unknown>;
+    if (s["seq"] !== i + 1) {
+      throw corrupt("Session lock persona_switches seq must be contiguous from 1", p);
+    }
+    if (typeof s["from"] !== "string" || s["from"] === "") {
+      throw corrupt("Session lock persona_switches entry missing from", p);
+    }
+    if (typeof s["to"] !== "string" || s["to"] === "") {
+      throw corrupt("Session lock persona_switches entry missing to", p);
+    }
+    if (typeof s["at"] !== "string" || s["at"] === "") {
+      throw corrupt("Session lock persona_switches entry missing at", p);
+    }
+    if (s["by"] !== undefined && typeof s["by"] !== "string") {
+      throw corrupt("Session lock persona_switches entry by must be a string", p);
+    }
+    out.push({
+      seq: i + 1,
+      from: s["from"],
+      to: s["to"],
+      at: s["at"],
+      ...(s["by"] !== undefined ? { by: s["by"] as string } : {}),
+    });
+  }
+  return out;
 }
 
 export function sessionLockPath(stateDir: string, sessionId: string): string {
@@ -139,6 +203,7 @@ export function parseSessionLockRecord(raw: string, p: string): SessionLock {
   if (typeof obj["persona_digest"] !== "string") {
     throw corrupt("Session lock missing persona_digest", p);
   }
+  const switches = parsePersonaSwitches(obj["persona_switches"], p);
   return {
     schema: 1,
     session_id: sessionId,
@@ -150,6 +215,7 @@ export function parseSessionLockRecord(raw: string, p: string): SessionLock {
     identity_id: obj["identity_id"],
     persona_digest: obj["persona_digest"],
     ...(rawPack !== undefined ? { persona_pack: rawPack } : {}),
+    ...(switches !== undefined && switches.length > 0 ? { persona_switches: switches } : {}),
   };
 }
 
@@ -398,4 +464,93 @@ export function bindSession(
 
 export function sessionHash(sessionId: string): string {
   return sha256(sessionId);
+}
+
+/**
+ * P4-D3.1: switch the persona pack of an already locked identity session.
+ *
+ * - The identity (`identity_uid`, `identity_id`, `anchor_id`, `source`,
+ *   `bound_at`) is never touched; only `persona_pack` and `persona_switches`
+ *   are updated, plus `persona_digest` for the new pack's text.
+ * - Validation (does the pack exist / parse / match budget) is the caller's
+ *   job before calling; this function only enforces the lock shape.
+ * - Re-selecting the current pack is idempotent: nothing is written.
+ * - The new lock is serialized, re-parsed (so what is written is exactly what
+ *   can be read) and written via temp file + rename.
+ * - Returns `{ changed: false, seq: null }` on idempotent no-op, `{ changed: true,
+ *   seq, lock }` when a switch was appended.
+ */
+export function switchPersonaPack(
+  stateDir: string,
+  sessionId: string,
+  targetPack: string,
+  opts: { personaDigest: string; by?: string; at?: string }
+): { changed: boolean; seq: number | null; lock: SessionLock } {
+  if (typeof sessionId !== "string" || sessionId === "") {
+    throw new AgentIdentityError("INVALID_ARGS", "Session id is required.");
+  }
+  if (typeof targetPack !== "string" || targetPack === "" || !PACK_SLUG.test(targetPack)) {
+    throw new AgentIdentityError("INVALID_ARGS", "targetPack must be a non-empty pack slug.");
+  }
+  if (typeof opts.personaDigest !== "string" || opts.personaDigest === "") {
+    throw new AgentIdentityError("INVALID_ARGS", "personaDigest is required.");
+  }
+  const existing = readSessionLock(stateDir, sessionId);
+  if (existing === null) {
+    throw new AgentIdentityError(
+      "SESSION_NOT_LOCKED",
+      `Session ${sessionId} has no lock; choose an identity first (choice set).`
+    );
+  }
+  if (existing.mode === "none") {
+    throw new AgentIdentityError(
+      "SESSION_IDENTITY_LOCKED",
+      "Session is locked to no identity; cannot switch persona pack."
+    );
+  }
+  const current = normalizePackSlug(existing.persona_pack);
+  if (current === targetPack) {
+    return { changed: false, seq: null, lock: existing };
+  }
+  const history = existing.persona_switches ? [...existing.persona_switches] : [];
+  const seq = history.length + 1;
+  const entry: PersonaSwitch = {
+    seq,
+    from: current,
+    to: targetPack,
+    at: opts.at ?? new Date().toISOString(),
+    ...(opts.by !== undefined ? { by: opts.by } : {}),
+  };
+  history.push(entry);
+  const next: SessionLock = {
+    ...existing,
+    persona_pack: targetPack === "default" ? undefined : targetPack,
+    persona_digest: opts.personaDigest,
+    persona_switches: history,
+  };
+  if (next.persona_pack === undefined) delete next.persona_pack;
+  const serialized = JSON.stringify(next, null, 2) + "\n";
+  const p = sessionLockPath(stateDir, sessionId);
+  // Round-trip through the parser: what is written is exactly what can be read.
+  const parsed = parseSessionLockRecord(serialized, p);
+  if (parsed.session_id !== sessionId) {
+    throw corrupt("Session lock session_id mismatch", p);
+  }
+  const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(parsed, null, 2) + "\n", "utf8");
+    fs.renameSync(tmp, p);
+  } catch (err) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      /* best effort */
+    }
+    throw new AgentIdentityError(
+      "STATE_IO_ERROR",
+      `Cannot write session lock (please retry): ${(err as Error).message}`
+    );
+  }
+  return { changed: true, seq, lock: parsed };
 }

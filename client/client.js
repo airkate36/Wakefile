@@ -1846,6 +1846,141 @@
         }
 
         // ------------------------------------------------------------------
+        // P4-D3.1: persistent persona-pack switcher in the session header.
+        // Data is always fetched from the Host; the Client never chooses a
+        // pack or rewrites lock files itself.
+        // ------------------------------------------------------------------
+        var HEADER_SLOT = 'conversation.session.header.utilities'
+        var HEADER_ID = 'agent-identity.pack-switcher'
+
+        function PackSwitcher(props) {
+          var sessionId = props && props.sessionId
+          var rpc = props && props.rpc
+          var snapState = useState({ status: 'loading', data: null, error: null })
+          var snap = snapState[0], setSnap = snapState[1]
+          var uiState = useState({ open: false, busy: null, error: null, notice: '' })
+          var ui = uiState[0], setUi = uiState[1]
+          var rootRef = useRef(null)
+          var mountedRef = useRef(true)
+          var seqRef = useRef(0)
+
+          function fetchState() {
+            if (!sessionId) return
+            seqRef.current += 1
+            var mine = seqRef.current
+            rpcCall(rpc, 'state', { sessionId: sessionId }).then(function (res) {
+              if (!mountedRef.current || mine !== seqRef.current) return
+              if (res && res.ok) setSnap({ status: 'ready', data: res.value, error: null })
+              else setSnap({ status: 'error', data: null, error: (res && res.error) || null })
+            })
+          }
+
+          useEffect(function () {
+            mountedRef.current = true
+            setSnap({ status: 'loading', data: null, error: null })
+            fetchState()
+            return function () { mountedRef.current = false }
+          }, [sessionId])
+
+          useEffect(function () {
+            if (!ui.open) return undefined
+            function onDown(e) {
+              if (rootRef.current && e && e.target && rootRef.current.contains(e.target)) return
+              setUi(function (u) { return Object.assign({}, u, { open: false, error: null }) })
+            }
+            document.addEventListener('mousedown', onDown)
+            return function () { document.removeEventListener('mousedown', onDown) }
+          }, [ui.open])
+
+          var data = snap.data
+          var sel = (data && data.selection) || {}
+          if (!data || sel.source !== 'locked' || sel.mode !== 'identity' || sel.error) return null
+          var identity = findIdentityItem(data, sel.identityId)
+          if (!identity) return null
+          var packs = packsOfIdentity(data, sel.identityId)
+          var current = sel.personaPack || 'default'
+          var label = packDisplayFor(data, sel.identityId, current)
+
+          function choosePack(pack) {
+            if (ui.busy || !pack || !pack.slug) return
+            if (pack.slug === current) {
+              setUi(function (u) { return Object.assign({}, u, { open: false, error: null }) })
+              return
+            }
+            setUi(function (u) { return Object.assign({}, u, { busy: pack.slug, error: null, notice: '' }) })
+            rpcCall(rpc, 'switchPersona', { sessionId: sessionId, personaPack: pack.slug }).then(function (res) {
+              if (!mountedRef.current) return
+              if (res && res.ok) {
+                setSnap({ status: 'ready', data: res.value, error: null })
+                setUi(function (u) {
+                  return Object.assign({}, u, {
+                    busy: null,
+                    error: null,
+                    notice: '已切换人格包：' + packDisplayName(pack, pack.slug),
+                  })
+                })
+              } else {
+                setUi(function (u) {
+                  return Object.assign({}, u, { busy: null, error: (res && res.error) || null, notice: '' })
+                })
+              }
+            })
+          }
+
+          var btnStyle = {
+            display: 'inline-flex', alignItems: 'center', gap: '6px', height: '28px', padding: '0 9px',
+            border: '1px solid rgba(255,255,255,0.18)', borderRadius: '8px',
+            background: 'rgba(20,22,26,0.55)', color: 'inherit', cursor: ui.busy ? 'default' : 'pointer',
+            fontSize: '12px', lineHeight: '1', whiteSpace: 'nowrap',
+          }
+          var panelStyle = {
+            position: 'absolute', right: 0, top: 'calc(100% + 6px)', zIndex: 90, minWidth: '244px',
+            background: 'rgba(22,24,28,0.97)', border: '1px solid rgba(255,255,255,0.18)',
+            borderRadius: '10px', padding: '8px', boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+            color: '#eef1f5', fontSize: '13px',
+          }
+          var rowStyle = {
+            display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between',
+            gap: '12px', padding: '8px', border: '0', borderRadius: '6px', background: 'transparent',
+            color: 'inherit', cursor: 'pointer', textAlign: 'left', fontSize: '13px',
+          }
+
+          return h('div', { ref: rootRef, style: { position: 'relative', display: 'inline-flex', alignItems: 'center' } },
+            h('button', {
+              type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': ui.open ? 'true' : 'false',
+              title: '切换本会话的人格包', disabled: !!ui.busy,
+              onClick: function () {
+                if (ui.busy) return
+                setUi(function (u) { return Object.assign({}, u, { open: !u.open, error: null, notice: '' }) })
+              },
+              style: btnStyle,
+            },
+              h('span', { style: { opacity: 0.72 } }, '人格'),
+              h('span', {}, label)
+            ),
+            ui.open ? h('div', { role: 'dialog', 'aria-label': '切换人格包', style: panelStyle },
+              h('div', { style: { padding: '2px 8px 6px', fontWeight: 600 } }, '切换本会话人格包'),
+              ui.error ? h('div', { role: 'alert', style: { padding: '4px 8px 6px', color: '#ff9a9a', fontSize: '12px' } }, errorDetail(ui.error)) : null,
+              packs.map(function (p) {
+                var isCurrent = p.slug === current
+                return h('button', {
+                  key: p.slug, type: 'button', disabled: !!ui.busy,
+                  'aria-current': isCurrent ? 'true' : undefined,
+                  onClick: function () { choosePack(p) },
+                  style: Object.assign({}, rowStyle, isCurrent ? { background: 'rgba(255,255,255,0.12)' } : {}),
+                },
+                  h('span', {}, packDisplayName(p, p.slug)),
+                  h('span', { style: { opacity: 0.78, fontSize: '12px' } },
+                    ui.busy === p.slug ? '切换中…' : (isCurrent ? '当前' : '切换')
+                  )
+                )
+              }),
+              ui.notice ? h('div', { role: 'status', 'aria-live': 'polite', style: { padding: '6px 8px 2px', color: '#8fe3a4', fontSize: '12px' } }, ui.notice) : null
+            ) : null
+          )
+        }
+
+        // ------------------------------------------------------------------
         // Plugin surface
         // ------------------------------------------------------------------
         var exportsObject = {
@@ -1884,6 +2019,35 @@
             } catch (error) {
               warn('cannot wait for ' + SLOT, error)
             }
+            try {
+              ctx.slots.inject(HEADER_SLOT, function () {
+                try {
+                  return ctx.slots.register(
+                    {
+                      name: HEADER_SLOT,
+                      id: HEADER_ID,
+                      order: 100,
+                      label: '人格',
+                      inject: function (sessionId) {
+                        var rpc = null
+                        try {
+                          if (ctx.connection && ctx.connection.rpc) rpc = ctx.connection.rpc
+                        } catch (ignored) {
+                          rpc = null
+                        }
+                        return { sessionId: sessionId, rpc: rpc }
+                      },
+                    },
+                    PackSwitcher
+                  )
+                } catch (error) {
+                  warn('persona pack switcher slot registration failed', error)
+                  return function () {}
+                }
+              })
+            } catch (error) {
+              warn('cannot wait for ' + HEADER_SLOT, error)
+            }
           },
         }
         try {
@@ -1907,6 +2071,8 @@
               effectivePackChoice: effectivePackChoice,
               slot: SLOT,
               slotId: SLOT_ID,
+              headerSlot: HEADER_SLOT,
+              headerId: HEADER_ID,
               rpcChannel: RPC_CHANNEL,
               styleId: STYLE_ID,
             },

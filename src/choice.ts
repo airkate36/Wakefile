@@ -16,7 +16,9 @@ import {
   bindChoice,
   readSessionLock,
   sessionLockPath,
+  switchPersonaPack,
   type LockSource,
+  type PersonaSwitch,
   type SessionLock,
 } from "./session.js";
 import type { IdentityConfig } from "./types.js";
@@ -861,6 +863,9 @@ export type SessionChoiceState =
       bound_at: string;
       identity_valid: boolean;
       persona_pack: string;
+      /** P4-D3.1: append-only pack switch history of this session (oldest first). */
+      persona_switches: PersonaSwitch[];
+      persona_switches_ignored?: true;
       problem?: ChoiceProblem;
     }
   | {
@@ -969,6 +974,7 @@ export function getSessionChoiceState(input: SessionChoiceStateInput): SessionCh
       bound_at: lock.bound_at,
       identity_valid: identityValid,
       persona_pack: lockPack,
+      persona_switches: lock.persona_switches ?? [],
     };
     if (prob) return { ...state, problem: prob };
     return state;
@@ -1067,6 +1073,138 @@ export function bindValidatedChoice(
     anchorId: validated.anchorId,
     source: validated.source,
   });
+}
+
+/**
+ * P4-D3.1: switch the persona pack of a locked identity session.
+ *
+ * Only `persona_pack` / `persona_digest` / `persona_switches` change; the
+ * identity (identity_id / identity_uid) and anchor_id are left untouched.
+ * The target pack is fully validated before any write; a missing, unknown or
+ * broken pack throws `IDENTITY_INVALID` and leaves the lock byte-identical.
+ * Selecting the current pack is idempotent (no history entry, no write).
+ * Never writes a `pending` record and never changes the bound identity.
+ */
+export function switchPersonaPackValidated(input: {
+  stateDir: string;
+  identitiesDir: string;
+  sessionId: string;
+  personaPack: string;
+  /** Switch trigger source recorded in history (`cli` / `rpc` / `client`). */
+  by?: string;
+  /** Override timestamp (tests). Defaults to now. */
+  at?: string;
+}): SwitchPersonaPackResult {
+  const { stateDir, identitiesDir, sessionId } = input;
+  const options = { by: input.by, at: input.at };
+  if (typeof sessionId !== "string" || sessionId === "") {
+    throw problem("INVALID_ARGS", "sessionId is required.");
+  }
+  const pack = input.personaPack;
+  if (typeof pack !== "string") {
+    throw problem("INVALID_ARGS", "personaPack must be a non-empty pack slug.");
+  }
+  const switchSession = requireSwitchableLock(stateDir, sessionId);
+  const targetSlug = typeof pack === "string" ? pack.trim() : "";
+  if (targetSlug === "") {
+    throw problem("INVALID_ARGS", "personaPack must be a non-empty pack slug.");
+  }
+  const { identity_id, identity_uid } = switchSession;
+  // Resolve the locked identity and verify it is still the same identity
+  // (uid unchanged). A replaced identity must not be silently re-bound.
+  let identityDir: string;
+  let cfg: IdentityConfig;
+  try {
+    identityDir = resolveIdentityDir(identity_id, identitiesDir);
+    cfg = loadChoiceIdentity(identityDir, identity_id);
+  } catch (err) {
+    if (isRetryableStateError(err)) throw err;
+    throw problem(
+      "IDENTITY_INVALID",
+      `locked identity ${JSON.stringify(identity_id)} cannot be loaded: ${(err as Error).message}`
+    );
+  }
+  if (cfg.uid !== identity_uid) {
+    throw problem(
+      "IDENTITY_INVALID",
+      `locked identity ${identity_id} was replaced (uid ${cfg.uid} != ${identity_uid}); refusing to switch pack.`
+    );
+  }
+  // Validate the target pack fully (exists, manifest, blocks, budget, utf-8).
+  // This runs BEFORE any write; a failure leaves the lock and history untouched.
+  let packInfo;
+  try {
+    packInfo = loadPersonaPack(identityDir, cfg, targetSlug);
+  } catch (err) {
+    if (isRetryableStateError(err)) throw err;
+    throw problem(
+      "IDENTITY_INVALID",
+      `persona pack ${JSON.stringify(targetSlug)} cannot be loaded for identity ${identity_id}: ${(err as Error).message}`
+    );
+  }
+  const currentPack = normalizePersonaPack(switchSession.persona_pack);
+  if (currentPack === targetSlug) {
+    return {
+      lock: switchSession,
+      changed: false,
+      seq: null,
+      personaPack: targetSlug,
+      personaName: packInfo.name,
+      personaDescription: packInfo.description,
+      identityId: identity_id,
+      identityUid: identity_uid,
+      anchorId: switchSession.anchor_id,
+    };
+  }
+  const switched = switchPersonaPack(stateDir, sessionId, targetSlug, {
+    personaDigest: sha256Hex(packInfo.text),
+    by: options.by ?? "cli",
+    ...(options.at !== undefined ? { at: options.at } : {}),
+  });
+  return {
+    lock: switched.lock,
+    changed: switched.changed,
+    seq: switched.seq,
+    personaPack: targetSlug,
+    personaName: packInfo.name,
+    personaDescription: packInfo.description,
+    identityId: identity_id,
+    identityUid: identity_uid,
+    anchorId: switched.lock.anchor_id,
+  };
+}
+
+/** Require an existing identity lock (none / missing locks are not switchable). */
+function requireSwitchableLock(stateDir: string, sessionId: string): SessionLock & {
+  identity_id: string;
+  identity_uid: string;
+} {
+  const lock = readSessionLock(stateDir, sessionId);
+  if (lock === null) {
+    throw problem(
+      "SESSION_NOT_LOCKED",
+      `session ${sessionId} has no identity lock yet; choose an identity before switching persona packs.`
+    );
+  }
+  if (lock.mode !== "identity" || !lock.identity_id || !lock.identity_uid) {
+    throw problem(
+      "SESSION_IDENTITY_LOCKED",
+      `session ${sessionId} is locked to no identity; cannot switch persona packs.`
+    );
+  }
+  return lock as SessionLock & { identity_id: string; identity_uid: string };
+}
+
+export interface SwitchPersonaPackResult {
+  lock: SessionLock;
+  changed: boolean;
+  seq: number | null;
+  personaPack: string;
+  personaName: string;
+  personaDescription: string;
+  identityId: string;
+  identityUid: string;
+  anchorId: string | null;
 }
 
 /** Re-export for callers that already hold a validated choice and want wake settings. */

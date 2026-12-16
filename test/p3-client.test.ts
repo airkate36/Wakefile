@@ -80,6 +80,8 @@ interface TestHooks {
   currentChecked(state: unknown): { kind: string; id: string | null; anchorId: string | null };
   slot: string;
   slotId: string;
+  headerSlot: string;
+  headerId: string;
   rpcChannel: string;
   styleId: string;
 }
@@ -160,7 +162,7 @@ test("apply() registers the picker on conversation.hero.options", () => {
     },
   };
   assert.doesNotThrow(() => bundle.module.apply(ctx));
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
   assert.equal(calls[0]![0], "inject");
   assert.equal(calls[0]![1], "conversation.hero.options");
   assert.equal(calls[0]![1], T.slot);
@@ -174,6 +176,13 @@ test("apply() registers the picker on conversation.hero.options", () => {
   assert.deepEqual(plain(def.inject("session-1")), { sessionId: "session-1", rpc: {} });
   assert.equal((def.inject("session-1") as { rpc: unknown }).rpc, rpc);
   assert.equal(typeof calls[1]![2], "function");
+  assert.equal(calls[2]![0], "inject");
+  assert.equal(calls[2]![1], "conversation.session.header.utilities");
+  const headerDef = calls[3]![1] as { name: string; id: string; inject: (sessionId: string) => unknown };
+  assert.equal(calls[3]![0], "register");
+  assert.equal(headerDef.name, "conversation.session.header.utilities");
+  assert.equal(headerDef.id, T.headerId);
+  assert.deepEqual(plain(headerDef.inject("session-1")), { sessionId: "session-1", rpc: {} });
 });
 
 test("apply() degrades gracefully without the slots service", () => {
@@ -473,9 +482,11 @@ test("IdentityPicker renders a loading chip for a session and nothing without on
   bundle.module.apply({
     connection: { rpc: { call: async () => ({ ok: true, value: {} }) } },
     slots: {
-      inject: (_slot: string, cb: () => unknown) => cb(),
-      register: (_def: unknown, comp: unknown) => {
-        picked = comp as (props: Record<string, unknown>) => unknown;
+      inject: (slot: string, cb: () => unknown) => (slot === "conversation.hero.options" ? cb() : () => {}),
+      register: (def: unknown, comp: unknown) => {
+        if ((def as { name?: string }).name === "conversation.hero.options") {
+          picked = comp as (props: Record<string, unknown>) => unknown;
+        }
         return () => {};
       },
     },

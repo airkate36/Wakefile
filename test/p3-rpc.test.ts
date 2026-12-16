@@ -495,7 +495,7 @@ test("p3 rpc: validateChoiceInput and slugifyName are pure and strict", () => {
   assert.equal(slugifyName("!!!"), null);
   assert.equal(slugifyName("a".repeat(100)), "a".repeat(48));
   assert.match(slugifyName("Name-With-Digits-123")!, /^[a-z0-9][a-z0-9-]{0,47}$/);
-  assert.deepEqual(RPC_ENDPOINTS, ["state", "select", "createIdentity", "setDefinition"]);
+  assert.deepEqual(RPC_ENDPOINTS, ["state", "select", "createIdentity", "setDefinition", "switchPersona"]);
   assert.equal(RPC_CHANNEL, "/agent-identity");
 });
 

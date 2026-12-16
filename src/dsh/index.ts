@@ -9,7 +9,7 @@ import {
 } from "../identity.js";
 import { loadWakeConfig, runWake } from "../wake.js";
 import { readSessionLock } from "../session.js";
-import type { SessionLock } from "../session.js";
+import type { PersonaSwitch, SessionLock } from "../session.js";
 import {
   bindValidatedChoice,
   clearPendingChoice,
@@ -450,6 +450,56 @@ function wakeUidsOf(message: DshVisibleMessage): string[] {
   return uids;
 }
 
+const SWITCH_MARKER_PATTERN = /<!--\s*agent-identity-switch:\s*(\d+)\s*-->/g;
+
+function latestPersonaSwitch(lock: SessionLock | null): PersonaSwitch | null {
+  if (!lock || lock.mode !== "identity") return null;
+  const history = lock.persona_switches;
+  if (!Array.isArray(history) || history.length === 0) return null;
+  return history[history.length - 1] ?? null;
+}
+
+/** Whether the model-visible surface already contains the announcement for this switch seq. */
+function switchMarkerState(session: unknown, seq: number): "found" | "missing" | "unavailable" {
+  if (!session || typeof session !== "object") return "unavailable";
+  const derive = (session as AgentSessionLike).deriveMessages;
+  if (typeof derive !== "function") return "unavailable";
+  let messages: unknown;
+  try {
+    messages = derive.call(session);
+  } catch {
+    return "unavailable";
+  }
+  if (!Array.isArray(messages)) return "unavailable";
+  for (const item of messages) {
+    if (!item || typeof item !== "object") continue;
+    const message = item as DshVisibleMessage;
+    const source = message.source;
+    if (!source || typeof source !== "object" || source.kind !== "agent-identity") continue;
+    const text = wakeTextOf(message);
+    for (const match of text.matchAll(SWITCH_MARKER_PATTERN)) {
+      if (Number(match[1]) === seq) return "found";
+    }
+  }
+  return "missing";
+}
+
+/**
+ * P4-D3.1: a persona-switch wake is a normal agent-identity wake with a plain
+ * declaration at the top. The sequence comment lets pre-step recognize exactly
+ * which switch has already been delivered, without altering the uid marker.
+ */
+function withSwitchDeclaration(result: WakeResult, lock: SessionLock | null): DshWakeMessage {
+  const message = createWakeMessage(result);
+  const sw = latestPersonaSwitch(lock);
+  if (sw === null) return message;
+  const note =
+    `<!-- agent-identity-switch: ${sw.seq} -->\n\n` +
+    `> 人格包切换声明（第 ${sw.seq} 次）：旧人格包已作废；当前人格包为 \`${sw.to}\`。` +
+    `请以本消息中的新人格为准，后续回答按新人格执行。\n\n`;
+  return { ...message, content: [{ type: "text", text: note + message.content[0].text }] };
+}
+
 /**
  * Inspect the model-visible surface for agent-identity wakes. A missing or
  * throwing `deriveMessages()` is reported as unavailable: the caller must skip
@@ -740,8 +790,14 @@ export function apply(
     for (const warning of result.warnings) {
       console.warn(`${LOG_PREFIX} session ${label}: ${warning}`);
     }
+    let currentLock: SessionLock | null = null;
     try {
-      agent.inject(createWakeMessage(result));
+      currentLock = readSessionLock(effectiveStateDir(entry.effectiveConfig), label);
+    } catch {
+      currentLock = null;
+    }
+    try {
+      agent.inject(withSwitchDeclaration(result, currentLock));
     } catch (error) {
       console.warn(
         `${LOG_PREFIX} inject failed for session ${label}: ${errorMessage(error)}`
@@ -857,6 +913,10 @@ export function apply(
         );
         return;
       }
+      // P4-D3.1: keep selector pre-step active for resumed locked sessions too.
+      // Without this entry a CLI/RPC persona switch after a DSH restart would
+      // write the lock but never reach the model's next pre-step.
+      selectorStates.set(agent, { pending: false, busy: false });
       const effectiveConfig: AgentIdentityPluginConfig = { ...config, identityDir };
       const visible = inspectVisibleWake(agent.session, expectedUid);
       if (visible.kind === "unavailable") {
@@ -894,7 +954,7 @@ export function apply(
         console.warn(`${LOG_PREFIX} session ${agent.id}: ${warning}`);
       }
       try {
-        agent.inject(createWakeMessage(result));
+        agent.inject(withSwitchDeclaration(result, lock));
       } catch (error) {
         console.warn(`${LOG_PREFIX} inject failed for session ${agent.id}: ${errorMessage(error)}`);
       }
@@ -1178,11 +1238,23 @@ export function apply(
           if (validatedLock.mode === "none") return decision;
           state.pending = false;
           const visible = inspectVisibleWake(agent.session, lock.identity_uid);
+          let needsWake = visible.kind === "none";
+          if (visible.kind === "same") {
+            const latestSwitch = latestPersonaSwitch(lock);
+            // Old sessions (no switch history) keep the original behavior.
+            // After a switch, deliver the new wake exactly once for this seq;
+            // a missing/unreadable marker is resolved conservatively as
+            // "already delivered" to avoid duplicate injections.
+            if (latestSwitch !== null) {
+              needsWake = switchMarkerState(agent.session, latestSwitch.seq) === "missing";
+            }
+          }
           // Already delivered (normal follow-up turns) or not inspectable: do
-          // not risk a duplicate; only `none` means the wake was never admitted.
-          if (visible.kind !== "none") return decision;
+          // not risk a duplicate; only `none`/an undelivered switch means the
+          // current persona has not reached the model yet.
+          if (!needsWake) return decision;
           const result = await buildWakeForChoice(sessionId, validatedLock, stateDir);
-          const wakeMessage = createWakeMessage(result);
+          const wakeMessage = withSwitchDeclaration(result, lock);
           registerLive(
             agent,
             { ...config, identityDir: validatedLock.identityDir },
