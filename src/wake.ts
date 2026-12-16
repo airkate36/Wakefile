@@ -663,10 +663,21 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
         // Handoff alone does not fit in what is left: truncate it with the
         // existing marker; provider (if any) is dropped.
         appendTruncated(spec, remaining);
+        if (rest.slice(i + 1).some((later) => later.kind === "anchor")) {
+          warnings.push("ANCHOR_OVER_BUDGET");
+        }
         return;
       }
       // Provider: fill whatever remains, possibly truncated.
+      if (spec.kind === "anchor") {
+        appendTruncated(spec, remaining);
+        warnings.push("ANCHOR_OVER_BUDGET");
+        return;
+      }
       appendTruncated(spec, remaining);
+      if (rest.slice(i + 1).some((later) => later.kind === "anchor")) {
+        warnings.push("ANCHOR_OVER_BUDGET");
+      }
       return;
     }
   };

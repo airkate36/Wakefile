@@ -61,7 +61,11 @@ export async function run(argv: string[]): Promise<number | void> {
         `Anchor session ${anchorId} is bound to another identity (uid ${anchorLock.identity_uid}).`
       );
     }
-    anchorScope = resolveAnchorChain(paths.stateDir, anchorId);
+    const chain = resolveAnchorChain(paths.stateDir, anchorId);
+    anchorScope =
+      sessionId !== undefined
+        ? [sessionId, ...chain.filter((id) => id !== sessionId)]
+        : chain;
   }
 
   const out = await recallForWake({
@@ -75,9 +79,10 @@ export async function run(argv: string[]): Promise<number | void> {
 
   if (out.text !== "") {
     process.stdout.write(out.text + "\n");
-  } else if (out.warnings.includes("未配置 provider")) {
-    // No provider (or empty recall): hint, not an error.
-    process.stdout.write("未配置 provider\n");
+  } else if (anchorScope !== undefined) {
+    process.stdout.write("No anchor-scoped memory matched.\n");
+  } else if (!out.warnings.includes("未配置 provider")) {
+    process.stdout.write("No memory matched.\n");
   }
   for (const w of out.warnings) {
     process.stderr.write(`${w}\n`);
