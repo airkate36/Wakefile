@@ -1221,6 +1221,10 @@ export class IdentityRpcService {
       description: payload["description"],
       blocks: payload["blocks"],
     };
+    // Validate the whole list BEFORE writing: a malformed sibling pack must
+    // not turn a successful write into an error response (the Client would
+    // keep stale input while the old pack is already gone).
+    this.packList(identityId, identityDir, cfg);
     if (kind === "create") createPersonaPack(identityDir, cfg, input);
     else updatePersonaPack(identityDir, cfg, input);
     const detail = getPersonaPackDetail(identityDir, cfg, slug);

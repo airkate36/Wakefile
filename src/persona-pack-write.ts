@@ -104,7 +104,6 @@ function validateBlockFileName(file: unknown, index: number): string {
 
 function validateBlockText(text: unknown, file: string): string {
   if (typeof text !== "string") throw badInput(`积木 ${file} 的正文必须是字符串`);
-  if (text.trim() === "") throw badInput(`积木 ${file} 的正文不能为空`);
   if (text.includes("\0")) throw badInput(`积木 ${file} 的正文含 NUL 字符`);
   if (Buffer.from(text, "utf8").toString("utf8") !== text) {
     throw badInput(`积木 ${file} 的正文不是合法 UTF-8（含孤立代理字符）`);

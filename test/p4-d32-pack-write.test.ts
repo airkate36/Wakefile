@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -160,9 +160,12 @@ test("D3.2 create: 非法/危险积木文件名与正文被拒", () => {
       `file ${label} (${JSON.stringify(file)}) 应被拒`
     );
   }
-  assert.throws(
-    () => validatePersonaPackWriteInput({ ...GOOD, slug: "x", blocks: [{ file: "a.md", text: "" }] }),
-    /不能为空/
+  // Empty blocks are legal on read (loadPersonaPack concatenates them), so
+  // write validation must accept them too; otherwise hand-made packs cannot
+  // be edited/saved from the manager.
+  assert.equal(
+    validatePersonaPackWriteInput({ ...GOOD, slug: "x", blocks: [{ file: "a.md", text: "" }] }).blocks[0]!.text,
+    ""
   );
   assert.throws(
     () => validatePersonaPackWriteInput({ ...GOOD, slug: "x", blocks: [{ file: "a.md", text: "a\0b" }] }),
@@ -244,8 +247,12 @@ test("D3.2 update: 未知包/default/坏输入被拒且原包不变", () => {
     expectCode({ ...GOOD, slug: "default" }, "INVALID_ARGS");
     expectCode({ ...GOOD, slug: "../concise" }, "INVALID_ARGS");
     expectCode({ ...GOOD, blocks: [{ file: "../../identity.json", text: "x" }] }, "INVALID_ARGS");
-    expectCode({ ...GOOD, blocks: [{ file: "ok.md", text: "" }] }, "INVALID_ARGS");
     expectCode({ ...GOOD, name: "" }, "INVALID_ARGS");
+    const withEmpty = updatePersonaPack(dir, IDENTITY, {
+      ...GOOD,
+      blocks: [{ file: "ok.md", text: "" }],
+    });
+    assert.equal(withEmpty.text, "");
   } finally {
     rmrf(root);
   }
@@ -493,6 +500,33 @@ test("D3.2 RPC: 已锁会话编辑包不动锁/历史；只能管自己的身份
     assert.equal(sw.selection.personaPack, "default");
     assert.equal(readSessionLock(fx.stateDir, "s1")?.persona_pack ?? "default", "default");
     void switchPersonaPackValidated;
+  } finally {
+    rmrf(fx.root);
+  }
+});
+
+test("D3.2 RPC: 旁侧坏包导致 list 校验失败时，create/update 在写入前失败且不丢原包", async () => {
+  const fx = fixture();
+  try {
+    mustOk(await call(fx, "createPersonaPack", RPC_GOOD));
+    // 手工留下一个半成品包：有 md、无 pack.json。
+    writeDirFile(fx.identitiesDir, "alpha/persona-packs/broken/01-orphan.md", "无 manifest");
+    const before = snapshot(path.join(fx.identitiesDir, "alpha"));
+    const upd = mustFail(
+      await call(fx, "updatePersonaPack", {
+        ...RPC_GOOD,
+        name: "新版",
+        blocks: [{ file: "00-base.md", text: "新内容" }],
+      })
+    );
+    assert.equal(upd.code, "SCHEMA_INVALID");
+    assert.deepEqual(snapshot(path.join(fx.identitiesDir, "alpha")), before);
+
+    const created = mustFail(
+      await call(fx, "createPersonaPack", { ...RPC_GOOD, slug: "victim", name: "受害者" })
+    );
+    assert.equal(created.code, "SCHEMA_INVALID");
+    assert.deepEqual(snapshot(path.join(fx.identitiesDir, "alpha")), before, "create failure must not leave victim on disk");
   } finally {
     rmrf(fx.root);
   }
