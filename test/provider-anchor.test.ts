@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { loadIdentity } from "../src/identity.js";
 import { recallForWake, rememberWithProvider } from "../src/provider/index.js";
 import type { ProviderWakeInput, ProviderWakeOutput } from "../src/provider/index.js";
+import { applyProviderTrust } from "../src/provider/trust.js";
 import type { WakeConfig } from "../src/types.js";
 import { bindSession, resolveAnchorChain, sessionLockPath } from "../src/session.js";
 import { runWake } from "../src/wake.js";
@@ -18,6 +19,11 @@ import {
 } from "./helpers.js";
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/mcp-memory-fixture.js", import.meta.url));
+
+function trustedMcp(provider: Record<string, unknown>): Record<string, unknown> {
+  applyProviderTrust(provider, true);
+  return provider;
+}
 
 function setup(t: { after(fn: () => void): void }): { dir: string; stateDir: string } {
   const dir = makeTempDir();
@@ -144,7 +150,7 @@ test("mcp provider declares anchor_scope binding but lacks the tool parameter â†
     JSON.stringify({
       schema: 1,
       providers: {
-        mcp: {
+        mcp: trustedMcp({
           type: "mcp",
           command: process.execPath,
           args: [FIXTURE, "normal"],
@@ -155,7 +161,7 @@ test("mcp provider declares anchor_scope binding but lacks the tool parameter â†
               args: { query: "$query", limit: "$limit", anchor_scope: "$anchor_scope" },
             },
           },
-        },
+        }),
       },
     })
   );
@@ -215,7 +221,7 @@ test("mcp anchor-aware schema receives $anchor_scope and $meta, and unsupported 
     JSON.stringify({
       schema: 1,
       providers: {
-        mcp: {
+        mcp: trustedMcp({
           type: "mcp",
           command: process.execPath,
           args: [FIXTURE, "anchor-aware"],
@@ -231,7 +237,7 @@ test("mcp anchor-aware schema receives $anchor_scope and $meta, and unsupported 
             },
           },
           env: { FIXTURE_REMEMBER_FILE: recordPath },
-        },
+        }),
       },
     })
   );
@@ -266,7 +272,7 @@ test("mcp remember with $meta binding but no meta schema param retries without m
     JSON.stringify({
       schema: 1,
       providers: {
-        mcp: {
+        mcp: trustedMcp({
           type: "mcp",
           command: process.execPath,
           args: [FIXTURE, "normal"],
@@ -282,7 +288,7 @@ test("mcp remember with $meta binding but no meta schema param retries without m
             },
           },
           env: { FIXTURE_REMEMBER_FILE: recordPath },
-        },
+        }),
       },
     })
   );

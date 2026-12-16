@@ -158,7 +158,11 @@ function forceUntrusted(raw: string): string {
       if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) {
         throw new AgentIdentityError("SCHEMA_INVALID", `provider 配置非法: ${name}`);
       }
-      (cfg as Record<string, unknown>).trusted = false;
+      const rec = cfg as Record<string, unknown>;
+      rec.trusted = false;
+      // A fingerprint from the source machine must never travel with the
+      // package: the target machine's trust decision starts from scratch.
+      delete rec.trusted_fingerprint;
     }
   }
   return JSON.stringify(obj, null, 2) + "\n";

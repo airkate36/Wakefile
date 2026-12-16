@@ -123,7 +123,7 @@
 - `type: "local"`：内置演示 provider；`data_dir` 相对身份目录，默认 `memory`；JSONL 追加、大小写不敏感的文本子串检索，明确不是生产记忆引擎。
 - `type: "mcp"`：只走 MCP stdio，NDJSON JSON-RPC；流程为 `initialize → notifications/initialized → tools/list → tools/call`，每次调用结束关闭子进程。
 - `tools.recall` 必须给出工具名和参数映射；`$query`、`$limit` 由核心替换。参数名不匹配由映射显式声明，核心不猜。
-- **trust 闸门**：`mcp` provider 只有 `trusted: true` 才允许启动。导入的 provider 一律强制 `trusted: false`；用户执行 `agent-id trust <id> [provider]` 后才允许执行。
+- **trust 闸门**：`mcp` provider 只有 `trusted: true` 且 `trusted_fingerprint` 与当前配置摘要一致时才允许启动（指纹 = 除 `trusted` / `trusted_fingerprint` 外全部配置字段的规范化 JSON 的 sha256，对象键排序、数组保序）。配置（命令/参数/env/工具绑定/超时等）被改后旧指纹失配，报 `PROVIDER_UNTRUSTED`，需重新确认。导入的 provider 一律强制 `trusted: false` 并删除指纹；用户执行 `agent-id trust <id> [provider]` 后才允许执行。
 - **环境变量白名单**：`env` 值只允许字面量或 `${IDENTITY_DIR}` 占位符；不支持宿主环境变量展开（v0.1 不提供 token 注入）。子进程继承的环境也被裁剪到运行所需最小集合，不传宿主 token。
 - **隔离声明**：`isolation` 可取 `per-identity-dir`、`per-process-env`、`namespace-arg`、`none`。v0.1 的 `local` 自动为 `per-identity-dir`；`mcp` 必须声明 `per-process-env` 且至少一个 `env`/`args` 使用 `${IDENTITY_DIR}`；`namespace-arg` 预留；`none` 在 v0.1 拒绝（`ISOLATION_UNSUPPORTED`）。
 - 每次 provider 调用有超时（默认 3000ms，可由 `timeout_ms` 覆盖），超时杀子进程并报 `PROVIDER_TIMEOUT`；默认降级为无记忆 + warning，`--strict` 非零退出。
@@ -259,7 +259,7 @@ agent-id import <dir> [--as <id>]
 - `init` 只生成 `identity.json`（含 `uid`）、`persona/00-base.md`、`handoff.md`；不生成 `wake.json` / `providers.json`。默认写到 identities 根下 `<id>/`，`--dir` 可指定路径。
 - `show` 显示身份摘要与已加载配置；`list` 只列 identities 根下的目录。
 - `recall` 没有配置 provider 时返回空并提示“未配置 provider”，不是错误；`--session` 存在且绑定到别的身份时报锁冲突。
-- `trust` 仅切换 `providers.json` 里的 `trusted` 字段；不启动 provider、不执行命令。
+- `trust` 不启动 provider、不执行命令。对 mcp provider：受信任且指纹仍有效时切换为不可信并删除指纹；否则（未信任或配置已改、指纹失配）写入 `trusted: true` 和当前配置的 `trusted_fingerprint`。local 仅切换 `trusted` 布尔值。
 - `export` / `import` 见下一节。
 
 ## 6. 导出、导入与安全

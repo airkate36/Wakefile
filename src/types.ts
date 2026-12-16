@@ -51,6 +51,8 @@ export interface ProviderConfig {
   env?: Record<string, string>;
   isolation?: Isolation;
   trusted?: boolean;
+  /** sha256 of the provider config (minus trust fields) the user confirmed. */
+  trusted_fingerprint?: string;
   timeout_ms?: number;
   tools?: {
     recall?: ProviderToolBinding;

@@ -279,6 +279,39 @@ test("导入不执行任何 provider 命令", (t) => {
   assert.equal(providers.providers.evil?.trusted, false);
 });
 
+test("导入强制不可信时一并剥掉源机器的 trust 指纹", (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  buildIdentity(home, "nova");
+  const { packageDir } = buildAndExport(home, "nova");
+
+  // 手工在导出包里放一个可信 provider + 指纹（模拟源机器已 trust 过）
+  const packProviders = readJson(join(packageDir, "providers.json")) as {
+    providers: Record<string, Record<string, unknown>>;
+  };
+  packProviders.providers["agent-memory"]!.trusted = true;
+  packProviders.providers["agent-memory"]!.trusted_fingerprint = "a".repeat(64);
+  const newContent = JSON.stringify(packProviders, null, 2) + "\n";
+  writeFileSync(join(packageDir, "providers.json"), newContent);
+  const manifest = readJson(join(packageDir, "manifest.json")) as ExportManifest;
+  const entry = manifest.files.find((f) => f.path === "providers.json");
+  assert.ok(entry);
+  entry.sha256 = createHash("sha256").update(newContent, "utf8").digest("hex");
+  entry.bytes = Buffer.byteLength(newContent, "utf8");
+  writeFileSync(join(packageDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+
+  const destHome = makeHome();
+  t.after(() => rmSync(destHome, { recursive: true, force: true }));
+  importIdentity(packageDir, { env: { AGENT_IDENTITY_HOME: destHome } });
+
+  const imported = readJson(join(destHome, "identities", "nova", "providers.json")) as {
+    providers: Record<string, Record<string, unknown>>;
+  };
+  const mcp = imported.providers["agent-memory"]!;
+  assert.equal(mcp.trusted, false);
+  assert.equal(mcp.trusted_fingerprint, undefined);
+});
+
 test("导入包 identity.json 引用非法路径被拒", (t) => {
   const home = makeHome();
   t.after(() => rmSync(home, { recursive: true, force: true }));

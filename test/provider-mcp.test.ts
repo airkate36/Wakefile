@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { AgentIdentityError } from "../src/errors.js";
 import { recallForWake } from "../src/provider/index.js";
+import { applyProviderTrust } from "../src/provider/trust.js";
 import { makeTempDir, rmTemp, sleep, writeDirFile } from "./helpers.js";
 
 const FIXTURE = fileURLToPath(
@@ -28,7 +29,7 @@ function writeMcp(dir: string, provider: Record<string, unknown>): void {
 }
 
 function baseProvider(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
+  const provider: Record<string, unknown> = {
     type: "mcp",
     command: NODE,
     args: [FIXTURE, "normal"],
@@ -36,6 +37,8 @@ function baseProvider(overrides: Record<string, unknown> = {}): Record<string, u
     tools: { recall: { tool: "memory_search", args: { query: "$query", limit: "$limit" } } },
     ...overrides
   };
+  applyProviderTrust(provider, provider.trusted === true);
+  return provider;
 }
 
 function isAlive(pid: number): boolean {
@@ -109,6 +112,7 @@ test("mcp: missing command → SCHEMA_INVALID", async (t) => {
   t.after(() => rmTemp(dir));
   const provider = baseProvider();
   delete (provider as Record<string, unknown>).command;
+  applyProviderTrust(provider, true);
   writeMcp(dir, provider);
 
   await assert.rejects(
@@ -122,6 +126,7 @@ test("mcp: missing tools.recall.tool → SCHEMA_INVALID", async (t) => {
   t.after(() => rmTemp(dir));
   const provider = baseProvider();
   delete (provider as Record<string, unknown>).tools;
+  applyProviderTrust(provider, true);
   writeMcp(dir, provider);
 
   await assert.rejects(

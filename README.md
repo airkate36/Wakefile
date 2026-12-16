@@ -163,7 +163,12 @@ node dist/src/cli.js import ./nova-identity --as nova2   # 换 slug，uid 不变
 node dist/src/cli.js import ./nova-identity --as nova2 --keep-uid   # 显式故意克隆同一 uid（共用会话锁/记忆命名空间，风险自担）
 node dist/src/cli.js trust nova                 # 列出 provider 及 trusted 状态
 node dist/src/cli.js trust nova local           # 切换 local 的 trusted（true ↔ false）
+node dist/src/cli.js trust nova agent-memory    # 确认 mcp 的当前配置并写入 trusted_fingerprint；再跑一次则撤销
 ```
+
+- **trust 绑定配置指纹**：`mcp` provider 只有 `trusted: true` 且 `trusted_fingerprint` 等于当前配置（除 `trusted` / `trusted_fingerprint` 外全部字段：`type`/`command`/`args`/`env`/`isolation`/`timeout_ms`/`tools`/`data_dir`，键排序后 sha256）的摘要时才会启动。手改 `providers.json` 里的命令、参数、环境变量、工具绑定或超时都会让旧指纹失配，下一次调用报 `PROVIDER_UNTRUSTED`（消息提示 config changed），必须重新执行 `agent-id trust <id> <provider>` 确认新配置。
+- `trust <id>` 列表里失配的 mcp 显示为 `untrusted (config changed; re-run trust to confirm)`；`trust <id> <provider>` 对未受信任/指纹失配的配置是「确认并打指纹」，对仍有效的受信任配置是「撤销并删除指纹」。
+- 导入时 `providers.json` 的每个 provider 都被强制 `trusted: false` 且删除 `trusted_fingerprint`；`trust` 命令只写配置文件，不启动 provider、不执行命令。
 
 ---
 

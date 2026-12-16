@@ -134,6 +134,12 @@ function validateProviderConfig(name: string, value: unknown): void {
   if (cfg.trusted !== undefined && typeof cfg.trusted !== "boolean") {
     throw schema(`provider "${name}" trusted must be a boolean`);
   }
+  if (
+    cfg.trusted_fingerprint !== undefined &&
+    typeof cfg.trusted_fingerprint !== "string"
+  ) {
+    throw schema(`provider "${name}" trusted_fingerprint must be a string`);
+  }
   if (cfg.timeout_ms !== undefined) {
     if (typeof cfg.timeout_ms !== "number" || !Number.isFinite(cfg.timeout_ms)) {
       throw schema(`provider "${name}" timeout_ms must be a number`);

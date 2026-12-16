@@ -6,6 +6,7 @@ import { AgentIdentityError } from "../src/errors.js";
 import { recallForWake, rememberWithProvider } from "../src/provider/index.js";
 import { buildProvider, loadProvidersFile } from "../src/provider/registry.js";
 import { McpProvider } from "../src/provider/mcp.js";
+import { applyProviderTrust } from "../src/provider/trust.js";
 import { VERSION } from "../src/version.js";
 import {
   TEST_UID,
@@ -34,7 +35,7 @@ function writeMcp(dir: string, provider: Record<string, unknown>): void {
 }
 
 function baseProvider(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
+  const provider: Record<string, unknown> = {
     type: "mcp",
     command: NODE,
     args: [FIXTURE, "normal"],
@@ -45,6 +46,8 @@ function baseProvider(overrides: Record<string, unknown> = {}): Record<string, u
     },
     ...overrides
   };
+  applyProviderTrust(provider, provider.trusted === true);
+  return provider;
 }
 
 function readLines(file: string): string[] {

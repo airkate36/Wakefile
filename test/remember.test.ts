@@ -10,6 +10,7 @@ import {
   rememberWithProvider
 } from "../src/provider/index.js";
 import { AgentIdentityError } from "../src/errors.js";
+import { applyProviderTrust } from "../src/provider/trust.js";
 import { VERSION } from "../src/version.js";
 import { bindSession, readSessionLock } from "../src/session.js";
 import {
@@ -256,7 +257,10 @@ test("facade: multiple providers without default → PROVIDER_DEFAULT_MISSING", 
       schema: 1,
       providers: {
         local: { type: "local", data_dir: "memory" },
-        mcp: { type: "mcp", command: process.execPath, args: [FIXTURE, "normal"], trusted: true }
+        mcp: applyProviderTrust(
+          { type: "mcp", command: process.execPath, args: [FIXTURE, "normal"], trusted: true },
+          true
+        )
       }
     })
   );
@@ -279,7 +283,7 @@ test("facade: only the selected default provider is written — no dual write to
       default: "local",
       providers: {
         local: { type: "local", data_dir: "memory", trusted: true },
-        mcp: {
+        mcp: applyProviderTrust({
           type: "mcp",
           command: process.execPath,
           args: [FIXTURE, "normal"],
@@ -288,7 +292,7 @@ test("facade: only the selected default provider is written — no dual write to
             FIXTURE_PID_FILE: pidPath,
             FIXTURE_REMEMBER_FILE: rememberPath
           }
-        }
+        }, true)
       }
     })
   );
@@ -334,14 +338,14 @@ test("facade: selected default mcp without remember binding → clear PROVIDER_E
       default: "mcp",
       providers: {
         local: { type: "local", data_dir: "memory", trusted: true },
-        mcp: {
+        mcp: applyProviderTrust({
           type: "mcp",
           command: process.execPath,
           args: [FIXTURE, "normal"],
           trusted: true,
           env: { FIXTURE_PID_FILE: pidPath },
           tools: { recall: { tool: "memory_search", args: { query: "$query", limit: "$limit" } } }
-        }
+        }, true)
       }
     })
   );

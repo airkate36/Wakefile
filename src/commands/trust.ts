@@ -2,6 +2,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AgentIdentityError } from "../errors.js";
 import { readIdentityJson, resolveIdentityDir } from "../export.js";
+import { applyProviderTrust, providerTrustState } from "../provider/trust.js";
+import type { ProviderConfig } from "../types.js";
 import { parseJsonText } from "../util/fs.js";
 
 export async function run(argv: string[]): Promise<number> {
@@ -42,11 +44,20 @@ export async function run(argv: string[]): Promise<number> {
     const def = typeof obj.default === "string" ? obj.default : null;
     for (const name of names) {
       const cfg = providers[name];
-      const trusted =
+      const state =
         typeof cfg === "object" && cfg !== null && !Array.isArray(cfg)
-          ? (cfg as Record<string, unknown>).trusted === true
-          : false;
-      const mark = trusted ? "trusted" : "untrusted";
+          ? (cfg as Record<string, unknown>).type === "mcp"
+            ? providerTrustState(cfg as ProviderConfig)
+            : (cfg as Record<string, unknown>).trusted === true
+              ? "trusted"
+              : "untrusted"
+          : "untrusted";
+      const mark =
+        state === "trusted"
+          ? "trusted"
+          : state === "config_changed"
+            ? "untrusted (config changed; re-run trust to confirm)"
+            : "untrusted";
       const defMark = name === def ? " (default)" : "";
       console.log(`${name}\t${mark}${defMark}`);
     }
@@ -61,8 +72,20 @@ export async function run(argv: string[]): Promise<number> {
     throw new AgentIdentityError("SCHEMA_INVALID", `provider 配置非法: ${provider}`);
   }
   const rec = cfg as Record<string, unknown>;
-  const current = rec.trusted === true;
-  rec.trusted = !current;
+  // For mcp providers, only a trust decision that still matches the current
+  // config can be revoked by toggling. A stale or missing fingerprint means
+  // the config was edited after it was trusted: running trust again confirms
+  // the new config and stamps a fresh fingerprint. Local providers never run
+  // commands, so a plain boolean toggle is enough for them.
+  const isMcp = rec.type === "mcp";
+  const wasTrusted = isMcp
+    ? providerTrustState(cfg as ProviderConfig) === "trusted"
+    : rec.trusted === true;
+  if (isMcp) {
+    applyProviderTrust(rec, !wasTrusted);
+  } else {
+    rec.trusted = !wasTrusted;
+  }
   writeFileSync(provPath, JSON.stringify(obj, null, 2) + "\n", "utf8");
   console.log(`${provider}: trusted=${rec.trusted === true}`);
   return 0;

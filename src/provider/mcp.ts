@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { AgentIdentityError, isAgentIdentityError } from "../errors.js";
 import { VERSION } from "../version.js";
+import { providerConfigFingerprint, providerTrustState } from "./trust.js";
 import type {
   Isolation,
   MemoryItem,
@@ -132,10 +133,17 @@ export class McpProvider implements MemoryProvider {
   readonly #metaArgKey: string | undefined;
 
   constructor(identityDir: string, name: string, cfg: ProviderConfig) {
-    if (cfg.trusted !== true) {
+    const trustState = providerTrustState(cfg);
+    if (trustState === "untrusted") {
       throw new AgentIdentityError(
         "PROVIDER_UNTRUSTED",
         `mcp provider "${name}" is not trusted; run \`agent-id trust <id> ${name}\` first`
+      );
+    }
+    if (trustState === "config_changed") {
+      throw new AgentIdentityError(
+        "PROVIDER_UNTRUSTED",
+        `mcp provider "${name}" config changed or was never confirmed (trusted_fingerprint missing or stale); run \`agent-id trust <id> ${name}\` to review and confirm the current config`
       );
     }
 
