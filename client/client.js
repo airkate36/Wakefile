@@ -1,4 +1,4 @@
-/**
+﻿/**
  * agent-identity — P3-beta new-session Identity Picker (DSH Web client half).
  *
  * A plain single-file CJS factory for the DSH module loader:
@@ -184,7 +184,7 @@
             }
             if (sel.mode === 'identity' && (sel.identityId || sel.identityName)) {
               out.tone = 'override'
-              out.value = (sel.identityName || sel.identityId) + (sel.anchorId ? ' · 接续…' : '') + packSuffix(state, sel, sel.identityId)
+              out.value = (sel.identityName || sel.identityId) + (sel.anchorId ? ' · 接续…' : '')
               if (state.overridesWorkspace && ws.identityName) {
                 out.note = '与工作区默认不同（默认：' + ws.identityName + '）'
               }
@@ -200,7 +200,7 @@
               out.value = '默认身份失效'
               return out
             } else if (sel.identityName) {
-              out.value = sel.identityName + packSuffix(state, sel, sel.identityId || ws.identityId)
+              out.value = sel.identityName
               return out
             }
             if (ws.slug) {
@@ -450,6 +450,7 @@
           '.ai-idp-input::placeholder{color:#4e6173}',
           '.ai-idp-input:focus{border-color:rgba(126,166,229,.48);box-shadow:0 0 0 3px rgba(100,149,237,.07)}',
           '.ai-idp-input[aria-invalid="true"]{border-color:rgba(231,123,123,.6)}',
+          '.ai-idp-note-ok{margin:2px 8px 6px;color:#8fe3a4;font-size:10.5px}.ai-idp-charcount.is-error{color:#f3c1c1}.ai-idp-pack-row{justify-content:space-between}.ai-idp-block{padding:8px;border:1px solid rgba(157,181,205,.12);border-radius:8px}',
           '.ai-idp-hint{margin-top:5px;color:#536678;font-size:9px;line-height:1.45}',
           '.ai-idp-formerr{margin:10px 0 0;padding:8px 10px;border:1px solid rgba(231,123,123,.34);border-radius:8px;background:rgba(190,80,80,.1);color:#f3c1c1;font-size:10.5px;line-height:1.55;word-break:break-word}',
           '.ai-idp-actions{display:flex;justify-content:flex-end;gap:7px;margin-top:16px}',
@@ -576,6 +577,13 @@
           var editState = useState({ id: null, name: '', definition: '', version: 0, error: null })
           var edit = editState[0]
           var setEdit = editState[1]
+          // P4-D3.2: persona pack manager (list + form) state.
+          var packMgrState = useState({ status: 'idle', list: null, error: null, notice: '' })
+          var packMgr = packMgrState[0]
+          var setPackMgr = packMgrState[1]
+          var packFormState = useState({ mode: 'create', slug: '', name: '', description: '', blocks: [{ file: '00-main.md', text: '' }], error: null, busy: false, loading: false })
+          var packForm = packFormState[0]
+          var setPackForm = packFormState[1]
 
           var mountedRef = useRef(true)
           var abortRef = useRef(null)
@@ -789,7 +797,7 @@
             if (returnFocus) focusChip()
           }
 
-          function openPopover() {
+          function openPopover(startView) {
             if (!sessionId || props.__locked) return
             if (sending) return
             var chip = chipRef.current
@@ -797,7 +805,7 @@
             var pop = popRef.current
             var height = pop && pop.offsetHeight ? pop.offsetHeight : 0
             setPos(computePos(rect, height, typeof window !== 'undefined' ? window.innerWidth : 1280, typeof window !== 'undefined' ? window.innerHeight : 800))
-            setUi(function (u) { return Object.assign({}, u, { open: true, view: 'main', busy: null, saveError: null, creating: false, formErr: null, notice: '', savedNotice: '' }) })
+            setUi(function (u) { return Object.assign({}, u, { open: true, view: startView || 'main', busy: null, saveError: null, creating: false, formErr: null, notice: '', savedNotice: '' }) })
             retryRef.current = null
             doFetch(false)
           }
@@ -867,6 +875,142 @@
             var payload = { mode: 'identity', identityId: choice.identityId, personaPack: pack.slug }
             if (choice.anchorId) payload.anchorId = choice.anchorId
             selectChoice(payload, '已选择人格包：' + packDisplayName(pack, pack.slug))
+          }
+
+          // ----------------------------------------------------------------
+          // P4-D3.2: persona pack manager (list / create / edit). All writes
+          // go through the Host; the Client never touches files.
+          // ----------------------------------------------------------------
+          function mgrIdentityId() {
+            var c = effectivePackChoice(snap.data)
+            return c ? c.identityId : null
+          }
+
+          function goBack() {
+            if (ui.view === 'packform') {
+              if (packForm.busy) return
+              setUi(function (u) { return Object.assign({}, u, { view: 'packs' }) })
+            } else if (ui.view === 'packs') {
+              setUi(function (u) { return Object.assign({}, u, { view: 'persona' }) })
+            } else if (ui.view === 'persona') {
+              closePopover(true)
+            } else if (ui.view !== 'main') {
+              goMainMenu()
+            } else {
+              closePopover(true)
+            }
+          }
+
+          function loadPackList(notice) {
+            var id = mgrIdentityId()
+            if (!id) return
+            setPackMgr(function (m) { return { status: 'loading', list: m.list, error: null, notice: notice || '' } })
+            rpcCall(rpc, 'listPersonaPacks', { sessionId: sessionId, identityId: id }).then(function (res) {
+              if (!mountedRef.current) return
+              if (res.ok) setPackMgr({ status: 'ready', list: res.value, error: null, notice: notice || '' })
+              else if (!res.aborted) setPackMgr(function (m) { return { status: 'error', list: m.list, error: res.error, notice: '' } })
+            })
+          }
+
+          function openManage() {
+            if (ui.busy || sending || !mgrIdentityId()) return
+            setUi(function (u) { return Object.assign({}, u, { view: 'packs', saveError: null, formErr: null }) })
+            loadPackList('')
+          }
+
+          function openPackForm(slug) {
+            if (!mgrIdentityId()) return
+            if (!slug) {
+              setPackForm({ mode: 'create', slug: '', name: '', description: '', blocks: [{ file: '00-main.md', text: '' }], error: null, busy: false, loading: false })
+              setUi(function (u) { return Object.assign({}, u, { view: 'packform' }) })
+              return
+            }
+            setPackForm({ mode: 'edit', slug: slug, name: '', description: '', blocks: [], error: null, busy: false, loading: true })
+            setUi(function (u) { return Object.assign({}, u, { view: 'packform' }) })
+            rpcCall(rpc, 'getPersonaPack', { sessionId: sessionId, identityId: mgrIdentityId(), personaPack: slug }).then(function (res) {
+              if (!mountedRef.current) return
+              if (res.ok) {
+                var v = res.value || {}
+                var blocks = (v.blocks || []).map(function (b) { return { file: String(b.file), text: String(b.text) } })
+                if (!blocks.length) blocks = [{ file: '00-main.md', text: '' }]
+                setPackForm({ mode: 'edit', slug: slug, name: v.name || '', description: v.description || '', blocks: blocks, error: null, busy: false, loading: false })
+              } else if (!res.aborted) {
+                setPackForm(function (f) { return Object.assign({}, f, { loading: false, error: res.error }) })
+              }
+            })
+          }
+
+          function patchPackForm(patch) {
+            setPackForm(function (f) { return Object.assign({}, f, patch, { error: null }) })
+          }
+
+          function patchBlock(i, patch) {
+            setPackForm(function (f) {
+              var blocks = f.blocks.map(function (b, j) { return j === i ? Object.assign({}, b, patch) : b })
+              return Object.assign({}, f, { blocks: blocks, error: null })
+            })
+          }
+
+          function addBlock() {
+            setPackForm(function (f) {
+              var n = f.blocks.length + 1
+              var name = (n < 10 ? '0' : '') + n + '-block.md'
+              return Object.assign({}, f, { blocks: f.blocks.concat([{ file: name, text: '' }]), error: null })
+            })
+          }
+
+          function removeBlock(i) {
+            setPackForm(function (f) {
+              if (f.blocks.length <= 1) return f
+              return Object.assign({}, f, { blocks: f.blocks.filter(function (b, j) { return j !== i }), error: null })
+            })
+          }
+
+          function moveBlock(i, dir) {
+            setPackForm(function (f) {
+              var j = i + dir
+              if (j < 0 || j >= f.blocks.length) return f
+              var blocks = f.blocks.slice()
+              var tmp = blocks[i]; blocks[i] = blocks[j]; blocks[j] = tmp
+              return Object.assign({}, f, { blocks: blocks, error: null })
+            })
+          }
+
+          function submitPackForm(e) {
+            if (e && e.preventDefault) e.preventDefault()
+            if (packForm.busy || packForm.loading || sending) return
+            var id = mgrIdentityId()
+            if (!id) return
+            var payload = {
+              sessionId: sessionId,
+              identityId: id,
+              slug: String(packForm.slug || '').trim(),
+              name: String(packForm.name || '').trim(),
+              description: String(packForm.description || ''),
+              blocks: packForm.blocks.map(function (b) { return { file: String(b.file || '').trim(), text: String(b.text || '') } }),
+            }
+            if (!payload.slug) { setPackForm(function (f) { return Object.assign({}, f, { error: { code: 'INVALID_ARGS', message: '请填写 slug（小写字母、数字、连字符）' } }) }); return }
+            if (!payload.name) { setPackForm(function (f) { return Object.assign({}, f, { error: { code: 'INVALID_ARGS', message: '请填写人格包名称' } }) }); return }
+            setPackForm(function (f) { return Object.assign({}, f, { busy: true, error: null }) })
+            var isEdit = packForm.mode === 'edit'
+            var call = isEdit
+              ? rpcCall(rpc, 'updatePersonaPack', payload)
+              : rpcCall(rpc, 'createPersonaPack', payload)
+            call.then(function (res) {
+              if (!mountedRef.current) return
+              if (res.ok) {
+                var v = res.value || {}
+                if (v.state) setSnap({ status: 'ready', data: v.state, error: null })
+                setPackMgr({ status: 'ready', list: v.list || null, error: null, notice: (isEdit ? '已保存人格包：' : '已创建人格包：') + payload.name })
+                setPackForm(function (f) { return Object.assign({}, f, { busy: false, error: null }) })
+                setUi(function (u) { return Object.assign({}, u, { view: 'packs' }) })
+              } else if (!res.aborted) {
+                // Keep every input so the user can fix and resubmit.
+                setPackForm(function (f) { return Object.assign({}, f, { busy: false, error: res.error }) })
+              } else {
+                setPackForm(function (f) { return Object.assign({}, f, { busy: false }) })
+              }
+            })
           }
 
           // ----------------------------------------------------------------
@@ -991,8 +1135,7 @@
               if (e.stopPropagation) e.stopPropagation()
               // P4-D3b: sub-views pop one level back to the main menu first;
               // only Escape from the main menu closes the popover (as before).
-              if (ui.view !== 'main') goMainMenu()
-              else closePopover(true)
+              goBack()
               return
             }
             if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return
@@ -1132,10 +1275,38 @@
             ui.notice || ''
           )
 
+          // P4-D3.2: independent persona chip next to the identity chip.
+          var personaChipEl = null
+          if (!reading && !failed && data && !locked) {
+            var pcChoice = effectivePackChoice(data)
+            var pcNone = noneSelected(data)
+            var pcSlug = (data.selection && typeof data.selection.personaPack === 'string' && data.selection.personaPack) || 'default'
+            var pcLabel = pcChoice ? packDisplayFor(data, pcChoice.identityId, pcSlug) : '不可用'
+            var pcDisabled = sending || !pcChoice
+            var pcReason = pcNone ? '本次对话不启用身份，没有人格可选' : (!pcChoice ? '当前身份不可用，无法选择人格' : '选择人格（说话方式），首条消息发送后锁定')
+            personaChipEl = h('button', {
+              type: 'button', className: 'ai-idp-chip ai-idp-persona-chip' + (pcDisabled ? ' is-muted' : ''),
+              'aria-haspopup': 'dialog', 'aria-expanded': ui.open && ui.view !== 'main' ? 'true' : 'false',
+              'aria-label': '对话人格：' + pcLabel, title: pcReason,
+              disabled: pcDisabled, 'aria-disabled': pcDisabled ? 'true' : undefined,
+              onClick: function () {
+                if (pcDisabled) return
+                if (ui.open && ui.view !== 'main') closePopover(true)
+                else openPopover('persona')
+              },
+            },
+              h(Icon, { name: 'persona', size: 14 }),
+              h('span', { className: 'ai-idp-chip-soft' }, '人格'),
+              h('span', { className: 'ai-idp-chip-val' }, pcLabel),
+              pcDisabled ? null : h(Icon, { name: 'chevron', size: 12, className: 'ai-idp-chev' })
+            )
+          }
+
           var wrapper = h(
             'span',
             { className: 'ai-idp-root', ref: rootRef },
             chipEl,
+            personaChipEl,
             noteEl,
             retryEl,
             liveEl
@@ -1301,40 +1472,6 @@
                   })(invalidList[j])
                 }
 
-                // P4-D3b: persona pack entry — hidden for "不启用" (never borrow
-                // the workspace default's pack in none mode).
-                if (!noneSelected(data)) {
-                  var packChoiceMain = effectivePackChoice(data)
-                  var packIdentityId = packChoiceMain ? packChoiceMain.identityId : ((data.selection && data.selection.identityId) || ws.identityId || null)
-                  var packCurrentSlug = (data.selection && typeof data.selection.personaPack === 'string' && data.selection.personaPack) || 'default'
-                  var packsMain = packsOfIdentity(data, packIdentityId)
-                  var packNameMain = packDisplayFor(data, packIdentityId, packCurrentSlug)
-                  var packRowDisabled = busy || sending || !packChoiceMain
-                  items.push(
-                    h(
-                      'button',
-                      {
-                        key: 'item-persona',
-                        type: 'button',
-                        role: 'menuitem',
-                        className: 'ai-idp-item ai-idp-persona-entry',
-                        disabled: packRowDisabled,
-                        'aria-disabled': packRowDisabled ? 'true' : undefined,
-                        'aria-haspopup': 'menu',
-                        onClick: packRowDisabled ? undefined : openPersona,
-                      },
-                      h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'persona', size: 14 })),
-                      h(
-                        'span',
-                        { className: 'ai-idp-body' },
-                        h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '人格包')),
-                        h('span', { className: 'ai-idp-desc' }, !packChoiceMain ? '当前身份不可用，无法选择人格包' : packsMain.length ? packNameMain : '此身份没有可用的人格包')
-                      ),
-                      h('span', { className: 'ai-idp-trail' }, h('span', { className: 'ai-idp-pack-cur' }, packNameMain), h(Icon, { name: 'right', size: 13 }))
-                    )
-                  )
-                }
-
                 items.push(
                   h(
                     'button',
@@ -1433,9 +1570,9 @@
                   {
                     type: 'button',
                     className: 'ai-idp-back',
-                    'aria-label': '返回身份选项',
+                    'aria-label': '关闭人格包',
                     disabled: busy,
-                    onClick: goMainMenu,
+                    onClick: function () { closePopover(true) },
                   },
                   h(Icon, { name: 'back', size: 14 })
                 ),
@@ -1443,7 +1580,7 @@
                   'div',
                   { className: 'ai-idp-heading' },
                   h('div', { className: 'ai-idp-title' }, '人格包'),
-                  h('div', { className: 'ai-idp-subtitle' }, packChoice ? packName + ' · 当前 ' + packDisplayFor(data, packChoice.identityId, packSlug) : '当前不可选择人格包')
+                  h('div', { className: 'ai-idp-subtitle' }, packChoice ? packName + ' · 说话方式，随时可换，不改身份与记忆' : '当前不可选择人格包')
                 )
               )
               if (failed || reading) {
@@ -1489,6 +1626,16 @@
                         h('span', { className: 'ai-idp-trail' }, checked ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
                       )
                     })
+                    packRows.push(h('div', { key: 'pack-sep', className: 'ai-idp-sep', role: 'presentation' }))
+                    packRows.push(h('button', {
+                      key: 'pack-manage', type: 'button', role: 'menuitem', className: 'ai-idp-item ai-idp-pack-manage',
+                      disabled: busy || sending, 'aria-disabled': busy || sending ? 'true' : undefined,
+                      onClick: openManage,
+                    },
+                      h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'persona', size: 14 })),
+                      h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '管理人格包…'))),
+                      h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
+                    ))
                     body = h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '人格包选项' }, packRows)
                   }
                 }
@@ -1499,7 +1646,113 @@
                 h(Icon, { name: 'info', size: 12 }),
                 h('span', {}, '只改本次对话的人格包，不改身份；首条消息发送后锁定。')
               )
-            } else if (ui.view === 'anchor') {
+            } else if (ui.view === 'packs') {
+              var mgrId = mgrIdentityId()
+              var mgrItem = findIdentityItem(data, mgrId)
+              var mgrName = mgrItem ? (mgrItem.name || mgrItem.id) : (mgrId || '')
+              header = h('header', { className: 'ai-idp-header' },
+                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回人格包', onClick: goBack }, h(Icon, { name: 'back', size: 14 })),
+                h('div', { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '管理人格包'),
+                  h('div', { className: 'ai-idp-subtitle' }, mgrName + ' · 默认人格只读，自定义人格包可编辑')
+                )
+              )
+              if (packMgr.status === 'loading' && !packMgr.list) {
+                body = h('div', { className: 'ai-idp-loading' }, '正在读取人格包…')
+              } else if (packMgr.status === 'error') {
+                body = h(AlertBlock, { error: packMgr.error, allowRetry: true, busy: busy, onRetry: function () { loadPackList('') } })
+              } else {
+                var mgrPacks = (packMgr.list && packMgr.list.packs) || []
+                var mgrRows = mgrPacks.map(function (p) {
+                  var ro = !!(p.readOnly || p.isDefault || p.slug === 'default')
+                  return h('div', { key: 'mgr-' + p.slug, className: 'ai-idp-item ai-idp-pack-row', 'data-pack': p.slug },
+                    h('span', { className: 'ai-idp-body' },
+                      h('span', { className: 'ai-idp-line' },
+                        h('span', { className: 'ai-idp-item-title' }, packDisplayName(p, p.slug)),
+                        ro ? h('span', { className: 'ai-idp-tag' }, '只读') : null,
+                        p.overBudget ? h('span', { className: 'ai-idp-tag is-warn' }, '超预算') : null
+                      ),
+                      h('span', { className: 'ai-idp-desc' }, (p.description ? p.description + ' · ' : '') + (p.blockCount || 0) + ' 块 · ' + (p.chars || 0) + ' 字符')
+                    ),
+                    ro ? null : h('span', { className: 'ai-idp-trail' },
+                      h('button', { type: 'button', className: 'ai-idp-btn ai-idp-pack-edit', 'data-pack': p.slug, disabled: busy || sending, onClick: function () { openPackForm(p.slug) } }, '编辑')
+                    )
+                  )
+                })
+                mgrRows.push(h('button', {
+                  key: 'mgr-new', type: 'button', role: 'menuitem', className: 'ai-idp-item ai-idp-new ai-idp-pack-new',
+                  disabled: busy || sending, onClick: function () { openPackForm(null) },
+                },
+                  h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'plus', size: 14 })),
+                  h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '＋ 新建人格包…')))
+                ))
+                body = h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '人格包管理' },
+                  packMgr.notice ? h('div', { className: 'ai-idp-note-ok', role: 'status', 'aria-live': 'polite' }, packMgr.notice) : null,
+                  mgrRows
+                )
+              }
+              footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }),
+                h('span', {}, '人格包只影响说话方式，不改身份与记忆；已开始的对话不受影响。'))
+            } else if (ui.view === 'packform') {
+              var pfEdit = packForm.mode === 'edit'
+              var pfChars = 0
+              for (var pi = 0; pi < packForm.blocks.length; pi++) pfChars += String(packForm.blocks[pi].text || '').length
+              var pfMax = (packMgr.list && packMgr.list.maxChars) || 0
+              var pfOver = pfMax > 0 && pfChars > pfMax
+              var pfDis = packForm.busy || packForm.loading
+              header = h('header', { className: 'ai-idp-header' },
+                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回人格包列表', disabled: packForm.busy, onClick: goBack }, h(Icon, { name: 'back', size: 14 })),
+                h('div', { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, pfEdit ? '编辑人格包' : '新建人格包'),
+                  h('div', { className: 'ai-idp-subtitle' }, '按顺序拼接各积木块，作为说话方式注入')
+                )
+              )
+              body = packForm.loading
+                ? h('div', { className: 'ai-idp-loading' }, '正在读取人格包…')
+                : h('form', { className: 'ai-idp-form ai-idp-packform', onSubmit: submitPackForm, noValidate: true },
+                    h('label', { className: 'ai-idp-field' },
+                      h('span', { className: 'ai-idp-field-label' }, h('span', {}, 'Slug'), h('span', {}, pfEdit ? '不可修改' : '小写字母、数字、连字符')),
+                      h('input', { className: 'ai-idp-input', name: 'pack-slug', type: 'text', autoComplete: 'off', spellCheck: 'false', value: packForm.slug, readOnly: pfEdit, disabled: pfDis || pfEdit,
+                        onChange: function (e) { patchPackForm({ slug: e.target.value }) } })
+                    ),
+                    h('label', { className: 'ai-idp-field' },
+                      h('span', { className: 'ai-idp-field-label' }, h('span', {}, '名称'), h('span', {}, '必填')),
+                      h('input', { className: 'ai-idp-input', name: 'pack-name', type: 'text', autoComplete: 'off', value: packForm.name, disabled: pfDis,
+                        onChange: function (e) { patchPackForm({ name: e.target.value }) } })
+                    ),
+                    h('label', { className: 'ai-idp-field' },
+                      h('span', { className: 'ai-idp-field-label' }, h('span', {}, '描述'), h('span', {}, '可选')),
+                      h('input', { className: 'ai-idp-input', name: 'pack-description', type: 'text', autoComplete: 'off', value: packForm.description, disabled: pfDis,
+                        onChange: function (e) { patchPackForm({ description: e.target.value }) } })
+                    ),
+                    packForm.blocks.map(function (b, i) {
+                      return h('div', { key: 'blk-' + i, className: 'ai-idp-field ai-idp-block', 'data-block': String(i) },
+                        h('span', { className: 'ai-idp-field-label' },
+                          h('input', { className: 'ai-idp-input ai-idp-block-file', name: 'block-file-' + i, type: 'text', autoComplete: 'off', spellCheck: 'false', value: b.file, disabled: pfDis,
+                            'aria-label': '积木文件名 ' + (i + 1), onChange: function (e) { patchBlock(i, { file: e.target.value }) } })
+                        ),
+                        h('textarea', { className: 'ai-idp-textarea ai-idp-block-text', name: 'block-text-' + i, rows: 4, value: b.text, disabled: pfDis,
+                          'aria-label': '积木内容 ' + (i + 1), onChange: function (e) { patchBlock(i, { text: e.target.value }) } }),
+                        h('span', { className: 'ai-idp-actions' },
+                          h('button', { type: 'button', className: 'ai-idp-btn ai-idp-block-up', disabled: pfDis || i === 0, onClick: function () { moveBlock(i, -1) } }, '上移'),
+                          h('button', { type: 'button', className: 'ai-idp-btn ai-idp-block-down', disabled: pfDis || i === packForm.blocks.length - 1, onClick: function () { moveBlock(i, 1) } }, '下移'),
+                          h('button', { type: 'button', className: 'ai-idp-btn ai-idp-block-del', disabled: pfDis || packForm.blocks.length <= 1, onClick: function () { removeBlock(i) } }, '删除')
+                        )
+                      )
+                    }),
+                    h('div', { className: 'ai-idp-actions' },
+                      h('button', { type: 'button', className: 'ai-idp-btn ai-idp-block-add', disabled: pfDis, onClick: addBlock }, '＋ 添加积木')
+                    ),
+                    h('span', { className: 'ai-idp-hint ai-idp-charcount' + (pfOver ? ' is-error' : ''), role: 'status' },
+                      '共 ' + pfChars + (pfMax ? ' / ' + pfMax : '') + ' 字符' + (pfOver ? '（超出预算，保存后会被截断）' : '')),
+                    packForm.error ? h('div', { className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(packForm.error)) : null,
+                    h('div', { className: 'ai-idp-actions' },
+                      h('button', { type: 'button', className: 'ai-idp-btn', disabled: packForm.busy, onClick: goBack }, '取消'),
+                      h('button', { type: 'submit', className: 'ai-idp-btn ai-idp-btn-primary', disabled: pfDis || sending }, packForm.busy ? '保存中…' : (pfEdit ? '保存' : '创建'))
+                    )
+                  )
+              footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }),
+                h('span', {}, '文件名以 .md 结尾，可用 blocks/a.md 形式的子目录；保存失败时输入会保留。'))            } else if (ui.view === 'anchor') {
               header = h(
                 'header',
                 { className: 'ai-idp-header' },
@@ -1970,7 +2223,11 @@
             color: 'inherit', cursor: 'pointer', textAlign: 'left', fontSize: '13px',
           }
 
-          return h('div', { ref: rootRef, style: { position: 'relative', display: 'inline-flex', alignItems: 'center' } },
+          return h('div', { ref: rootRef, style: { position: 'relative', display: 'inline-flex', alignItems: 'center', gap: '8px' } },
+            h('span', { className: 'ai-idp-header-identity', style: { fontSize: '12px', whiteSpace: 'nowrap', opacity: 0.85 }, title: '本会话身份已锁定' },
+              h('span', { style: { opacity: 0.72 } }, '身份 '),
+              h('span', {}, sel.identityName || identity.name || sel.identityId)
+            ),
             h('button', {
               type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': ui.open ? 'true' : 'false',
               title: '切换本会话的人格包', disabled: !!ui.busy,

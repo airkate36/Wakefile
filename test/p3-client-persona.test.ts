@@ -1,4 +1,4 @@
-import test from "node:test";
+﻿import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
@@ -333,8 +333,10 @@ function personaEntry(tree: unknown): AnyEl | null {
   return all(popover(tree), (el) => el.props["role"] === "menuitem" && classesOf(el, "ai-idp-persona-entry").length > 0)[0] ?? null;
 }
 
+const personaChip = (rt: Runtime): AnyEl | null => classesOf(rt.tree, "ai-idp-persona-chip")[0] ?? null;
+
 async function openPersona(rt: Runtime): Promise<AnyEl> {
-  click(rt, personaEntry(rt.tree), "人格包 entry");
+  click(rt, personaChip(rt), "人格 chip");
   await settle(rt);
   const pop = popover(rt.tree);
   assert.ok(pop, "popover stays open");
@@ -364,9 +366,9 @@ test("d3b deriveChip: workspace default shows plain identity (default pack adds 
   assert.equal(c.tone, "normal");
 });
 
-test("d3b deriveChip: pending custom pack and inherited anchor pack both carry the 人格 suffix", () => {
+test("d3b deriveChip: pending custom pack and inherited anchor pack no longer carry a 人格 suffix (D3.2)", () => {
   const pending = T.deriveChip(makeState([item("alpha", "远")], { selection: { source: "pending", mode: "identity", identityId: "alpha", identityName: "远", personaPack: "stern" } }));
-  assert.equal(pending.value, "远 · 人格 严厉");
+  assert.equal(pending.value, "远", "D3.2: identity chip never carries the pack");
   assert.equal(pending.tone, "override");
 
   const anchored = T.deriveChip(
@@ -374,7 +376,7 @@ test("d3b deriveChip: pending custom pack and inherited anchor pack both carry t
       selection: { source: "pending", mode: "identity", identityId: "alpha", identityName: "远", personaPack: "warm", anchorId: "old-1", anchorStatus: "ok" },
     })
   );
-  assert.equal(anchored.value, "远 · 接续… · 人格 温和");
+  assert.equal(anchored.value, "远 · 接续…");
 
   const wsDefault = T.deriveChip(makeState([item("alpha", "远")], { selection: { source: "workspace", mode: "identity", identityId: "alpha", identityName: "远", personaPack: "default" } }));
   assert.equal(wsDefault.value, "远");
@@ -445,7 +447,7 @@ test("d3b helpers: effectivePackChoice resolves workspace/pending identity/works
 // Client rendering + interaction
 // ---------------------------------------------------------------------------
 
-test("d3b client: workspace default lists the 人格包 row showing 默认人格; existing entries stay", async () => {
+test("d3b client: workspace default shows an independent 人格 chip; identity menu has no pack row; existing entries stay", async () => {
   const rpc = makeRpc((endpoint) => {
     if (endpoint === "state") return { ok: true, value: makeState([item("alpha", "远"), item("beta", "青岚", [])]) };
     throw new Error(`unexpected endpoint ${endpoint}`);
@@ -454,16 +456,16 @@ test("d3b client: workspace default lists the 人格包 row showing 默认人格
   assert.equal(textOf(chipEl(rt)).includes("身份"), true);
   assert.equal(textOf(chipEl(rt)).includes("远"), true);
   assert.equal(textOf(chipEl(rt)).includes("人格"), false, "default pack stays quiet on the hero chip");
+  const pc = personaChip(rt);
+  assert.ok(pc, "D3.2: independent 人格 chip must exist");
+  assert.ok(textOf(pc).includes("人格") && textOf(pc).includes("默认人格"));
+  assert.equal(pc!.props["disabled"] === true, false);
   await openPicker(rt);
   const pop = popover(rt.tree)!;
   const texts = textOf(pop);
   for (const required of ["不启用", "接续旧对话", "新建身份"]) assert.ok(texts.includes(required), `existing entry missing: ${required}`);
-  const entry = personaEntry(rt.tree);
-  assert.ok(entry, "人格包 row must exist");
-  assert.equal(entry!.props["role"], "menuitem");
-  assert.ok(textOf(entry!).includes("人格包"));
-  assert.ok(textOf(entry!).includes("默认人格"), "workspace default row shows 默认人格");
-  assert.equal(entry!.props["disabled"] === true, false, "entry is enabled for a valid workspace identity");
+  assert.equal(personaEntry(rt.tree), null, "D3.2: identity menu has no 人格包 row");
+  assert.equal(packRows(rt.tree).length, 0, "D3.2: identity menu has no pack sublist");
   assert.equal(rpc.calls.filter((c) => c.endpoint === "select").length, 0, "just opening the menu never calls select");
 
   // sanity: the plain workspace selection helper shows the same default
@@ -487,23 +489,19 @@ test("d3b client: anchor state shows the inherited pack on the hero chip and in 
   const chipText = textOf(chipEl(rt));
   assert.ok(chipText.includes("远"), "chip shows identity name");
   assert.ok(chipText.includes("接续"), "chip still shows the anchor marker");
-  assert.ok(chipText.includes("人格 温和"), `anchor-inherited pack must show on the chip: ${chipText}`);
-  await openPicker(rt);
-  const entry = personaEntry(rt.tree);
-  assert.ok(entry && textOf(entry).includes("温和"), `entry shows inherited pack: ${entry ? textOf(entry) : "none"}`);
+  assert.equal(chipText.includes("人格"), false, "identity chip stays pack-free");
+  assert.ok(textOf(personaChip(rt)).includes("温和"), "persona chip shows the anchor-inherited pack");
   await openPersona(rt);
-  assert.ok(textOf(popover(rt.tree)).includes("当前 温和"), "sub-view header shows current inherited pack");
   assert.equal(packRow(rt.tree, "warm")?.props["aria-checked"], "true");
   assert.equal(packRow(rt.tree, "default")?.props["aria-checked"], "false");
 });
 
-test("d3b client: persona sub-view lists default first, shows name+description, checks the current pack, and returns", async () => {
+test("d3b client: persona menu lists default first, shows name+description, checks the current pack, and returns", async () => {
   const rpc = makeRpc((endpoint) => {
     if (endpoint === "state") return { ok: true, value: makeState([item("alpha", "远", [PACKS_ALPHA[2]!, PACKS_ALPHA[0]!, PACKS_ALPHA[1]!])]) };
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
   const pop = await openPersona(rt);
   assert.equal(pop.props["role"], "dialog");
   const rows = packRows(rt.tree);
@@ -522,17 +520,19 @@ test("d3b client: persona sub-view lists default first, shows name+description, 
   assert.ok(textOf(packRow(rt.tree, "warm")).includes("多共情一点"));
   const headerText = textOf(popover(rt.tree));
   assert.ok(headerText.includes("人格包"));
+  assert.ok(headerText.includes("管理人格包"), "bottom 管理人格包… entry");
+  assert.ok(headerText.includes("不改身份与记忆"), "subtitle explains scope");
   assert.ok(headerText.includes("远"), "sub-view header shows the identity name");
   const menu = all(popover(rt.tree), (el) => el.props["role"] === "menu")[0];
   assert.ok(menu, "pack list carries role=menu");
   assert.equal(menu!.props["aria-label"], "人格包选项");
 
-  // Back arrow returns to the main menu without selecting anything.
-  const back = all(popover(rt.tree), (el) => typeof el.props["aria-label"] === "string" && el.props["aria-label"].includes("返回"))[0];
-  assert.ok(back, "back control must exist");
-  click(rt, back, "back control");
+  // Closing control dismisses the persona menu without selecting anything.
+  const back = all(popover(rt.tree), (el) => typeof el.props["aria-label"] === "string" && el.props["aria-label"].includes("关闭"))[0];
+  assert.ok(back, "close control must exist");
+  click(rt, back, "close control");
   await settle(rt);
-  assert.equal(popover(rt.tree)?.props["data-view"], "main");
+  assert.equal(popover(rt.tree), null);
   assert.equal(rpc.calls.filter((c) => c.endpoint === "select").length, 0);
 });
 
@@ -554,7 +554,6 @@ test("d3b client: selecting a custom pack submits identityId + personaPack and u
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
   await openPersona(rt);
   click(rt, packRow(rt.tree, "stern"), "stern pack row");
   await settle(rt);
@@ -568,17 +567,13 @@ test("d3b client: selecting a custom pack submits identityId + personaPack and u
   // Success → popover closes, live region announces, hero chip reflects the custom pack.
   assert.equal(popover(rt.tree), null, "popover closes after a successful pack select");
   assert.ok(textOf(chipEl(rt)).includes("远"));
-  assert.ok(textOf(chipEl(rt)).includes("人格 严厉"), `chip must show non-default pack: ${textOf(chipEl(rt))}`);
+  assert.ok(textOf(personaChip(rt)).includes("严厉"), `persona chip must show non-default pack: ${textOf(personaChip(rt))}`);
   assert.ok(textOf(classesOf(rt.tree, "ai-idp-sr")[0]).includes("严厉"), "live region announces the chosen pack");
 
-  // Reopen: the persona entry shows the new current pack, and the sub-view ticks it.
-  await openPicker(rt);
-  const entry = personaEntry(rt.tree)!;
-  assert.ok(textOf(entry).includes("严厉"));
+  // Reopen: the persona menu ticks the new pack.
   await openPersona(rt);
   assert.equal(packRow(rt.tree, "stern")?.props["aria-checked"], "true");
   assert.equal(packRow(rt.tree, "default")?.props["aria-checked"], "false");
-  assert.ok(textOf(popover(rt.tree)).includes("当前 严厉"));
 });
 
 test("d3b client: switching back to default also submits personaPack=default and clears the chip suffix", async () => {
@@ -595,8 +590,7 @@ test("d3b client: switching back to default also submits personaPack=default and
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  assert.ok(textOf(chipEl(rt)).includes("人格 严厉"));
-  await openPicker(rt);
+  assert.ok(textOf(personaChip(rt)).includes("严厉"));
   await openPersona(rt);
   click(rt, packRow(rt.tree, "default"), "default pack row");
   await settle(rt);
@@ -605,7 +599,8 @@ test("d3b client: switching back to default also submits personaPack=default and
   assert.deepEqual(plain(selectCalls[0]!.payload), { sessionId: "s1", choice: { mode: "identity", identityId: "alpha", personaPack: "default" } });
   const chipText = textOf(chipEl(rt));
   assert.ok(chipText.includes("远"));
-  assert.equal(chipText.includes("人格"), false, "default pack must keep the chip quiet");
+  assert.equal(chipText.includes("人格"), false, "identity chip stays pack-free");
+  assert.ok(textOf(personaChip(rt)).includes("默认人格"));
   assert.ok(textOf(classesOf(rt.tree, "ai-idp-sr")[0]).includes("默认人格"));
 });
 
@@ -627,7 +622,6 @@ test("d3b client: pending selection carries its anchorId when choosing a pack", 
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
   await openPersona(rt);
   assert.equal(packRow(rt.tree, "warm")?.props["aria-checked"], "true", "current pack comes from the anchor-inherited state");
   click(rt, packRow(rt.tree, "stern"), "stern pack row");
@@ -635,7 +629,7 @@ test("d3b client: pending selection carries its anchorId when choosing a pack", 
   const selectCalls = rpc.calls.filter((c) => c.endpoint === "select");
   assert.equal(selectCalls.length, 1);
   assert.deepEqual(plain(selectCalls[0]!.payload), { sessionId: "s1", choice: { mode: "identity", identityId: "alpha", personaPack: "stern", anchorId: "old-1" } });
-  assert.ok(textOf(chipEl(rt)).includes("人格 严厉"));
+  assert.ok(textOf(personaChip(rt)).includes("严厉"));
 });
 
 test("d3b client: a failed pack select shows a readable error, keeps the pre-selection state, and a retry re-submits", async () => {
@@ -659,8 +653,7 @@ test("d3b client: a failed pack select shows a readable error, keeps the pre-sel
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  assert.ok(textOf(chipEl(rt)).includes("人格 温和"), "pre-selection chip shows the old pack");
-  await openPicker(rt);
+  assert.ok(textOf(personaChip(rt)).includes("温和"), "pre-selection chip shows the old pack");
   await openPersona(rt);
   click(rt, packRow(rt.tree, "stern"), "stern pack row");
   await settle(rt);
@@ -670,8 +663,8 @@ test("d3b client: a failed pack select shows a readable error, keeps the pre-sel
   assert.equal(packRow(rt.tree, "warm")?.props["aria-checked"], "true", "still shows the pre-selection pack as checked");
   assert.equal(packRow(rt.tree, "stern")?.props["aria-checked"], "false", "failed pack must not look selected");
   assert.equal((packRow(rt.tree, "stern")?.props["disabled"] === true), false, "rows are selectable again after failure");
-  assert.ok(textOf(chipEl(rt)).includes("人格 温和"), "hero chip must still show the old pack");
-  assert.equal(textOf(chipEl(rt)).includes("严厉"), false, "hero chip must not reflect the failed choice");
+  assert.ok(textOf(personaChip(rt)).includes("温和"), "persona chip must still show the old pack");
+  assert.equal(textOf(personaChip(rt)).includes("严厉"), false, "persona chip must not reflect the failed choice");
   const alert = all(rt.tree, (el) => typeof el.props["className"] === "string" && String(el.props["className"]).split(/\s+/).includes("ai-idp-alert"))[0];
   assert.ok(alert, "an alert banner must be shown");
   assert.equal(alert!.props["role"], "alert");
@@ -688,7 +681,7 @@ test("d3b client: a failed pack select shows a readable error, keeps the pre-sel
   assert.equal(selectAttempts, 2, "retry must re-submit select");
   assert.equal(rpc.calls.filter((c) => c.endpoint === "select").length, 2);
   assert.equal(popover(rt.tree), null, "a successful retry closes the popover");
-  assert.ok(textOf(chipEl(rt)).includes("人格 严厉"));
+  assert.ok(textOf(personaChip(rt)).includes("严厉"));
 });
 
 test("d3b client: none selection never shows or borrows the workspace default's packs", async () => {
@@ -735,7 +728,7 @@ test("d3b client: none state reached inside the persona sub-view refuses to list
   assert.equal(packRows(rt.tree).length, 0);
 });
 
-test("d3b client: an identity with no persona_packs is refused as disabled with copy, and invalid identities cannot open the picker", async () => {
+test("d3b client: an identity with no persona_packs shows an empty persona menu, and invalid identities disable the persona chip", async () => {
   const emptyState = makeState([item("alpha", "远", [])], {
     selection: { source: "pending", mode: "identity", identityId: "alpha", identityName: "远", personaPack: "default", locked: false },
   });
@@ -744,25 +737,10 @@ test("d3b client: an identity with no persona_packs is refused as disabled with 
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
-  const entry = personaEntry(rt.tree);
-  // An identity without any packs has nothing to pick: the entry may be disabled
-  // with a message or open an empty sub-view; either way no crash and no fake rows.
-  if (entry) {
-    if (entry.props["disabled"] === true) {
-      assert.ok(textOf(entry).includes("没有") || textOf(entry).includes("不可用"), `message explains why: ${textOf(entry)}`);
-    } else {
-      await openPersona(rt);
-      assert.equal(packRows(rt.tree).length, 0);
-      assert.ok(textOf(popover(rt.tree)).includes("没有"), "empty sub-view explains there are no packs");
-      const back = all(popover(rt.tree), (el) => typeof el.props["aria-label"] === "string" && el.props["aria-label"].includes("返回"))[0];
-      click(rt, back, "back control");
-      await settle(rt);
-      assert.equal(popover(rt.tree)?.props["data-view"], "main");
-    }
-  }
+  await openPersona(rt);
+  assert.equal(packRows(rt.tree).length, 0);
+  assert.ok(textOf(popover(rt.tree)).includes("没有"), "empty menu explains there are no packs");
 
-  // Identity invalid / unreadable → the 人格包 row is disabled with a message.
   const invalidState = makeState([item("alpha", "远")], {
     selection: { source: "invalid", mode: "identity", identityId: "alpha", identityName: "远", personaPack: "stern", locked: false, error: { code: "IDENTITY_NOT_FOUND", message: "gone", field: "identity", retryable: false } },
   });
@@ -771,13 +749,11 @@ test("d3b client: an identity with no persona_packs is refused as disabled with 
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt2 = await mountPicker(rpc2);
-  await openPicker(rt2);
-  const entry2 = personaEntry(rt2.tree);
-  assert.ok(entry2, "entry still rendered for explanation");
-  assert.equal(entry2!.props["disabled"], true, "invalid identity disables the persona entry");
-  assert.ok(textOf(entry2!).includes("无法选择人格包") || textOf(entry2!).includes("不可用"), `disabled reason: ${textOf(entry2!)}`);
+  const pc = personaChip(rt2);
+  assert.ok(pc, "persona chip still rendered for explanation");
+  assert.equal(pc!.props["disabled"], true, "invalid identity disables the persona chip");
+  assert.ok(String(pc!.props["title"] || "").includes("不可用"), `disabled reason: ${pc!.props["title"]}`);
 });
-
 test("d3b client: locked sessions render no hero selector and no persona UI", async () => {
   const lockedState = makeState([item("alpha", "远")], {
     selection: { source: "locked", mode: "identity", identityId: "alpha", identityName: "远", personaPack: "stern", locked: true, lockSource: "send" },
@@ -800,48 +776,198 @@ test("d3b client: locked sessions render no hero selector and no persona UI", as
   assert.equal(rpc.calls.filter((c) => c.endpoint === "select").length, 0);
 });
 
-test("d3b client: Escape in the main menu still closes the popover (existing flow)", async () => {
+
+
+test("d3b client: Escape closes the identity menu and the persona menu", async () => {
   const rpc = makeRpc((endpoint) => {
     if (endpoint === "state") return { ok: true, value: makeState([item("alpha", "远")]) };
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
   await openPicker(rt);
-  await openPersona(rt);
-  const back = all(popover(rt.tree), (el) => typeof el.props["aria-label"] === "string" && el.props["aria-label"].includes("返回"))[0];
-  click(rt, back, "back control");
-  await settle(rt);
   const chip = chipEl(rt)!;
   assert.equal(typeof chip.props["onKeyDown"], "function", "chip still handles Escape");
   keyDown(rt, chip, "Escape");
   await settle(rt);
   assert.equal(popover(rt.tree), null, "Escape from the main menu closes the popover");
+
+  await openPersona(rt);
+  const pop = popover(rt.tree)!;
+  assert.equal(typeof pop.props["onKeyDown"], "function");
+  keyDown(rt, pop, "Escape");
+  await settle(rt);
+  assert.equal(popover(rt.tree), null, "Escape from the persona menu closes the popover");
 });
 
-test("d3b client: a failed select in the main menu also yields a readable alert with a retry", async () => {
-  const rpc = makeRpc((endpoint, payload) => {
-    if (endpoint === "state") {
-      return { ok: true, value: makeState([item("alpha", "远"), item("beta", "青岚", [])]) };
+
+// ---------------------------------------------------------------------------
+// D3.2: persona pack manager
+// ---------------------------------------------------------------------------
+
+const PACK_LIST = {
+  identityId: "alpha",
+  maxChars: 2000,
+  limits: {},
+  packs: [
+    { slug: "default", name: "默认", description: "原样人格", isDefault: true, readOnly: true, blockCount: 0, chars: 0, overBudget: false },
+    { slug: "stern", name: "严厉", description: "说话更直接", isDefault: false, readOnly: false, blockCount: 2, chars: 120, overBudget: false },
+  ],
+};
+
+const byClass = (rt: Runtime, cls: string): AnyEl[] => classesOf(popover(rt.tree), cls);
+const byName = (rt: Runtime, name: string): AnyEl | null => all(popover(rt.tree), (el) => el.props["name"] === name)[0] ?? null;
+
+function type(rt: Runtime, name: string, value: string): void {
+  const el = byName(rt, name);
+  assert.ok(el, `input ${name} must exist`);
+  el!.props["onChange"]({ target: { value } });
+  rt.render();
+}
+
+async function openManager(rt: Runtime): Promise<void> {
+  await openPersona(rt);
+  const manage = byClass(rt, "ai-idp-pack-manage")[0];
+  assert.ok(manage, "管理人格包… button must exist in the persona menu");
+  click(rt, manage, "manage button");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "packs");
+}
+
+function managerRpc(opts: { write?: (endpoint: string, payload: Record<string, unknown>) => unknown } = {}) {
+  return makeRpc((endpoint, payload) => {
+    if (endpoint === "state") return { ok: true, value: makeState([item("alpha", "远")]) };
+    if (endpoint === "listPersonaPacks") return { ok: true, value: PACK_LIST };
+    if (endpoint === "getPersonaPack") {
+      return { ok: true, value: { slug: payload["personaPack"], name: "严厉", description: "说话更直接", isDefault: false, readOnly: false, blocks: [{ file: "00-main.md", text: "直接说" }, { file: "10-tone.md", text: "少客套" }], maxChars: 2000 } };
     }
-    if (endpoint === "select") {
-      return { ok: false, error: { code: "STATE_IO_ERROR", message: "disk busy", details: {} } };
-    }
-    throw new Error(`unexpected endpoint ${endpoint} ${JSON.stringify(payload)}`);
+    if (opts.write && (endpoint === "createPersonaPack" || endpoint === "updatePersonaPack")) return opts.write(endpoint, payload);
+    throw new Error(`unexpected endpoint ${endpoint}`);
+  });
+}
+
+test("d32 client: manager lists packs, default is read-only without edit, custom pack has edit", async () => {
+  const rpc = managerRpc();
+  const rt = await mountPicker(rpc);
+  await openManager(rt);
+  const lists = rpc.calls.filter((c) => c.endpoint === "listPersonaPacks");
+  assert.equal(lists.length, 1);
+  assert.deepEqual(plain(lists[0]!.payload), { sessionId: "s1", identityId: "alpha" });
+  const rows = byClass(rt, "ai-idp-pack-row");
+  assert.deepEqual(rows.map((r) => r.props["data-pack"]), ["default", "stern"]);
+  assert.ok(textOf(rows[0]).includes("只读"));
+  assert.equal(classesOf(rows[0], "ai-idp-pack-edit").length, 0, "default pack has no edit button");
+  assert.equal(classesOf(rows[1], "ai-idp-pack-edit").length, 1);
+  assert.ok(byClass(rt, "ai-idp-pack-new")[0], "new pack button");
+  // Escape walks back one level, then closes.
+  keyDown(rt, popover(rt.tree), "Escape");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "persona");
+  keyDown(rt, popover(rt.tree), "Escape");
+  await settle(rt);
+  assert.equal(popover(rt.tree), null);
+});
+
+test("d32 client: creating a pack calls createPersonaPack with slug/name/description/blocks and refreshes state + list", async () => {
+  const rpc = managerRpc({
+    write: (_e, payload) => ({
+      ok: true,
+      value: {
+        pack: { slug: payload["slug"] },
+        list: { ...PACK_LIST, packs: [...PACK_LIST.packs, { slug: "calm", name: "平静", description: "", isDefault: false, readOnly: false, blockCount: 1, chars: 3, overBudget: false }] },
+        state: makeState([item("alpha", "远", [...PACKS_ALPHA, { slug: "calm", name: "平静", description: "", isDefault: false }])]),
+      },
+    }),
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
-  const betaRow = all(popover(rt.tree), (el) => el.type === "button" && textOf(el).includes("青岚"))[0];
-  assert.ok(betaRow, "identity row for 青岚 exists");
-  click(rt, betaRow, "identity row");
+  await openManager(rt);
+  click(rt, byClass(rt, "ai-idp-pack-new")[0], "new pack");
   await settle(rt);
-  assert.ok(popover(rt.tree), "popover stays open after failure");
-  const alert = all(rt.tree, (el) => typeof el.props["className"] === "string" && String(el.props["className"]).split(/\s+/).includes("ai-idp-alert"))[0];
-  assert.ok(alert, "alert banner is shown");
-  assert.ok(textOf(alert!).includes("读取失败"));
-  const retry = all(rt.tree, (el) => el.type === "button" && typeof el.props["className"] === "string" && String(el.props["className"]).split(/\s+/).includes("ai-idp-retry"))[0];
-  assert.ok(retry, "failed select offers retry");
-  const before = rpc.calls.filter((c) => c.endpoint === "select").length;
-  click(rt, retry, "retry");
+  assert.equal(popover(rt.tree)?.props["data-view"], "packform");
+  type(rt, "pack-slug", "calm");
+  type(rt, "pack-name", "平静");
+  type(rt, "block-text-0", "慢一点");
+  click(rt, byClass(rt, "ai-idp-block-add")[0], "add block");
+  assert.equal(byClass(rt, "ai-idp-block").length, 2);
+  type(rt, "block-text-1", "多停顿");
+  const submit = all(popover(rt.tree), (el) => el.type === "form")[0];
+  assert.ok(submit);
+  submit!.props["onSubmit"]({ preventDefault() {} });
+  rt.render();
   await settle(rt);
-  assert.equal(rpc.calls.filter((c) => c.endpoint === "select").length, before + 1, "retry re-submits select");
+  const calls = rpc.calls.filter((c) => c.endpoint === "createPersonaPack");
+  assert.equal(calls.length, 1);
+  const p = plain(calls[0]!.payload) as Record<string, unknown>;
+  assert.equal(p["slug"], "calm");
+  assert.equal(p["name"], "平静");
+  assert.equal(p["identityId"], "alpha");
+  assert.equal(JSON.stringify(p["blocks"]), JSON.stringify([{ file: "00-main.md", text: "慢一点" }, { file: "02-block.md", text: "多停顿" }]));
+  assert.equal(popover(rt.tree)?.props["data-view"], "packs", "returns to the list on success");
+  assert.ok(byClass(rt, "ai-idp-pack-row").some((r) => r.props["data-pack"] === "calm"), "list refreshed from the response");
+  assert.ok(textOf(popover(rt.tree)).includes("已创建人格包"));
+});
+
+test("d32 client: editing loads blocks, slug is read-only, submit calls updatePersonaPack", async () => {
+  const rpc = managerRpc({ write: () => ({ ok: true, value: { pack: {}, list: PACK_LIST, state: makeState([item("alpha", "远")]) } }) });
+  const rt = await mountPicker(rpc);
+  await openManager(rt);
+  click(rt, byClass(rt, "ai-idp-pack-edit")[0], "edit stern");
+  await settle(rt);
+  const g = rpc.calls.filter((c) => c.endpoint === "getPersonaPack");
+  assert.deepEqual(plain(g[0]!.payload), { sessionId: "s1", identityId: "alpha", personaPack: "stern" });
+  assert.equal(byName(rt, "pack-slug")?.props["readOnly"], true);
+  assert.equal(byName(rt, "pack-name")?.props["value"], "严厉");
+  assert.equal(byName(rt, "block-text-1")?.props["value"], "少客套");
+  type(rt, "block-text-0", "改过");
+  // reorder: move block 0 down
+  click(rt, byClass(rt, "ai-idp-block-down")[0], "move down");
+  assert.equal(byName(rt, "block-text-1")?.props["value"], "改过");
+  all(popover(rt.tree), (el) => el.type === "form")[0]!.props["onSubmit"]({ preventDefault() {} });
+  rt.render();
+  await settle(rt);
+  const u = rpc.calls.filter((c) => c.endpoint === "updatePersonaPack");
+  assert.equal(u.length, 1);
+  const p = plain(u[0]!.payload) as Record<string, unknown>;
+  assert.equal(p["slug"], "stern");
+  assert.equal(JSON.stringify(p["blocks"]), JSON.stringify([{ file: "10-tone.md", text: "少客套" }, { file: "00-main.md", text: "改过" }]));
+  assert.ok(textOf(popover(rt.tree)).includes("已保存人格包"));
+});
+
+test("d32 client: a failed save keeps every input and shows the error; empty slug is refused locally", async () => {
+  const rpc = managerRpc({ write: () => ({ ok: false, error: { code: "INVALID_ARGS", message: "blocks[0].file 不合法" } }) });
+  const rt = await mountPicker(rpc);
+  await openManager(rt);
+  click(rt, byClass(rt, "ai-idp-pack-new")[0], "new pack");
+  await settle(rt);
+  const form = (): AnyEl => all(popover(rt.tree), (el) => el.type === "form")[0]!;
+  form().props["onSubmit"]({ preventDefault() {} });
+  rt.render();
+  assert.equal(rpc.calls.filter((c) => c.endpoint === "createPersonaPack").length, 0, "empty slug never reaches the Host");
+  assert.ok(byClass(rt, "ai-idp-formerr").length === 1);
+  type(rt, "pack-slug", "bad");
+  type(rt, "pack-name", "坏");
+  type(rt, "block-text-0", "内容保留");
+  form().props["onSubmit"]({ preventDefault() {} });
+  rt.render();
+  await settle(rt);
+  assert.equal(rpc.calls.filter((c) => c.endpoint === "createPersonaPack").length, 1);
+  assert.equal(popover(rt.tree)?.props["data-view"], "packform", "stays on the form");
+  assert.equal(byName(rt, "pack-slug")?.props["value"], "bad");
+  assert.equal(byName(rt, "block-text-0")?.props["value"], "内容保留");
+  assert.ok(textOf(byClass(rt, "ai-idp-formerr")[0]).includes("不合法"));
+});
+
+test("d32 client: none disables the persona chip; locked sessions show no persona chip", async () => {
+  const none = makeRpc((e) => {
+    if (e === "state") return { ok: true, value: makeState([item("alpha", "远")], { selection: { source: "pending", mode: "none", identityId: null, identityName: null, personaPack: "default", locked: false } }) };
+    throw new Error(e);
+  });
+  const rt = await mountPicker(none);
+  assert.equal(personaChip(rt)?.props["disabled"], true);
+  const locked = makeRpc((e) => {
+    if (e === "state") return { ok: true, value: makeState([item("alpha", "远")], { selection: { source: "locked", mode: "identity", identityId: "alpha", identityName: "远", personaPack: "stern", locked: true, lockSource: "send" } }) };
+    throw new Error(e);
+  });
+  const rt2 = await mountPicker(locked);
+  assert.equal(personaChip(rt2), null);
+  assert.equal(classesOf(rt2.tree, "ai-idp-persona-chip").length, 0);
 });

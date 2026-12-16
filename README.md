@@ -1,4 +1,4 @@
-# agent-identity
+﻿# agent-identity
 
 > 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
 
@@ -28,7 +28,7 @@ node dist/src/cli.js remember nova "用户偏好中文回答"
 
 ## 人格包 / 积木（v0.4.0 P4-D2 数据层/校验/预览 + D3a 新会话选择）
 
-> 版本号仍是 `0.3.1`（本批只加能力）。D2 做了**命名人格包**的读取、校验与预览；
+> 版本号现为 `0.4.1`（本批 D2/D3a 只加能力；D3.2 见下文）。D2 做了**命名人格包**的读取、校验与预览；
 > D3a 把人格包接入新会话选择的数据层 / CLI / DSH Host：`pending`、`SessionLock`、wake 与
 > DSH RPC 都带可选 `persona_pack`（缺省 / 空 / `"default"` 都是 `default` = 老 `persona` 规则）。
 > 写盘时 `default` 省略，旧 pending / 旧 lock 完全兼容。
@@ -96,7 +96,7 @@ node dist/src/cli.js wake nova --session s-1 --persona-pack concise
 
 ## 身份定义栏（definition，D1 数据 + CLI + wake + Client）
 
-> 版本号仍是 `0.3.1`（本批只加能力，不 bump、不打 tag）；这是 v0.4.0 / P4 D1 的 **D1a + D1b**。D1b 已在 DSH Client 接上：新建身份表单有可选的多行「身份定义」，身份列表每行有「编辑」入口；Host RPC 增加 `setDefinition` 并让 `createIdentity` 接受可选 `definition`（见下文 P3-beta 节）。
+> 版本号现为 `0.4.1`（D1 本身只加能力）；这是 v0.4.0 / P4 D1 的 **D1a + D1b**。D1b 已在 DSH Client 接上：新建身份表单有可选的多行「身份定义」，身份列表每行有「编辑」入口；Host RPC 增加 `setDefinition` 并让 `createIdentity` 接受可选 `definition`（见下文 P3-beta 节）。
 
 ### 数据
 
@@ -339,7 +339,7 @@ Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host �
 
 **D3b Client 行为（人格包选择）。** 身份菜单保留原有身份列表、`新建身份…`、`不启用`、`接续旧对话…` 全部入口，并在身份列表之后新增一行「人格包」：显示当前有效身份当前包的显示名（`default` 显示「默认人格」，自定义包显示 `name`/slug）。点开进入同一 popover 的栈内子视图（同接续旧对话：顶部返回箭头回主菜单，不新开弹窗），列出该身份 `persona_packs` 的 `default` + 自定义包（default 在前、自定义包保持 Host 顺序），每项是 `role="menuitemradio"` 的原生按钮（可聚焦、Enter/空格选择），当前项 `aria-checked="true"` 并打勾，显示 name、description 与默认 tag。点击某项发 `select`：`choice = { mode: "identity", identityId, personaPack: slug }`，workspace 默认/未显式选身份时用 state 里有效的 `workspace.identityId` 显式提交；pending 且带 `anchorId` 时一并提交。成功沿用原有 `applyNewState`（关弹窗、`aria-live` 播报「已选择人格包：…」）；失败保留弹窗、恢复选择前 Host 状态（后台静默重取 `state`，不显示假选中）、显示 `role="alert"` 可读错误，并保留「重新读取/重试」按钮重新提交同一次选择。`不启用`（none）不显示人格包入口，也不会借用工作区默认身份的包；若 `persona_packs` 为空入口禁用并提示「此身份没有可用的人格包」；身份无效/不可解析时入口禁用并提示「当前身份不可用，无法选择人格包」。Hero chip 沿用「身份 <name>」；仅当当前包非 `default`（含 anchor 继承/显式选择）时在身份名后追加 ` · 人格 <name>`（`与工作区默认不同` 提示不受影响）；锁定后 hero 首屏入口消失，换包改由 P4-D3.1 常驻头部切换器提供；选择器 view 为 `persona` 或 `anchor` 等子视图时按 Esc 先回主菜单，主菜单按 Esc 仍关闭弹窗。选包 RPC 的 `persona|人格包` 类错误在 UI 显示为「人格包不可用」并保留 Host 的具体原因。验收单测：`dist/test/p3-client-persona.test.js`（辅助函数 7 例 + Client 渲染/交互 13 例：workspace/anchor/none/locked/empty/invalid、default 在前、选中 payload 与回显、切回 default、失败恢复与重试、Esc 层级）。
 
-**版本说明。** 当前包版本为 `0.3.1`（用户 2026-12-16 定）。以上 P3-beta 行为以单测（`dist/test/p3-choice.test.js`、`p3-adapter-selector.test.js`、`p3-rpc.test.js`、`p3-client.test.js`）为验收依据。2026-12-16 05:45–05:49 在真实 DSH（Windows）里观察到（Host `21e8ecb` 经插件 disable→enable 热重载、未杀进程重启）：新会话头部显示「身份 远」；显式选「青岚」后首条回复自称青岚、会话记录里有 `# Wake — 青岚`、锁定 `source: explicit`；不选时走工作区默认（远）并写 `source: workspace`；选「不启用」时记录里没有 `# Wake —`、锁为 `mode: none`（别的记忆插件仍可能注入长期记忆，所以回复未必忘记身份）；「接续旧对话」能继承身份并把 `anchor_id` 写进锁；伪造损坏的 pending 选择会显示红色「选择记录损坏」横幅，重选后恢复。注意：热重载前已存在的空白会话没有注册 selector 状态，必须新建会话才走 P3 首轮注入；正常退出重启后都是新 Agent，不受影响。**以上热重载观察只算过程证据，不等于 0.3.1 最终验收**；用户 2026-12-16 要求：完全退出重启后逐个场景在真机手工演示，再让子代理扮演用户验收找 bug——通过之前不宣称 0.3.1 验收完成。
+**版本说明。** 当前包版本为 `0.4.1`（0.3.1 为用户 2026-12-16 定的 P3 版本）。以上 P3-beta 行为以单测（`dist/test/p3-choice.test.js`、`p3-adapter-selector.test.js`、`p3-rpc.test.js`、`p3-client.test.js`）为验收依据。2026-12-16 05:45–05:49 在真实 DSH（Windows）里观察到（Host `21e8ecb` 经插件 disable→enable 热重载、未杀进程重启）：新会话头部显示「身份 远」；显式选「青岚」后首条回复自称青岚、会话记录里有 `# Wake — 青岚`、锁定 `source: explicit`；不选时走工作区默认（远）并写 `source: workspace`；选「不启用」时记录里没有 `# Wake —`、锁为 `mode: none`（别的记忆插件仍可能注入长期记忆，所以回复未必忘记身份）；「接续旧对话」能继承身份并把 `anchor_id` 写进锁；伪造损坏的 pending 选择会显示红色「选择记录损坏」横幅，重选后恢复。注意：热重载前已存在的空白会话没有注册 selector 状态，必须新建会话才走 P3 首轮注入；正常退出重启后都是新 Agent，不受影响。**以上热重载观察只算过程证据，不等于 0.3.1 最终验收**；用户 2026-12-16 要求：完全退出重启后逐个场景在真机手工演示，再让子代理扮演用户验收找 bug——通过之前不宣称 0.3.1 验收完成。
 
 ### P4-D3.1：已锁会话切换人格包（2026-12-16）
 
@@ -352,6 +352,12 @@ Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host �
 
 ---
 
+### P4-D3.2：身份 / 人格入口拆开 + 人格包管理（v0.4.1，2026-12-16）
+
+- **两个独立入口**：新会话头部的「身份」chip 只管身份 / 不启用 / 接续旧对话 / 新建身份，不再带「· 人格 xxx」后缀，菜单里也没有「人格包」行；旁边新增独立的「人格」chip（显示「人格 <包名>」，默认显示「默认人格」）。选择「不启用」、身份无效或发送中时人格 chip 置灰并给出原因；会话锁定后不再显示人格 chip，头部只剩只读的「身份 <名>」加 D3.1 的人格切换按钮。
+- **人格菜单**：说明「说话方式，随时可换，不改身份与记忆」；底部「管理人格包…」进入列表（默认包只读，自定义包有「编辑」，另有「＋ 新建人格包…」），再进入表单（slug / 名称 / 描述 / 若干积木块：文件名 + 内容，可上移 / 下移 / 删除 / 添加；显示字符数与预算）。保存失败时所有输入保留并显示错误；Esc 逐级返回。
+- **新增 Host RPC**（channel `/agent-identity`，共 9 个端点）：`listPersonaPacks {sessionId, identityId}`、`getPersonaPack {sessionId, identityId, personaPack}`、`createPersonaPack` / `updatePersonaPack {sessionId, identityId, slug, name, description, blocks:[{file,text}]}`。写入成功返回 `{pack, list, state}`，Client 用它刷新列表与身份状态。`default` 包只读，更新不存在的包 / 创建已存在的包 / 非法文件名均返回结构化错误；写入只发生在 Host，Client 不碰文件。
+- 版本 `0.4.1`；单测见 `test/p4-d32-pack-write.test.ts` 与 `test/p3-client-persona.test.ts`（含 `d32 client` 用例）。尚未做真机手工演示。
 ## 安装 / 构建
 
 ```bash

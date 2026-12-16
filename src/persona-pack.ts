@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { AgentIdentityError } from "./errors.js";
@@ -71,7 +72,7 @@ export interface PersonaPack {
 
 const utf8Strict = new TextDecoder("utf-8", { fatal: true });
 
-function decodeUtf8Strict(buf: Uint8Array, what: string): string {
+export function decodeUtf8Strict(buf: Uint8Array, what: string): string {
   try {
     return utf8Strict.decode(buf);
   } catch {
@@ -213,7 +214,7 @@ function readPackManifest(
  * `..`/absolute/drive-letter form, any symlink along the path, and missing
  * non-regular targets (errors name the pack slug).
  */
-function resolveBlockFile(
+export function resolveBlockFile(
   identityDir: string,
   packDir: string,
   slug: string,
@@ -329,7 +330,7 @@ function loadDefaultPack(
  * Reject a `persona-packs/default` entry: the slug is reserved for the legacy
  * persona, and a shadowing directory would make the identity ambiguous.
  */
-function assertNoReservedDefaultConflict(identityDir: string): void {
+export function assertNoReservedDefaultConflict(identityDir: string): void {
   const packsDir = getPacksDir(identityDir);
   if (packsDir === null) return;
   const conflict = path.join(packsDir, DEFAULT_PERSONA_PACK_SLUG);
@@ -352,7 +353,7 @@ function assertNoReservedDefaultConflict(identityDir: string): void {
  * Resolve the `persona-packs` directory: absent -> null; symlink or non-dir ->
  * explicit error (never silently skipped).
  */
-function getPacksDir(identityDir: string): string | null {
+export function getPacksDir(identityDir: string): string | null {
   const packsDir = path.join(identityDir, PERSONA_PACKS_DIRNAME);
   let lst: fs.Stats;
   try {

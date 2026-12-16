@@ -33,6 +33,16 @@ import {
 } from "../definition.js";
 import { isValidSlug } from "../identity.js";
 import { loadPersona } from "../persona.js";
+import {
+  PERSONA_PACK_LIMITS,
+  createPersonaPack,
+  getPersonaPackDetail,
+  updatePersonaPack,
+  type PersonaPackDetail,
+} from "../persona-pack-write.js";
+import { listPersonaPacks } from "../persona-pack.js";
+import { loadWakeConfig, resolveWakeSettings } from "../wake.js";
+import type { IdentityConfig } from "../types.js";
 import { uuidv7 } from "../util/uuid.js";
 import type { PersonaSwitch } from "../session.js";
 import type { AgentIdentityPluginConfig } from "./index.js";
@@ -59,7 +69,17 @@ import type { AgentIdentityPluginConfig } from "./index.js";
 
 export const RPC_CHANNEL = "/agent-identity";
 
-export const RPC_ENDPOINTS = ["state", "select", "createIdentity", "setDefinition", "switchPersona"] as const;
+export const RPC_ENDPOINTS = [
+  "state",
+  "select",
+  "createIdentity",
+  "setDefinition",
+  "switchPersona",
+  "listPersonaPacks",
+  "getPersonaPack",
+  "createPersonaPack",
+  "updatePersonaPack",
+] as const;
 export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number];
 
 const RPC_METHODS = new Set<string>(RPC_ENDPOINTS);
@@ -347,6 +367,46 @@ export interface ClientState {
   createdIdentityId?: string;
 }
 
+/** P4-D3.2: one row of the persona pack management list. */
+export interface ClientPersonaPackRow {
+  slug: string;
+  name: string;
+  description: string;
+  isDefault: boolean;
+  readOnly: boolean;
+  blockCount: number;
+  chars: number;
+  overBudget: boolean;
+}
+
+export interface ClientPersonaPackList {
+  identityId: string;
+  maxChars: number;
+  limits: { [k: string]: number };
+  packs: ClientPersonaPackRow[];
+}
+
+export interface ClientPersonaPackDetail {
+  slug: string;
+  name: string;
+  description: string;
+  isDefault: boolean;
+  readOnly: boolean;
+  /** Raw editable blocks in assembly order (empty for the read-only default pack). */
+  blocks: { file: string; text: string }[];
+  /** Number of manifest blocks (default pack: legacy sources). */
+  sources: number;
+  chars: number;
+  maxChars: number;
+  overBudget: boolean;
+  warnings: string[];
+}
+
+export interface ClientPersonaPackWriteResult {
+  pack: ClientPersonaPackDetail;
+  list: ClientPersonaPackList;
+  state: ClientState;
+}
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -626,6 +686,10 @@ export class IdentityRpcService {
       if (endpoint === "select") return await this.handleSelect(payload, signal);
       if (endpoint === "createIdentity") return await this.handleCreateIdentity(payload, signal);
       if (endpoint === "switchPersona") return await this.handleSwitchPersona(payload, signal);
+      if (endpoint === "listPersonaPacks") return await this.handleListPersonaPacks(payload, signal);
+      if (endpoint === "getPersonaPack") return await this.handleGetPersonaPack(payload, signal);
+      if (endpoint === "createPersonaPack") return await this.handleWritePersonaPack("create", payload, signal);
+      if (endpoint === "updatePersonaPack") return await this.handleWritePersonaPack("update", payload, signal);
       return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
@@ -1034,6 +1098,139 @@ export class IdentityRpcService {
     return this.ok(value);
   }
 
+  // -------------------------------------------------------------------------
+  // Persona pack management (P4-D3.2)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Resolve the identity whose packs are managed: explicit `identityId` when
+   * given, else the session's effective selection (locked / pending /
+   * workspace default). A locked session may only manage its own identity.
+   */
+  private async resolvePackIdentity(
+    payload: Record<string, unknown>,
+    sessionId: string,
+    signal: AbortSignal
+  ): Promise<{ identityId: string; identityDir: string; cfg: IdentityConfig }> {
+    const { identitiesDir } = this.dirs();
+    const state = await this.buildState(sessionId, signal);
+    let identityId: string | null = null;
+    if (payload["identityId"] !== undefined && payload["identityId"] !== null) {
+      identityId = requireSlug(payload["identityId"], "identityId");
+      if (
+        state.selection.source === "locked" &&
+        state.selection.mode === "identity" &&
+        state.selection.identityId !== identityId
+      ) {
+        throw invalidArgs("A locked session can only manage persona packs of its own identity.");
+      }
+    } else if (state.selection.mode === "none") {
+      throw invalidArgs("Identity is disabled for this session; persona packs are unavailable.");
+    } else {
+      identityId = state.selection.identityId ?? state.workspace.identityId;
+    }
+    if (identityId === null) {
+      throw invalidArgs("No identity is selected for this session.");
+    }
+    const identityDir = path.join(identitiesDir, identityId);
+    const cfg = loadChoiceIdentity(identityDir, identityId);
+    return { identityId, identityDir, cfg };
+  }
+
+  private maxCharsFor(identityDir: string, cfg: IdentityConfig): number {
+    try {
+      return resolveWakeSettings(loadWakeConfig(identityDir, cfg)).maxChars;
+    } catch {
+      return resolveWakeSettings(null).maxChars;
+    }
+  }
+
+  private packDto(detail: PersonaPackDetail, maxChars: number): ClientPersonaPackDetail {
+    return {
+      slug: detail.slug,
+      name: detail.name,
+      description: detail.description,
+      isDefault: detail.isDefault,
+      readOnly: detail.readOnly,
+      blocks: detail.blockContents.map((b) => ({ file: b.file, text: b.text })),
+      sources: detail.blocks.length,
+      chars: detail.chars,
+      maxChars,
+      overBudget: detail.chars > maxChars,
+      warnings: [...detail.warnings],
+    };
+  }
+
+  private async handleListPersonaPacks(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientPersonaPackList>> {
+    assertOnlyKeys(payload, ["sessionId", "identityId"], "listPersonaPacks payload");
+    const sessionId = requireSessionId(payload);
+    const { identityId, identityDir, cfg } = await this.resolvePackIdentity(payload, sessionId, signal);
+    return this.ok(this.packList(identityId, identityDir, cfg));
+  }
+
+  private packList(identityId: string, identityDir: string, cfg: IdentityConfig): ClientPersonaPackList {
+    const maxChars = this.maxCharsFor(identityDir, cfg);
+    const packs = listPersonaPacks(identityDir, cfg).map((p) => {
+      const detail = getPersonaPackDetail(identityDir, cfg, p.slug);
+      return {
+        slug: p.slug,
+        name: p.name,
+        description: p.description,
+        isDefault: p.isDefault,
+        readOnly: p.isDefault,
+        blockCount: p.blocks.length,
+        chars: detail.chars,
+        overBudget: detail.chars > maxChars,
+      };
+    });
+    return { identityId, maxChars, limits: { ...PERSONA_PACK_LIMITS }, packs };
+  }
+
+  private async handleGetPersonaPack(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientPersonaPackDetail>> {
+    assertOnlyKeys(payload, ["sessionId", "identityId", "personaPack"], "getPersonaPack payload");
+    const sessionId = requireSessionId(payload);
+    const slug = requireSlug(payload["personaPack"], "personaPack");
+    const { identityDir, cfg } = await this.resolvePackIdentity(payload, sessionId, signal);
+    const detail = getPersonaPackDetail(identityDir, cfg, slug);
+    return this.ok(this.packDto(detail, this.maxCharsFor(identityDir, cfg)));
+  }
+
+  private async handleWritePersonaPack(
+    kind: "create" | "update",
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientPersonaPackWriteResult>> {
+    const what = kind === "create" ? "createPersonaPack" : "updatePersonaPack";
+    assertOnlyKeys(
+      payload,
+      ["sessionId", "identityId", "slug", "name", "description", "blocks"],
+      `${what} payload`
+    );
+    const sessionId = requireSessionId(payload);
+    const slug = requireSlug(payload["slug"], "slug");
+    const { identityId, identityDir, cfg } = await this.resolvePackIdentity(payload, sessionId, signal);
+    const input = {
+      slug,
+      name: payload["name"],
+      description: payload["description"],
+      blocks: payload["blocks"],
+    };
+    if (kind === "create") createPersonaPack(identityDir, cfg, input);
+    else updatePersonaPack(identityDir, cfg, input);
+    const detail = getPersonaPackDetail(identityDir, cfg, slug);
+    const maxChars = this.maxCharsFor(identityDir, cfg);
+    return this.ok({
+      pack: this.packDto(detail, maxChars),
+      list: this.packList(identityId, identityDir, cfg),
+      state: await this.buildState(sessionId, signal),
+    });
+  }
   // -------------------------------------------------------------------------
   // select
   // -------------------------------------------------------------------------

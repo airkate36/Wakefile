@@ -1,0 +1,390 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { AgentIdentityError } from "./errors.js";
+import { isValidSlug } from "./identity.js";
+import {
+  DEFAULT_PERSONA_PACK_SLUG,
+  PERSONA_PACKS_DIRNAME,
+  PERSONA_PACK_MANIFEST,
+  assertNoReservedDefaultConflict,
+  decodeUtf8Strict,
+  getPacksDir,
+  loadPersonaPack,
+  resolveBlockFile,
+  type PersonaPack,
+  type PersonaPackManifest,
+} from "./persona-pack.js";
+import type { IdentityConfig } from "./types.js";
+import { codePointLength } from "./util/text.js";
+
+/**
+ * v0.4.1 / P4-D3.2: persona pack detail read + create/update.
+ *
+ * Writes stage a complete pack directory inside the identity directory, swap it
+ * in with renames and re-load it through `loadPersonaPack`; any failure restores
+ * the previous state (no half-written files). `default` is never writable.
+ */
+
+export const PERSONA_PACK_LIMITS = {
+  maxBlocks: 32,
+  maxBlockChars: 50000,
+  maxNameChars: 120,
+  maxDescriptionChars: 500,
+  maxFileNameChars: 80,
+  maxPathSegments: 3,
+} as const;
+
+/** One editable block: manifest entry (`00-base.md`, `blocks/a.md`) + its text. */
+export interface PersonaPackBlockContent {
+  file: string;
+  text: string;
+}
+
+export interface PersonaPackWriteInput {
+  slug: string;
+  name: string;
+  description: string;
+  blocks: PersonaPackBlockContent[];
+}
+
+/** Loaded pack plus the raw per-block texts (empty for the read-only default pack). */
+export interface PersonaPackDetail extends PersonaPack {
+  readOnly: boolean;
+  blockContents: PersonaPackBlockContent[];
+}
+
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function badInput(message: string): AgentIdentityError {
+  return new AgentIdentityError("INVALID_ARGS", message);
+}
+
+function validateBlockFileName(file: unknown, index: number): string {
+  const where = `blocks[${index}].file`;
+  if (typeof file !== "string" || file.trim() === "") {
+    throw badInput(`${where} 必须是非空字符串`);
+  }
+  if (file !== file.trim()) {
+    throw badInput(`${where} 首尾不得有空白: ${JSON.stringify(file)}`);
+  }
+  if (file.includes("\\") || file.startsWith("/") || /^[a-zA-Z]:/.test(file)) {
+    throw badInput(`${where} 必须是相对路径且使用 / 分隔: ${JSON.stringify(file)}`);
+  }
+  const parts = file.split("/");
+  if (parts.length > PERSONA_PACK_LIMITS.maxPathSegments) {
+    throw badInput(`${where} 路径层级过深: ${JSON.stringify(file)}`);
+  }
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i]!;
+    const last = i === parts.length - 1;
+    if (seg === "" || seg === "." || seg === "..") {
+      throw badInput(`${where} 路径非法: ${JSON.stringify(file)}`);
+    }
+    if (seg.length > PERSONA_PACK_LIMITS.maxFileNameChars) {
+      throw badInput(`${where} 文件名过长: ${JSON.stringify(file)}`);
+    }
+    if (/[<>:"|?*\x00-\x1f]/.test(seg) || seg.startsWith(".") || /[. ]$/.test(seg)) {
+      throw badInput(`${where} 含非法字符或以点/空格结尾: ${JSON.stringify(file)}`);
+    }
+    const stem = seg.replace(/\.[^.]*$/, "");
+    if (WINDOWS_RESERVED_NAME.test(stem) || WINDOWS_RESERVED_NAME.test(seg)) {
+      throw badInput(`${where} 是系统保留名: ${JSON.stringify(file)}`);
+    }
+    if (last) {
+      if (!seg.endsWith(".md") || seg === ".md") {
+        throw badInput(`${where} 必须是 .md 文件: ${JSON.stringify(file)}`);
+      }
+    } else if (seg.toLowerCase().endsWith(".md")) {
+      throw badInput(`${where} 目录名不得以 .md 结尾: ${JSON.stringify(file)}`);
+    }
+  }
+  return file;
+}
+
+function validateBlockText(text: unknown, file: string): string {
+  if (typeof text !== "string") throw badInput(`积木 ${file} 的正文必须是字符串`);
+  if (text.trim() === "") throw badInput(`积木 ${file} 的正文不能为空`);
+  if (text.includes("\0")) throw badInput(`积木 ${file} 的正文含 NUL 字符`);
+  if (Buffer.from(text, "utf8").toString("utf8") !== text) {
+    throw badInput(`积木 ${file} 的正文不是合法 UTF-8（含孤立代理字符）`);
+  }
+  if (codePointLength(text) > PERSONA_PACK_LIMITS.maxBlockChars) {
+    throw badInput(`积木 ${file} 的正文超过 ${PERSONA_PACK_LIMITS.maxBlockChars} 字`);
+  }
+  return text;
+}
+
+/** Validate and normalize write input (name/description trimmed). Pure. */
+export function validatePersonaPackWriteInput(input: unknown): PersonaPackWriteInput {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw badInput("persona 包输入必须是对象");
+  }
+  const obj = input as Record<string, unknown>;
+  if (typeof obj.slug !== "string" || obj.slug === "") throw badInput("slug 必须是非空字符串");
+  if (obj.slug === DEFAULT_PERSONA_PACK_SLUG) {
+    throw badInput(`slug "${DEFAULT_PERSONA_PACK_SLUG}" 为保留名称，不能新建或修改`);
+  }
+  if (!isValidSlug(obj.slug)) {
+    throw badInput(
+      `非法 persona 包 slug: ${JSON.stringify(obj.slug)}（须匹配 [a-z0-9][a-z0-9-]{0,47}）`
+    );
+  }
+  if (typeof obj.name !== "string" || obj.name.trim() === "") {
+    throw badInput("name 必须是非空字符串");
+  }
+  const name = obj.name.trim();
+  if (name.length > PERSONA_PACK_LIMITS.maxNameChars) {
+    throw badInput(`name 最长 ${PERSONA_PACK_LIMITS.maxNameChars} 字`);
+  }
+  let description = "";
+  if (obj.description !== undefined && obj.description !== null) {
+    if (typeof obj.description !== "string") throw badInput("description 必须是字符串");
+    description = obj.description.trim();
+    if (description.length > PERSONA_PACK_LIMITS.maxDescriptionChars) {
+      throw badInput(`description 最长 ${PERSONA_PACK_LIMITS.maxDescriptionChars} 字`);
+    }
+  }
+  if (!Array.isArray(obj.blocks) || obj.blocks.length === 0) {
+    throw badInput("blocks 必须是至少 1 块的数组");
+  }
+  if (obj.blocks.length > PERSONA_PACK_LIMITS.maxBlocks) {
+    throw badInput(`积木最多 ${PERSONA_PACK_LIMITS.maxBlocks} 块`);
+  }
+  const seen = new Set<string>();
+  const blocks: PersonaPackBlockContent[] = [];
+  for (let i = 0; i < obj.blocks.length; i++) {
+    const b = obj.blocks[i] as unknown;
+    if (typeof b !== "object" || b === null || Array.isArray(b)) {
+      throw badInput(`blocks[${i}] 必须是 {file,text} 对象`);
+    }
+    const rec = b as Record<string, unknown>;
+    const file = validateBlockFileName(rec.file, i);
+    const key = file.toLowerCase();
+    if (seen.has(key)) throw badInput(`积木文件名重复: ${JSON.stringify(file)}`);
+    seen.add(key);
+    blocks.push({ file, text: validateBlockText(rec.text, file) });
+  }
+  // A file may not also be the directory of another block ("a/b.md" + "a").
+  for (const k of seen) {
+    const parts = k.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      if (seen.has(parts.slice(0, i).join("/"))) {
+        throw badInput(`积木路径冲突: ${JSON.stringify(k)}`);
+      }
+    }
+  }
+  return { slug: obj.slug, name, description, blocks };
+}
+
+function rmQuiet(p: string): void {
+  try {
+    fs.rmSync(p, { recursive: true, force: true });
+  } catch {
+    /* best effort */
+  }
+}
+
+function ioError(what: string, err: unknown): AgentIdentityError {
+  if (err instanceof AgentIdentityError) return err;
+  return new AgentIdentityError(
+    "STATE_IO_ERROR",
+    `${what}: ${(err as NodeJS.ErrnoException).code ?? (err as Error).message}`
+  );
+}
+
+function tempName(kind: string): string {
+  return `.persona-pack-${kind}-${randomBytes(6).toString("hex")}`;
+}
+
+/** Write a complete pack directory (pack.json + blocks) into a fresh temp dir inside identityDir. */
+function stagePackDir(identityDir: string, input: PersonaPackWriteInput): string {
+  const tmp = path.join(identityDir, tempName("tmp"));
+  try {
+    fs.mkdirSync(tmp);
+    for (const block of input.blocks) {
+      const abs = path.join(tmp, ...block.file.split("/"));
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, block.text, { encoding: "utf8", flag: "wx" });
+    }
+    const manifest: PersonaPackManifest = {
+      schema: 1,
+      slug: input.slug,
+      name: input.name,
+      blocks: input.blocks.map((b) => b.file),
+    };
+    if (input.description !== "") manifest.description = input.description;
+    fs.writeFileSync(
+      path.join(tmp, PERSONA_PACK_MANIFEST),
+      JSON.stringify(manifest, null, 2) + "\n",
+      { encoding: "utf8", flag: "wx" }
+    );
+  } catch (err) {
+    rmQuiet(tmp);
+    throw ioError("写入 persona 包失败", err);
+  }
+  return tmp;
+}
+
+function assertIdentityDir(dir: string): void {
+  let lst: fs.Stats;
+  try {
+    lst = fs.lstatSync(dir);
+  } catch {
+    throw new AgentIdentityError("IDENTITY_NOT_FOUND", "身份目录不存在");
+  }
+  if (lst.isSymbolicLink() || !lst.isDirectory()) {
+    throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", "身份目录不是普通目录");
+  }
+}
+
+function lstatOrNull(p: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw ioError("检查 persona 包失败", err);
+  }
+}
+
+/**
+ * Create a new custom pack `persona-packs/<slug>/`. Errors: `INVALID_ARGS`
+ * (bad input / reserved slug), `PERSONA_PACK_EXISTS`, `PATH_OUTSIDE_IDENTITY`,
+ * `STATE_IO_ERROR`. On any failure the identity directory is left unchanged.
+ */
+export function createPersonaPack(
+  identityDir: string,
+  identity: Pick<IdentityConfig, "persona">,
+  rawInput: unknown
+): PersonaPack {
+  const input = validatePersonaPackWriteInput(rawInput);
+  const dir = path.resolve(identityDir);
+  assertIdentityDir(dir);
+  assertNoReservedDefaultConflict(dir);
+  const existingPacksDir = getPacksDir(dir);
+  const packsDir = existingPacksDir ?? path.join(dir, PERSONA_PACKS_DIRNAME);
+  const dest = path.join(packsDir, input.slug);
+  if (lstatOrNull(dest) !== null) {
+    throw new AgentIdentityError("PERSONA_PACK_EXISTS", `persona 包已存在: ${input.slug}`);
+  }
+  const tmp = stagePackDir(dir, input);
+  let createdPacksDir = false;
+  const undoPacksDir = (): void => {
+    if (!createdPacksDir) return;
+    try {
+      fs.rmdirSync(packsDir);
+    } catch {
+      /* not empty or gone */
+    }
+  };
+  try {
+    if (existingPacksDir === null) {
+      fs.mkdirSync(packsDir);
+      createdPacksDir = true;
+    }
+    fs.renameSync(tmp, dest);
+  } catch (err) {
+    rmQuiet(tmp);
+    undoPacksDir();
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EEXIST" || code === "ENOTEMPTY") {
+      throw new AgentIdentityError("PERSONA_PACK_EXISTS", `persona 包已存在: ${input.slug}`);
+    }
+    throw ioError("创建 persona 包失败", err);
+  }
+  try {
+    return loadPersonaPack(dir, identity, input.slug);
+  } catch (err) {
+    rmQuiet(dest);
+    undoPacksDir();
+    throw err;
+  }
+}
+
+/**
+ * Replace an existing custom pack's manifest and blocks. Errors as above plus
+ * `PERSONA_PACK_NOT_FOUND`. The original directory is restored if the swap or
+ * the post-write `loadPersonaPack` check fails. Session locks are not touched.
+ */
+export function updatePersonaPack(
+  identityDir: string,
+  identity: Pick<IdentityConfig, "persona">,
+  rawInput: unknown
+): PersonaPack {
+  const input = validatePersonaPackWriteInput(rawInput);
+  const dir = path.resolve(identityDir);
+  assertIdentityDir(dir);
+  assertNoReservedDefaultConflict(dir);
+  const packsDir = getPacksDir(dir);
+  const dest = packsDir === null ? null : path.join(packsDir, input.slug);
+  const lst = dest === null ? null : lstatOrNull(dest);
+  if (lst !== null && lst.isSymbolicLink()) {
+    throw new AgentIdentityError(
+      "PATH_OUTSIDE_IDENTITY",
+      `persona 包 "${input.slug}" 目录是符号链接`
+    );
+  }
+  if (dest === null || lst === null || !lst.isDirectory()) {
+    throw new AgentIdentityError("PERSONA_PACK_NOT_FOUND", `persona 包不存在: ${input.slug}`);
+  }
+  const tmp = stagePackDir(dir, input);
+  const old = path.join(dir, tempName("old"));
+  try {
+    fs.renameSync(dest, old);
+  } catch (err) {
+    rmQuiet(tmp);
+    throw ioError("替换 persona 包失败", err);
+  }
+  const restore = (): void => {
+    try {
+      fs.renameSync(old, dest);
+    } catch {
+      /* leave the .persona-pack-old-* dir for manual recovery */
+    }
+  };
+  try {
+    fs.renameSync(tmp, dest);
+  } catch (err) {
+    rmQuiet(tmp);
+    restore();
+    throw ioError("替换 persona 包失败", err);
+  }
+  let loaded: PersonaPack;
+  try {
+    loaded = loadPersonaPack(dir, identity, input.slug);
+  } catch (err) {
+    rmQuiet(dest);
+    restore();
+    throw err;
+  }
+  rmQuiet(old);
+  return loaded;
+}
+
+/**
+ * Detail for editors: loaded metadata/text plus the raw text of each manifest
+ * block (empty list and `readOnly: true` for the `default` pack).
+ */
+export function getPersonaPackDetail(
+  identityDir: string,
+  identity: Pick<IdentityConfig, "persona">,
+  slug: string
+): PersonaPackDetail {
+  const dir = path.resolve(identityDir);
+  const pack = loadPersonaPack(dir, identity, slug);
+  const blockContents: PersonaPackBlockContent[] = [];
+  if (!pack.isDefault) {
+    const packDir = path.join(dir, PERSONA_PACKS_DIRNAME, slug);
+    for (const rel of pack.blocks) {
+      const resolved = resolveBlockFile(dir, packDir, slug, rel);
+      blockContents.push({
+        file: resolved.rel,
+        text: decodeUtf8Strict(
+          fs.readFileSync(resolved.abs),
+          `persona 包 "${slug}" 的积木 ${rel}`
+        ),
+      });
+    }
+  }
+  return { ...pack, readOnly: pack.isDefault, blockContents };
+}
