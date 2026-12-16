@@ -746,7 +746,7 @@ test("D2 CLI：坏包 list/preview 非零、stderr 一行可读且带 slug，--j
   }
 });
 
-test("D2 CLI：wake --dry-run --persona-pack 用该包渲染 persona 节；非 dry-run 拒绝且不写 state", (t) => {
+test("D3a CLI：wake --persona-pack 用该包渲染 persona 节；非 dry-run 允许并写锁（default 省略）", (t) => {
   const { home, dir } = setup();
   t.after(() => rmrf(home));
   writeFile(path.join(dir, "persona", "00-base.md"), "LEGACY");
@@ -779,12 +779,30 @@ test("D2 CLI：wake --dry-run --persona-pack 用该包渲染 persona 节；非 d
   assert.match(legacy.stdout, /## Persona\n\nLEGACY/);
   assert.ok(!legacy.stdout.includes("简洁基座"));
 
-  // Non-dry-run is rejected (selection/locking belongs to D3); no state written
-  const refused = runCli(home, ["wake", "nova", "--session", "s-1", "--persona-pack", "concise"]);
-  assert.notEqual(refused.status, 0);
-  assert.equal(refused.stdout, "");
-  assert.match(refused.stderr, /--dry-run/);
-  assert.equal(fs.existsSync(path.join(home, "state")), false);
+  // D3a: non-dry-run is allowed; the rendered persona follows the pack and the lock records it.
+  const real = runCli(home, ["wake", "nova", "--session", "s-1", "--persona-pack", "concise"]);
+  assert.equal(real.status, 0, real.stderr);
+  assert.match(real.stdout, /## Persona\n\n简洁基座\n示例块/);
+  assert.ok(!real.stdout.includes("LEGACY"));
+  const lockFiles = fs.readdirSync(path.join(home, "state", "sessions"));
+  assert.equal(lockFiles.length, 1);
+  const lock = JSON.parse(
+    fs.readFileSync(path.join(home, "state", "sessions", lockFiles[0]!), "utf8")
+  ) as Record<string, unknown>;
+  assert.equal(lock["persona_pack"], "concise");
+  assert.equal(lock["identity_id"], "nova");
+
+  // Without --persona-pack the real wake stays default and omits persona_pack on disk.
+  const realDefault = runCli(home, ["wake", "nova", "--session", "s-2"]);
+  assert.equal(realDefault.status, 0, realDefault.stderr);
+  assert.match(realDefault.stdout, /## Persona\n\nLEGACY/);
+  const lockFile2 = fs
+    .readdirSync(path.join(home, "state", "sessions"))
+    .find((d) => d !== lockFiles[0])!;
+  const lock2 = JSON.parse(
+    fs.readFileSync(path.join(home, "state", "sessions", lockFile2), "utf8")
+  ) as Record<string, unknown>;
+  assert.equal("persona_pack" in lock2, false);
 
   // Broken pack via wake dry-run fails with slug
   const bad = runCli(home, ["wake", "nova", "--dry-run", "--persona-pack", "ghost"]);

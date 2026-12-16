@@ -9,7 +9,8 @@ import {
   resolveIdentityDir,
   validateIdentityPaths,
 } from "./identity.js";
-import { loadPersona } from "./persona.js";
+import { loadPersonaPack, listPersonaPacks } from "./persona-pack.js";
+import { DEFAULT_PERSONA_PACK_SLUG } from "./persona-pack.js";
 import { loadWakeConfig } from "./wake.js";
 import {
   bindChoice,
@@ -38,6 +39,12 @@ export interface PendingChoice {
   identity_id: string | null;
   anchor_id: string | null;
   selected_at: string;
+  /**
+   * P4-D3a: persona pack slug. Always concrete on records returned by the
+   * parser (`default` when absent / empty / literally "default"); on disk the
+   * default is omitted to keep old snapshots byte-compatible.
+   */
+  persona_pack?: string;
 }
 
 export interface ChoiceProblem {
@@ -88,7 +95,16 @@ const PENDING_KEYS = new Set([
   "mode",
   "anchor_id",
   "selected_at",
+  "persona_pack",
 ]);
+
+/** Normalize an optional persona pack value: absent / empty / "default" => `default`. */
+export function normalizePersonaPack(value: string | null | undefined): string {
+  if (value === undefined || value === null || value === "" || value === DEFAULT_PERSONA_PACK_SLUG) {
+    return DEFAULT_PERSONA_PACK_SLUG;
+  }
+  return value;
+}
 
 /** Validate the raw JSON of a pending record. Pure. Throws `PENDING_INVALID`. */
 export function parsePending(raw: string, expectedSessionId?: string): PendingChoice {
@@ -126,12 +142,23 @@ export function parsePending(raw: string, expectedSessionId?: string): PendingCh
   }
   const rawIdentity = obj["identity_id"];
   const rawAnchor = obj["anchor_id"];
+  const rawPack = obj["persona_pack"];
+  if (rawPack !== undefined && typeof rawPack !== "string") {
+    throw problem("PENDING_INVALID", "pending record persona_pack must be a string");
+  }
   if (mode === "none") {
     if (rawIdentity !== null && rawIdentity !== undefined) {
       throw problem("PENDING_INVALID", "pending record with mode none cannot carry identity_id");
     }
     if (rawAnchor !== null && rawAnchor !== undefined) {
       throw problem("PENDING_INVALID", "pending record with mode none cannot carry anchor_id");
+    }
+    if (
+      rawPack !== undefined &&
+      rawPack !== "" &&
+      rawPack !== DEFAULT_PERSONA_PACK_SLUG
+    ) {
+      throw problem("PENDING_INVALID", "pending record with mode none cannot carry persona_pack");
     }
     return {
       schema: 1,
@@ -140,6 +167,7 @@ export function parsePending(raw: string, expectedSessionId?: string): PendingCh
       identity_id: null,
       anchor_id: null,
       selected_at: obj["selected_at"],
+      persona_pack: DEFAULT_PERSONA_PACK_SLUG,
     };
   }
   if (typeof rawIdentity !== "string" || rawIdentity === "") {
@@ -156,6 +184,7 @@ export function parsePending(raw: string, expectedSessionId?: string): PendingCh
     identity_id: rawIdentity,
     anchor_id: anchorId,
     selected_at: obj["selected_at"],
+    persona_pack: normalizePersonaPack(rawPack),
   };
 }
 
@@ -195,9 +224,15 @@ export function readPendingChoice(stateDir: string, sessionId: string): PendingC
 export function writePendingRecord(
   stateDir: string,
   sessionId: string,
-  choice: { mode: PendingMode; identityId?: string | null; anchorId?: string | null },
+  choice: {
+    mode: PendingMode;
+    identityId?: string | null;
+    anchorId?: string | null;
+    personaPack?: string | null;
+  },
   selectedAt: string = new Date().toISOString()
 ): PendingChoice {
+  const personaPack = normalizePersonaPack(choice.personaPack);
   const record: PendingChoice = {
     schema: 1,
     session_id: sessionId,
@@ -206,9 +241,15 @@ export function writePendingRecord(
     anchor_id:
       choice.mode === "identity" ? (choice.anchorId ?? null) : null,
     selected_at: selectedAt,
+    ...(choice.mode === "identity" ? { persona_pack: personaPack } : {}),
   };
   // Round-trip through the parser so what is written is exactly what can be read.
   const validated = parsePending(JSON.stringify(record), sessionId);
+  // On disk the implicit default is omitted so old pending snapshots stay unchanged.
+  const onDisk: Record<string, unknown> = { ...validated };
+  if (validated.persona_pack === DEFAULT_PERSONA_PACK_SLUG) {
+    delete onDisk["persona_pack"];
+  }
   const p = pendingPath(stateDir, sessionId);
   try {
     fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -217,7 +258,7 @@ export function writePendingRecord(
   }
   const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(validated, null, 2) + "\n", "utf8");
+    fs.writeFileSync(tmp, JSON.stringify(onDisk, null, 2) + "\n", "utf8");
     fs.renameSync(tmp, p);
   } catch (err) {
     try {
@@ -331,6 +372,8 @@ export interface ValidatedIdentityChoice {
   identityDir: string;
   cfg: IdentityConfig;
   personaDigest: string;
+  /** P4-D3a: concrete persona pack slug (never empty; `default` = legacy persona). */
+  personaPack: string;
   anchorId: string | null;
 }
 
@@ -345,18 +388,25 @@ export interface ValidateChoiceInput {
   stateDir: string;
   identitiesDir: string;
   choice:
-    | { mode: "identity"; identityId?: string; anchorId?: string | null; source?: "explicit" | "workspace" }
+    | {
+        mode: "identity";
+        identityId?: string;
+        anchorId?: string | null;
+        source?: "explicit" | "workspace";
+        /** Absent / null = unspecified (default alone, inherit anchor pack when anchored). */
+        personaPack?: string | null;
+      }
     | { mode: "none" };
 }
 
-function personaDigestOf(identityDir: string, cfg: IdentityConfig): string {
+function personaDigestOf(identityDir: string, cfg: IdentityConfig, packSlug: string): string {
   try {
-    return sha256Hex(loadPersona(identityDir, cfg.persona).text);
+    return sha256Hex(loadPersonaPack(identityDir, cfg, packSlug).text);
   } catch (err) {
     if (isRetryableStateError(err)) throw err;
     throw problem(
       "IDENTITY_INVALID",
-      `identity ${cfg.id} persona cannot be loaded: ${(err as Error).message}`
+      `identity ${cfg.id} persona pack ${JSON.stringify(packSlug)} cannot be loaded: ${(err as Error).message}`
     );
   }
 }
@@ -366,7 +416,13 @@ function resolveAnchor(
   identitiesDir: string,
   anchorId: string,
   explicitIdentityId: string | null
-): { identityId: string; identityDir: string; cfg: IdentityConfig } {
+): {
+  identityId: string;
+  identityDir: string;
+  cfg: IdentityConfig;
+  /** Raw `persona_pack` from the anchor lock; undefined = old lock (default). */
+  lockedPersonaPack: string | undefined;
+} {
   let lock: SessionLock | null;
   try {
     lock = readSessionLock(stateDir, anchorId);
@@ -415,7 +471,7 @@ function resolveAnchor(
       `anchor ${anchorId} identity ${JSON.stringify(identityId)} was replaced (uid ${cfg.uid} != ${lock.identity_uid})`
     );
   }
-  return { identityId, identityDir, cfg };
+  return { identityId, identityDir, cfg, lockedPersonaPack: lock.persona_pack };
 }
 
 /**
@@ -434,6 +490,18 @@ export function validateChoice(input: ValidateChoiceInput): ValidatedChoice {
   const requestedId = choice.identityId;
   const anchorId = choice.anchorId ?? null;
   const source = choice.source ?? "explicit";
+  const rawRequestedPack = choice.personaPack;
+  if (
+    rawRequestedPack !== undefined &&
+    rawRequestedPack !== null &&
+    typeof rawRequestedPack !== "string"
+  ) {
+    throw problem("INVALID_ARGS", "personaPack must be a non-empty string when provided.");
+  }
+  const explicitPack =
+    rawRequestedPack === undefined || rawRequestedPack === null
+      ? undefined
+      : rawRequestedPack;
 
   if (anchorId !== null) {
     if (typeof anchorId !== "string" || anchorId === "") {
@@ -447,7 +515,17 @@ export function validateChoice(input: ValidateChoiceInput): ValidatedChoice {
         ? null
         : requestedId;
     const anchor = resolveAnchor(stateDir, identitiesDir, anchorId, explicitId);
-    const digest = personaDigestOf(anchor.identityDir, anchor.cfg);
+    // P4-D3a: an unspecified pack inherits the anchor lock's pack (old locks =
+    // default); an explicit pack always wins (same identity may use another pack
+    // in a new session). An empty pack on the anchor lock stays empty here so it
+    // surfaces as an invalid pack instead of silently becoming default.
+    const pack =
+      explicitPack !== undefined
+        ? explicitPack
+        : anchor.lockedPersonaPack === undefined
+          ? DEFAULT_PERSONA_PACK_SLUG
+          : anchor.lockedPersonaPack;
+    const digest = personaDigestOf(anchor.identityDir, anchor.cfg, pack);
     return {
       mode: "identity",
       source,
@@ -456,6 +534,7 @@ export function validateChoice(input: ValidateChoiceInput): ValidatedChoice {
       identityDir: anchor.identityDir,
       cfg: anchor.cfg,
       personaDigest: digest,
+      personaPack: pack,
       anchorId,
     };
   }
@@ -470,7 +549,8 @@ export function validateChoice(input: ValidateChoiceInput): ValidatedChoice {
   const looksLikePath =
     path.isAbsolute(requestedId) || requestedId.includes("/") || requestedId.includes("\\");
   const cfg = loadChoiceIdentity(identityDir, looksLikePath ? undefined : requestedId);
-  const digest = personaDigestOf(identityDir, cfg);
+  const pack = explicitPack ?? DEFAULT_PERSONA_PACK_SLUG;
+  const digest = personaDigestOf(identityDir, cfg, pack);
   return {
     mode: "identity",
     source,
@@ -479,6 +559,7 @@ export function validateChoice(input: ValidateChoiceInput): ValidatedChoice {
     identityDir,
     cfg,
     personaDigest: digest,
+    personaPack: pack,
     anchorId: null,
   };
 }
@@ -491,6 +572,9 @@ export function validatePendingChoice(input: {
 }): ValidatedChoice {
   const { pending } = input;
   if (pending.mode === "none") return { mode: "none", source: "explicit" };
+  // Pending records carry a concrete pack (normalized on read): absent/empty
+  // means default and is passed explicitly so it never inherits from an anchor.
+  const personaPack = normalizePersonaPack(pending.persona_pack);
   // Pending identity_id is always a slug written by the Host from cfg.id.
   // A pending record that carries an explicit identity plus an anchor must
   // agree with the anchor's bound identity, else ANCHOR_IDENTITY_CONFLICT.
@@ -503,6 +587,7 @@ export function validatePendingChoice(input: {
         mode: "identity",
         identityId: pending.identity_id!,
         anchorId,
+        personaPack,
         source: "explicit",
       },
     });
@@ -510,7 +595,7 @@ export function validatePendingChoice(input: {
   return validateChoice({
     stateDir: input.stateDir,
     identitiesDir: input.identitiesDir,
-    choice: { mode: "identity", identityId: pending.identity_id!, source: "explicit" },
+    choice: { mode: "identity", identityId: pending.identity_id!, personaPack, source: "explicit" },
   });
 }
 
@@ -523,7 +608,12 @@ export function writePendingChoice(input: {
   identitiesDir: string;
   sessionId: string;
   choice:
-    | { mode: "identity"; identityId?: string; anchorId?: string | null }
+    | {
+        mode: "identity";
+        identityId?: string;
+        anchorId?: string | null;
+        personaPack?: string | null;
+      }
     | { mode: "none" };
 }): { pending: PendingChoice; validated: ValidatedIdentityChoice | ValidatedNoneChoice } {
   const { stateDir, identitiesDir, sessionId, choice } = input;
@@ -554,7 +644,16 @@ export function writePendingChoice(input: {
     choice:
       choice.mode === "none"
         ? { mode: "none" }
-        : { ...choice, source: "explicit" } satisfies ValidateChoiceInput["choice"],
+        : {
+            ...choice,
+            // P4-D3a: an explicitly supplied empty pack means default (pending
+            // normalization). `undefined`/`null` stay unspecified so an anchored
+            // choice without a pack inherits the anchor lock's pack.
+            ...(choice.personaPack === undefined || choice.personaPack === null
+              ? {}
+              : { personaPack: normalizePersonaPack(choice.personaPack) }),
+            source: "explicit",
+          } satisfies ValidateChoiceInput["choice"],
   });
   const pending = writePendingRecord(
     stateDir,
@@ -565,6 +664,7 @@ export function writePendingChoice(input: {
           mode: "identity",
           identityId: validated.identityId,
           anchorId: validated.anchorId,
+          personaPack: validated.personaPack,
         }
   );
   return { pending, validated };
@@ -580,6 +680,16 @@ export interface ChoiceIdentitySummary {
   uid: string | null;
   valid: boolean;
   error?: ChoiceProblem;
+  /** P4-D3a: persona pack summaries (only on valid identities). */
+  persona_packs?: PersonaPackSummary[];
+}
+
+/** Short persona pack summary exposed to choice/RPC clients. */
+export interface PersonaPackSummary {
+  slug: string;
+  name: string;
+  description: string;
+  isDefault: boolean;
 }
 
 /** List identities under `identitiesDir`, including invalid ones with a reason. */
@@ -595,7 +705,22 @@ export function listChoiceIdentities(input: { identitiesDir: string }): ChoiceId
     const dir = path.join(input.identitiesDir, slug);
     try {
       const cfg = loadChoiceIdentity(dir, slug);
-      out.push({ id: cfg.id, name: cfg.name, uid: cfg.uid, valid: true });
+      let packs: PersonaPackSummary[];
+      try {
+        packs = listPersonaPacks(dir, cfg).map((p) => ({
+          slug: p.slug,
+          name: p.name,
+          description: p.description,
+          isDefault: p.isDefault,
+        }));
+      } catch (packErr) {
+        if (isRetryableStateError(packErr)) throw packErr;
+        throw problem(
+          "IDENTITY_INVALID",
+          `identity ${cfg.id} persona packs cannot be listed: ${(packErr as Error).message}`
+        );
+      }
+      out.push({ id: cfg.id, name: cfg.name, uid: cfg.uid, valid: true, persona_packs: packs });
     } catch (err) {
       const p = toChoiceProblem(err);
       out.push({
@@ -724,6 +849,7 @@ export type SessionChoiceState =
       source: LockSource;
       anchor_id: null;
       bound_at: string;
+      persona_pack: string;
     }
   | {
       status: "locked";
@@ -734,6 +860,7 @@ export type SessionChoiceState =
       source: LockSource;
       bound_at: string;
       identity_valid: boolean;
+      persona_pack: string;
       problem?: ChoiceProblem;
     }
   | {
@@ -745,12 +872,14 @@ export type SessionChoiceState =
       selected_at: string;
       valid: true;
       identity_dir: string;
+      persona_pack: string;
     }
   | {
       status: "pending";
       mode: "none";
       selected_at: string;
       valid: true;
+      persona_pack: string;
     }
   | {
       status: "workspace";
@@ -761,6 +890,7 @@ export type SessionChoiceState =
       source: "workspace";
       valid: true;
       identity_dir: string;
+      persona_pack: string;
     }
   | { status: "none"; mode: "none"; valid: true }
   | {
@@ -795,10 +925,13 @@ export function getSessionChoiceState(input: SessionChoiceStateInput): SessionCh
         source: lock.source,
         anchor_id: null,
         bound_at: lock.bound_at,
+        persona_pack: normalizePersonaPack(lock.persona_pack),
       };
     }
     let identityValid = true;
     let prob: ChoiceProblem | undefined;
+    const lockPack =
+      lock.persona_pack === undefined ? DEFAULT_PERSONA_PACK_SLUG : lock.persona_pack;
     try {
       const dir = resolveIdentityDir(lock.identity_id!, identitiesDir);
       const cfg = loadChoiceIdentity(dir, lock.identity_id);
@@ -808,6 +941,18 @@ export function getSessionChoiceState(input: SessionChoiceStateInput): SessionCh
           code: "IDENTITY_NOT_FOUND",
           message: `locked identity ${lock.identity_id} no longer matches uid ${lock.identity_uid}`,
         };
+      } else {
+        // A lock naming a missing/broken (or empty) pack is invalid, never default.
+        try {
+          loadPersonaPack(dir, cfg, lockPack);
+        } catch (packErr) {
+          if (isRetryableStateError(packErr)) throw packErr;
+          identityValid = false;
+          prob = {
+            code: "IDENTITY_INVALID",
+            message: `locked identity ${lock.identity_id} persona pack ${JSON.stringify(lockPack)} cannot be loaded: ${(packErr as Error).message}`,
+          };
+        }
       }
     } catch (err) {
       identityValid = false;
@@ -823,6 +968,7 @@ export function getSessionChoiceState(input: SessionChoiceStateInput): SessionCh
       source: lock.source,
       bound_at: lock.bound_at,
       identity_valid: identityValid,
+      persona_pack: lockPack,
     };
     if (prob) return { ...state, problem: prob };
     return state;
@@ -843,6 +989,7 @@ export function getSessionChoiceState(input: SessionChoiceStateInput): SessionCh
       mode: "none",
       selected_at: pending!.selected_at,
       valid: true,
+      persona_pack: normalizePersonaPack(pending!.persona_pack),
     };
   }
   try {
@@ -855,6 +1002,7 @@ export function getSessionChoiceState(input: SessionChoiceStateInput): SessionCh
               mode: "identity",
               identityId: decision.identityId,
               anchorId: decision.anchorId,
+              personaPack: normalizePersonaPack(pending!.persona_pack),
               source: "explicit",
             }
           : { mode: "identity", identityId: decision.identityId, source: "workspace" },
@@ -872,6 +1020,7 @@ export function getSessionChoiceState(input: SessionChoiceStateInput): SessionCh
         source: "workspace",
         valid: true,
         identity_dir: validated.identityDir,
+        persona_pack: validated.personaPack,
       };
     }
     return {
@@ -883,6 +1032,7 @@ export function getSessionChoiceState(input: SessionChoiceStateInput): SessionCh
       selected_at: pending!.selected_at,
       valid: true,
       identity_dir: validated.identityDir,
+      persona_pack: validated.personaPack,
     };
   } catch (err) {
     if (isRetryableStateError(err)) throw err;
@@ -913,6 +1063,7 @@ export function bindValidatedChoice(
     identityUid: validated.identityUid,
     identityId: validated.identityId,
     personaDigest: validated.personaDigest,
+    personaPack: validated.personaPack,
     anchorId: validated.anchorId,
     source: validated.source,
   });

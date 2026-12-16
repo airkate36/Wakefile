@@ -257,6 +257,8 @@ export interface ClientIdentity {
    * pretending the definition is empty. Message is sanitized (no paths).
    */
   definitionError: { code: string; message: string } | null;
+  /** P4-D3a: persona pack summaries ({slug,name,description,isDefault}) for this identity. */
+  persona_packs: { slug: string; name: string; description: string; isDefault: boolean }[];
 }
 
 /** Successful `setDefinition` result: the freshly written definition and its version. */
@@ -309,6 +311,8 @@ export interface ClientSelection {
   locked: boolean;
   boundAt: string | null;
   selectedAt: string | null;
+  /** P4-D3a: normalized persona pack slug of the effective selection ("default" when unset/none). */
+  personaPack: string;
   error: ClientErrorShape | null;
 }
 
@@ -501,13 +505,20 @@ function emptySelection(): ClientSelection {
     locked: false,
     boundAt: null,
     selectedAt: null,
+    personaPack: "default",
     error: null,
   };
 }
 
 /** Strictly validate the Client's `choice` payload (pure). */
 export type ValidatedSelectChoice =
-  | { mode: "identity"; identityId: string; anchorId: string | null }
+  | {
+      mode: "identity";
+      identityId: string;
+      anchorId: string | null;
+      /** undefined = unspecified (default / inherit anchor pack); null normalized to undefined. */
+      personaPack?: string;
+    }
   | { mode: "none" }
   | { mode: "workspace" };
 
@@ -523,12 +534,33 @@ export function validateChoiceInput(raw: unknown): ValidatedSelectChoice {
     return { mode: "none" };
   }
   if (mode === "identity") {
-    assertOnlyKeys(raw, ["mode", "identityId", "anchorId"], "choice");
+    assertOnlyKeys(raw, ["mode", "identityId", "anchorId", "personaPack"], "choice");
     const identityId = requireSlug(raw["identityId"], "choice.identityId");
     const anchorId = optionalAnchorId(raw["anchorId"]);
-    return { mode: "identity", identityId, anchorId };
+    const personaPack = optionalPersonaPack(raw["personaPack"]);
+    return {
+      mode: "identity",
+      identityId,
+      anchorId,
+      ...(personaPack !== undefined ? { personaPack } : {}),
+    };
   }
   throw invalidArgs(`choice.mode must be one of "identity", "none", "workspace".`);
+}
+
+/**
+ * P4-D3a: optional persona pack slug in a select choice. undefined / null =
+ * unspecified (old clients keep sending the old payload untouched).
+ */
+function optionalPersonaPack(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || value.trim() === "") {
+    throw invalidArgs("choice.personaPack must be a non-empty slug string.");
+  }
+  if (value !== value.trim() || value.length > 128 || /[\\/\x00\r\n]/.test(value) || value === "." || value === "..") {
+    throw invalidArgs("choice.personaPack is not a valid persona pack slug.");
+  }
+  return value;
 }
 
 function optionalAnchorId(value: unknown): string | null {
@@ -762,6 +794,7 @@ export class IdentityRpcService {
             lockSource: state.source,
             locked: true,
             boundAt: state.bound_at,
+            personaPack: state.persona_pack,
           };
         }
         const anchorStatus: ClientSelection["anchorStatus"] =
@@ -779,6 +812,7 @@ export class IdentityRpcService {
             lockSource: state.source,
             locked: true,
             boundAt: state.bound_at,
+            personaPack: state.persona_pack,
             error: toClientError(
               new AgentIdentityError(code, state.problem?.message ?? "locked identity is no longer valid"),
               "identity"
@@ -796,11 +830,18 @@ export class IdentityRpcService {
           lockSource: state.source,
           locked: true,
           boundAt: state.bound_at,
+          personaPack: state.persona_pack,
         };
       }
       case "pending": {
         if (state.mode === "none") {
-          return { ...base, source: "pending", mode: "none", selectedAt: state.selected_at };
+          return {
+            ...base,
+            source: "pending",
+            mode: "none",
+            selectedAt: state.selected_at,
+            personaPack: state.persona_pack,
+          };
         }
         return {
           ...base,
@@ -811,6 +852,7 @@ export class IdentityRpcService {
           anchorId: state.anchor_id,
           anchorStatus: state.anchor_id !== null ? "ok" : null,
           selectedAt: state.selected_at,
+          personaPack: state.persona_pack,
         };
       }
       case "workspace": {
@@ -821,6 +863,7 @@ export class IdentityRpcService {
           identityId: state.identity_id,
           identityName: nameOfIdentity(identitiesDir, state.identity_id),
           lockSource: "workspace",
+          personaPack: state.persona_pack,
         };
       }
       case "invalid": {
@@ -917,6 +960,7 @@ export class IdentityRpcService {
         definition,
         definitionVersion,
         definitionError,
+        persona_packs: item.persona_packs ?? [],
       });
     }
     return { items, invalid };
@@ -988,7 +1032,12 @@ export class IdentityRpcService {
         stateDir,
         identitiesDir,
         sessionId,
-        choice: { mode: "identity", identityId: choice.identityId, anchorId: choice.anchorId },
+        choice: {
+          mode: "identity",
+          identityId: choice.identityId,
+          anchorId: choice.anchorId,
+          ...(choice.personaPack !== undefined ? { personaPack: choice.personaPack } : {}),
+        },
       });
     }
     const value = await this.buildState(sessionId, signal);

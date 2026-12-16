@@ -17,7 +17,7 @@ import {
 } from "./util/text.js";
 import { loadHandoff } from "./handoff.js";
 import { loadPersona } from "./persona.js";
-import { loadPersonaPack } from "./persona-pack.js";
+import { DEFAULT_PERSONA_PACK_SLUG, loadPersonaPack } from "./persona-pack.js";
 import { definitionSoftLimitWarning, effectiveDefinition } from "./definition.js";
 import { bindSession, readSessionLock } from "./session.js";
 import type { LockSource } from "./session.js";
@@ -68,10 +68,9 @@ export interface RunWakeOptions {
    */
   deferLock?: boolean;
   /**
-   * P4-D2 preview-only: render the persona section from `persona-packs/<slug>`
-   * (or `default` = legacy persona) instead of `cfg.persona`. Not a selection
-   * mechanism: the CLI only accepts it together with `--dry-run`, and the
-   * session lock's persona digest still comes from the rendered text.
+   * P4-D3a: render the persona section from `persona-packs/<slug>` (or
+   * `default` = legacy `cfg.persona`). The rendered text drives both the digest
+   * and the `persona_pack` written to the session lock (default omitted).
    */
   personaPack?: string;
 }
@@ -322,6 +321,10 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
           return { text: pack.text, sources: pack.sources, warnings: pack.warnings };
         })()
       : loadPersona(dir, cfg.persona);
+  const selectedPack =
+    opts.personaPack === undefined
+      ? DEFAULT_PERSONA_PACK_SLUG
+      : opts.personaPack;
   warnings.push(...persona.warnings);
   const handoff = loadHandoff(dir, cfg);
   const personaDigest = sha256Hex(persona.text);
@@ -338,6 +341,18 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
             : `Session is bound to another identity (uid ${lock.identity_uid}).`
         );
       }
+      // P4-D3a: a lock pins the persona pack too. Rebuilding an already locked
+      // session with another pack (or without one) is a conflict, never a
+      // silent persona switch; the old lock's pack stays authoritative.
+      if (
+        lock &&
+        (lock.persona_pack ?? DEFAULT_PERSONA_PACK_SLUG) !== selectedPack
+      ) {
+        throw new AgentIdentityError(
+          "SESSION_IDENTITY_LOCKED",
+          `Session is locked to persona pack ${lock.persona_pack ?? DEFAULT_PERSONA_PACK_SLUG}; cannot change to ${selectedPack}.`
+        );
+      }
       if (lock && lock.persona_digest !== undefined && lock.persona_digest !== personaDigest) {
         warnings.push("PERSONA_CHANGED");
       }
@@ -348,7 +363,11 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
         cfg.uid,
         cfg.id,
         personaDigest,
-        { source: opts.lockSource, anchorId: opts.anchorId ?? null }
+        {
+          source: opts.lockSource,
+          anchorId: opts.anchorId ?? null,
+          personaPack: selectedPack,
+        }
       );
       const lock = readSessionLock(opts.stateDir, opts.sessionId);
       if (lock && lock.persona_digest !== undefined && lock.persona_digest !== personaDigest) {

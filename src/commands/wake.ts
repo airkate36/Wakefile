@@ -3,7 +3,7 @@ import { AgentIdentityError } from "../errors.js";
 import { loadIdentity, resolveIdentityDir } from "../identity.js";
 import { loadWakeConfig, runWake } from "../wake.js";
 import { recallForWake } from "../provider/index.js";
-import { validateChoice } from "../choice.js";
+import { normalizePersonaPack, readPendingChoice, validateChoice } from "../choice.js";
 import type { IdentityConfig } from "../types.js";
 import { parseArgs, opt } from "../util/args.js";
 
@@ -37,16 +37,14 @@ export async function run(argv: string[]): Promise<number | void> {
   if (options["persona-pack"] !== undefined && personaPack === undefined) {
     throw new AgentIdentityError("INVALID_ARGS", "--persona-pack requires a value.");
   }
-  if (personaPack !== undefined && !dryRun) {
-    // P4-D2: choosing a pack for a real session belongs to D3 (selector + lock).
-    throw new AgentIdentityError(
-      "INVALID_ARGS",
-      "--persona-pack is preview-only and requires --dry-run; pack selection for real wake output is not implemented yet."
-    );
+  if (personaPack !== undefined && personaPack.trim() === "") {
+    throw new AgentIdentityError("INVALID_ARGS", "--persona-pack requires a non-empty slug.");
   }
 
   let identityDir: string;
   let cfg: IdentityConfig;
+  /** Effective pack: inherited from the anchor lock when the flag is omitted. */
+  let effectivePack = personaPack;
   if (anchorId !== null) {
     // P3-alpha: `wake --anchor` continues the identity bound to the old
     // session. The old lock is read-only (never written or touched); an
@@ -66,6 +64,8 @@ export async function run(argv: string[]): Promise<number | void> {
         mode: "identity",
         ...(positionals[0] !== undefined ? { identityId: positionals[0] } : {}),
         anchorId,
+        // Omitted => inherit the anchor lock's pack (old locks = default).
+        ...(personaPack !== undefined ? { personaPack } : {}),
         source: "explicit",
       },
     });
@@ -74,9 +74,21 @@ export async function run(argv: string[]): Promise<number | void> {
     }
     identityDir = validated.identityDir;
     cfg = validated.cfg;
+    effectivePack = validated.personaPack;
   } else {
     identityDir = resolveIdentityDir(positionals[0]!, paths.identitiesDir);
     cfg = loadIdentity(identityDir);
+    // P4-D3a: when no pack is given explicitly and the session has a pending
+    // identity choice for this identity, the pending record's pack applies
+    // (the CLI equivalent of the Host selector). Without a pending record the
+    // old behavior stays: `default`. A corrupt pending record is surfaced by
+    // readPendingChoice (never silently treated as default).
+    if (effectivePack === undefined && sessionId !== undefined) {
+      const pending = readPendingChoice(paths.stateDir, sessionId);
+      if (pending !== null && pending.mode === "identity" && pending.identity_id === cfg.id) {
+        effectivePack = normalizePersonaPack(pending.persona_pack);
+      }
+    }
   }
   const wakeConfig = loadWakeConfig(identityDir, cfg);
   const anchorNote =
@@ -92,7 +104,7 @@ export async function run(argv: string[]): Promise<number | void> {
     dryRun,
     strict: options["strict"] === true,
     recallFn: recallForWake,
-    ...(personaPack !== undefined ? { personaPack } : {}),
+    ...(effectivePack !== undefined ? { personaPack: effectivePack } : {}),
     ...(anchorNote !== undefined ? { headerNote: anchorNote } : {}),
     ...(anchorId !== null ? { lockSource: "explicit" as const, anchorId } : {}),
   });

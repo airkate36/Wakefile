@@ -94,12 +94,18 @@ test("p3 pending: path is sha256(sessionId).json under pending/ and round-trips"
     "anchor_id",
     "identity_id",
     "mode",
+    "persona_pack",
     "schema",
     "selected_at",
     "session_id",
   ]);
+  assert.equal(written.persona_pack, "default");
   const raw = JSON.parse(fs.readFileSync(p, "utf8")) as Record<string, unknown>;
-  assert.deepEqual(raw, written);
+  // D3a: the implicit default pack is omitted on disk so old pending snapshots stay byte-compatible.
+  const { persona_pack: _implicitDefault, ...writtenWithoutPack } = written;
+  assert.deepEqual(raw, writtenWithoutPack);
+  assert.equal("persona_pack" in raw, false);
+  assert.equal(readPendingChoice(fx.stateDir, "session-abc")?.persona_pack, "default");
   assert.equal(raw["schema"], 1);
   assert.equal(raw["session_id"], "session-abc");
   assert.equal(raw["mode"], "identity");

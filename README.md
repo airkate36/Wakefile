@@ -26,10 +26,13 @@ node dist/src/cli.js remember nova "用户偏好中文回答"
 
 ---
 
-## 人格包 / 积木（v0.4.0 P4-D2：数据层 + 校验 + CLI 预览）
+## 人格包 / 积木（v0.4.0 P4-D2 数据层/校验/预览 + D3a 新会话选择）
 
-> 版本号仍是 `0.3.1`（本批只加能力）。D2 只做**命名人格包**的读取、校验与预览；
-> 新会话选哪套包并锁定是 D3，本批 wake 的真实注入仍走原来的 `persona` 规则。
+> 版本号仍是 `0.3.1`（本批只加能力）。D2 做了**命名人格包**的读取、校验与预览；
+> D3a 把人格包接入新会话选择的数据层 / CLI / DSH Host：`pending`、`SessionLock`、wake 与
+> DSH RPC 都带可选 `persona_pack`（缺省 / 空 / `"default"` 都是 `default` = 老 `persona` 规则）。
+> 写盘时 `default` 省略，旧 pending / 旧 lock 完全兼容。
+> **D3a 不做**：`client/client.js` 的选择器 UI（D3b）。
 
 ### 目录与 `pack.json`
 
@@ -76,8 +79,10 @@ node dist/src/cli.js persona list nova [--json]
 node dist/src/cli.js persona preview nova --pack concise [--json]
 node dist/src/cli.js persona preview nova            # 缺省 --pack default = 老 persona 结果
 
-# 可选：dry-run 下预览带该 persona 节的整段 wake（不落盘；非 dry-run 拒绝，选择器归 D3）
+# 可选：带该 persona 节渲染 wake。dry-run 不落盘/不写锁；非 dry-run（带 --session）按该包渲染并写锁。
+# D3a 起允许不带 --dry-run；--persona-pack 缺省仍是 default（有待生效 pending 时按 pending 的包）。
 node dist/src/cli.js wake nova --dry-run --persona-pack concise
+node dist/src/cli.js wake nova --session s-1 --persona-pack concise
 ```
 
 - `--json` 输出稳定可解析 JSON（只走 stdout；错误走 stderr 非零退出）。`preview --json` 字段：`identity_id`, `pack:{slug,name,description,isDefault}`, `blocks`（manifest 原文顺序）, `text`, `chars`, `max_chars`, `over_budget`, `sources`（身份相对 posix 路径，按拼装顺序）, `warnings`。`list --json` 每项：`slug`, `name`, `description`, `blocks`, `sources`, `isDefault`。
@@ -244,6 +249,7 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 | `src/commands/{export,import,trust}.ts` | CLI 子命令 | T3 |
 | `src/commands/{init,wake,recall}.ts` | CLI 子命令 | T1/T2 |
 | `src/persona-pack.ts` / `src/commands/persona.ts` | 人格包：读取/校验/预览（default + persona-packs） | v0.4.0 P4-D2 |
+| `src/choice.ts` / `src/session.ts` / `src/wake.ts` | 人格包选择：pending / lock 的 `persona_pack`、多包校验、`--persona-pack` 真实渲染、锁后保持 | v0.4.0 P4-D3a |
 | `src/version.ts` | 版本单一来源：读 `package.json`（`--version` 与 MCP clientInfo 共用） | v0.2.1 |
 | `src/dsh/index.ts` / `dsh/cordis.patch.yml` | DSH host 适配器：生命周期 wake 注入（startup；resume/clear/compact 去重保持；真实 `/compact` 经 `compaction/end` 补注） | v0.2.0 |
 | `test/*.test.ts` | 安全与往返测试 | T1/T2/T3 |
@@ -283,9 +289,10 @@ identities/<id>/
 
 选择优先级：**显式身份（或显式 `none`）> 工作区映射（`identityByWorkspace`）> 不注入**。
 
-- `pending`（随本条消息生效的预选）：`stateDir/pending/<sha256(sessionId)>.json`，schema 1，字段 `session_id` / `mode: "identity" | "none"` / `identity_id` / `anchor_id` / `selected_at`。只由 Host 或 CLI 写入，不写 DSH session event。选择「工作区默认」= 删除 pending。显式 `none` 在首条前也保存，压过工作区映射。
-- `SessionLock`（发送后才锁定）：保留 v0.2.1 字段并新增 `mode` / `anchor_id` / `source: "explicit" | "workspace" | "legacy"`。旧文件缺字段按 `mode:"identity"`、`source:"legacy"`、`anchor_id:null` 读取。`mode:"none"` 的会话在 `resume`/`clear`/`compact` 与后续消息中都不再注入。同会话同选择重复调用幂等、不重写文件；不同选择报 `SESSION_IDENTITY_LOCKED`。
-- `anchor_id`（接续旧会话）：传旧 DSH session id，Host 从旧会话锁解析身份，只继承旧身份并记录 `anchor_id`。旧会话锁不被修改。
+- `pending`（随本条消息生效的预选）：`stateDir/pending/<sha256(sessionId)>.json`，schema 1，字段 `session_id` / `mode: "identity" | "none"` / `identity_id` / `anchor_id` / `selected_at`，D3a 加可选 `persona_pack`（非 default 才写盘；缺省/空/`"default"` 读为 `default`）。只由 Host 或 CLI 写入，不写 DSH session event。选择「工作区默认」= 删除 pending。显式 `none` 在首条前也保存，压过工作区映射。
+- `SessionLock`（发送后才锁定）：保留 v0.2.1 字段并新增 `mode` / `anchor_id` / `source: "explicit" | "workspace" | "legacy"`，D3a 加可选 `persona_pack`（default 省略；空串由校验报 invalid，非字符串视为坏锁）。旧文件缺字段按 `mode:"identity"`、`source:"legacy"`、`anchor_id:null`、`persona_pack:"default"` 读取。`mode:"none"` 的会话在 `resume`/`clear`/`compact` 与后续消息中都不再注入。同会话同选择重复调用幂等、不重写文件；不同选择（含换人格包）报 `SESSION_IDENTITY_LOCKED`。
+- `anchor_id`（接续旧会话）：传旧 DSH session id，Host 从旧会话锁解析身份，只继承旧身份并记录 `anchor_id`。旧会话锁不被修改。D3a：新会话未显式给 `persona_pack` 时继承 anchor lock 的包（旧锁 = default）；显式给包则用显式值（同身份可换包开新会话）。
+- `persona_pack`（D3a）：`validateChoice` / `getSessionChoiceState` / `listChoiceIdentities` 都带上规范化包 slug；`ValidatedIdentityChoice.personaPack` 与 `personaDigest`（= sha256(该包文本)）来自 `loadPersonaPack`。包不存在/损坏报 `IDENTITY_INVALID` / `SCHEMA_INVALID`，message 含包名；坏 pending 返回 invalid 状态，不回落 default。`listChoiceIdentities` 对每个有效身份带 `persona_packs: [{slug,name,description,isDefault}]`（读取失败的身份按 invalid 列出，不拖死其他身份）。`runWake` 的 `personaPack` 是真实选项：按包渲染、算 digest、写锁；已锁会话重建（`buildWakeForAgent` 的 resume/compaction 路径）沿用锁里的包，不回落 default。
 - 首条消息的 pre-step 通过 `agent/pre-step` waterfall 替换 `messages`，把 wake 放在用户消息之前；只有该 session 的 turn=1/step=1 处理，之后不再动作。发送前可反复覆盖 pending；发送后才写锁。
 - 无效选择（身份被删、锁失效、pending 损坏、工作区映射失效）：返回 `{ kind: "reject" }` 拒绝该 step，不注入 wake、不写锁、不静默回落工作区；因为 DSH 的 reject 分支不携带文本，用户可见的红色错误态由 P3-beta Client 调用 Host 同一校验函数（`validateChoice` / `getSessionChoiceState`）展示。I/O 临时错误与「不存在」区分：可重试的报 `STATE_IO_ERROR`，待重试而非当作已删除。
 
@@ -298,11 +305,17 @@ node dist/src/cli.js choice state <session-id> [--workspace <identity-id>]   # �
 node dist/src/cli.js choice pending <session-id>                              # 读取该会话的 pending 选择记录
 node dist/src/cli.js choice identities                                        # 列出身份及 valid/error
 node dist/src/cli.js choice anchors [--limit <n>]                             # 可作为 --anchor 的近期已绑定会话（ok/stale）
-node dist/src/cli.js choice set <session-id> identity <identity-id> [--anchor <old-session-id>]
+node dist/src/cli.js choice set <session-id> identity <identity-id> [--anchor <old-session-id>] [--persona-pack <slug>]
 node dist/src/cli.js choice set <session-id> none                             # 写 pending
 node dist/src/cli.js choice clear <session-id>                                # 删 pending（回到工作区默认）
-node dist/src/cli.js wake --anchor <old-session-id> --session <new-session-id> [--dry-run]
+node dist/src/cli.js wake --anchor <old-session-id> --session <new-session-id> [--dry-run] [--persona-pack <slug>]
 ```
+
+D3a 的 `choice` / `wake` / DSH RPC 变化（D3b UI 接入点）：
+
+- `choice set ... identity ... [--persona-pack <slug>]`：不带包 = default（带 `--anchor` 时继承 anchor 锁的包）；`none` 不能带包。`choice state <sid> --json` 的 locked / pending / workspace / none 状态都带 `persona_pack`；`choice identities --json` 每项带 `persona_packs`。
+- `wake <id|path> --session <sid> [--persona-pack <slug>]`：非 dry-run 允许 `--persona-pack`（原先仅 dry-run）；正常写锁时非 default 包写入 `persona_pack`。CLI 在未显式给包且该 session 有同一身份的 pending 时按 pending 的包生效（等同 Host 选择器）；显式 `--persona-pack` 优先。
+- DSH Host RPC：`state` 的 `selection.personaPack`（string，缺省 `"default"`）来自有效选择（locked/pending/workspace），`identities.items[]` 带 `persona_packs`；`select` 的 `choice` 接受可选 `personaPack`（字符串；缺省/null = 不指定，旧 `{mode:"identity",identityId,anchorId}` 负载不变），传 `validateChoice` → pending → 预绑定 wake。`createIdentity` 的新身份仍是 default。错误形状不变 `{ok:false,error}`，消息不带路径。
 
 Host 可复用的纯 API 在 `src/choice.ts`：`validateChoice`、`validatePendingChoice`、`writePendingChoice`、`getSessionChoiceState`、`listChoiceIdentities`、`listRecentAnchors`、`bindValidatedChoice` 等；状态目录默认 `stateDir`（CLI `--state-dir`，适配器配置同名字段）。
 

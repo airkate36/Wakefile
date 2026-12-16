@@ -105,6 +105,7 @@ function withBetaAnchor(fx: Fixture, anchorSessionId = "session-old-beta"): void
     identityDir: path.join(fx.identitiesDir, "beta"),
     cfg: { schema: 1 as const, uid: "", id: "beta", name: "青岚" },
     personaDigest: "d",
+    personaPack: "default",
     anchorId: null,
   };
   validated.cfg.uid = validated.identityUid;
@@ -401,6 +402,7 @@ test("p3 rpc: select rejects a locked session with SESSION_IDENTITY_LOCKED and l
     identityDir: path.join(fx.identitiesDir, "beta"),
     cfg: { schema: 1, uid: "", id: "beta", name: "青岚" },
     personaDigest: "d",
+    personaPack: "default",
     anchorId: null,
   });
   for (const choice of [{ mode: "identity", identityId: "alpha" }, { mode: "none" }, { mode: "workspace" }]) {

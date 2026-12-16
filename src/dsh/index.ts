@@ -348,6 +348,15 @@ export async function buildWakeForAgent(
   const identityDir = resolveAdapterIdentityDir(config, env);
   const cfg = loadIdentity(identityDir);
   const wakeConfig = loadWakeConfig(identityDir, cfg);
+  // P4-D3a: a locked session keeps the persona pack it was bound with (resume,
+  // compaction and retries rebuild with the same pack). Old locks without the
+  // field stay on default. An empty/unknown pack is not silently defaulted in
+  // the lock check: runWake validates the pack and the session is rejected.
+  const lock = readSessionLock(paths.stateDir, sessionId);
+  const lockedPack =
+    lock !== null && lock.mode === "identity" && lock.persona_pack !== undefined
+      ? lock.persona_pack
+      : undefined;
   return runWake({
     identityDir,
     cfg,
@@ -356,6 +365,7 @@ export async function buildWakeForAgent(
     sessionId,
     recallFn: recallForWake,
     headerNote: IDENTITY_PRECEDENCE_NOTE,
+    ...(lockedPack !== undefined ? { personaPack: lockedPack } : {}),
   });
 }
 
@@ -398,6 +408,7 @@ export async function buildWakeForChoice(
     recallFn: recallForWake,
     headerNote,
     deferLock: true,
+    personaPack: validated.personaPack,
   });
   if (anchorId !== null) {
     return {
@@ -1159,6 +1170,8 @@ export function apply(
               mode: "identity",
               identityId: lock.identity_id,
               anchorId: lock.anchor_id,
+              // The lock itself is authoritative for the pack (old lock = default).
+              personaPack: lock.persona_pack ?? "default",
               source: lock.source === "workspace" ? "workspace" : "explicit",
             },
           });

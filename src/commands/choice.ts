@@ -22,10 +22,11 @@ const USAGE = `Usage: agent-id choice <subcommand> [args] [--identities-dir <dir
       List identities available for selection, including invalid ones with a reason.
   agent-id choice anchors [--limit <n>]
       List recent identity-bound sessions usable as --anchor.
-  agent-id choice set <session-id> identity <identity-id> [--anchor <old-session-id>]
+  agent-id choice set <session-id> identity <identity-id> [--anchor <old-session-id>] [--persona-pack <slug>]
   agent-id choice set <session-id> none
       Validate and write (or replace) the pending selection for a session that
-      has not been locked yet.
+      has not been locked yet. --persona-pack picks a persona pack for the new
+      session; omitted = default (with --anchor: inherit the anchor's pack).
   agent-id choice clear <session-id>
       Drop the pending selection (back to the workspace default).`;
 
@@ -36,6 +37,7 @@ export async function run(argv: string[]): Promise<number | void> {
     "limit",
     "identities-dir",
     "state-dir",
+    "persona-pack",
   ]);
   const [sub, ...rest] = positionals;
   if (!sub) throw new AgentIdentityError("INVALID_ARGS", USAGE);
@@ -88,10 +90,25 @@ export async function run(argv: string[]): Promise<number | void> {
         throw new AgentIdentityError("INVALID_ARGS", USAGE);
       }
       const anchorId = opt(options, "anchor") ?? null;
+      const personaPack = opt(options, "persona-pack");
+      if (options["persona-pack"] !== undefined && personaPack === undefined) {
+        throw new AgentIdentityError("INVALID_ARGS", "--persona-pack requires a value.");
+      }
+      if (personaPack !== undefined && personaPack.trim() === "") {
+        throw new AgentIdentityError("INVALID_ARGS", "--persona-pack requires a non-empty slug.");
+      }
+      if (personaPack !== undefined && mode === "none") {
+        throw new AgentIdentityError("INVALID_ARGS", "--persona-pack cannot be combined with mode none.");
+      }
       const choice =
         mode === "none"
           ? ({ mode: "none" } as const)
-          : ({ mode: "identity", identityId: rest[2] ?? "", ...(anchorId !== null ? { anchorId } : {}) } as const);
+          : ({
+              mode: "identity",
+              identityId: rest[2] ?? "",
+              ...(anchorId !== null ? { anchorId } : {}),
+              ...(personaPack !== undefined ? { personaPack } : {}),
+            } as const);
       if (mode === "identity" && !rest[2] && anchorId === null) {
         throw new AgentIdentityError("INVALID_ARGS", USAGE);
       }
@@ -116,6 +133,8 @@ export async function run(argv: string[]): Promise<number | void> {
                   identityId: validated.identityId,
                   identityUid: validated.identityUid,
                   identityDir: validated.identityDir,
+                  personaDigest: validated.personaDigest,
+                  personaPack: validated.personaPack,
                   anchorId: validated.anchorId,
                 },
         });

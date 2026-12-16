@@ -37,6 +37,13 @@ export interface SessionLock {
   identity_uid?: string;
   identity_id?: string;
   persona_digest?: string;
+  /**
+   * P4-D3a: selected persona pack slug. Absent (old locks / implicit default)
+   * means `default` (the legacy persona). An empty string is preserved by the
+   * parser so that selection validation can report it as invalid instead of
+   * silently treating it as default.
+   */
+  persona_pack?: string;
 }
 
 export function sessionLockPath(stateDir: string, sessionId: string): string {
@@ -98,6 +105,10 @@ export function parseSessionLockRecord(raw: string, p: string): SessionLock {
   if (typeof obj["bound_at"] !== "string") {
     throw corrupt("Session lock missing bound_at", p);
   }
+  const rawPack = obj["persona_pack"];
+  if (rawPack !== undefined && typeof rawPack !== "string") {
+    throw corrupt("Session lock persona_pack must be a string", p);
+  }
 
   if (mode === "none") {
     if (anchorId !== null) {
@@ -105,6 +116,9 @@ export function parseSessionLockRecord(raw: string, p: string): SessionLock {
     }
     if (obj["identity_uid"] !== undefined) {
       throw corrupt("Session lock with mode none cannot carry identity_uid", p);
+    }
+    if (rawPack !== undefined && rawPack !== "" && rawPack !== "default") {
+      throw corrupt("Session lock with mode none cannot carry persona_pack", p);
     }
     return {
       schema: 1,
@@ -135,6 +149,7 @@ export function parseSessionLockRecord(raw: string, p: string): SessionLock {
     identity_uid: obj["identity_uid"],
     identity_id: obj["identity_id"],
     persona_digest: obj["persona_digest"],
+    ...(rawPack !== undefined ? { persona_pack: rawPack } : {}),
   };
 }
 
@@ -190,6 +205,8 @@ export type SessionChoice =
       personaDigest: string;
       anchorId?: string | null;
       source?: LockSource;
+      /** Persona pack slug; absent / `default` is written as the legacy implicit default. */
+      personaPack?: string | null;
     }
   | { mode: "none"; source?: LockSource };
 
@@ -243,6 +260,13 @@ export function bindChoice(
     ) {
       throw new AgentIdentityError("INVALID_ARGS", "identity mode requires identityUid and identityId.");
     }
+    let personaPack: string | undefined;
+    if (choice.personaPack !== undefined && choice.personaPack !== null) {
+      if (typeof choice.personaPack !== "string" || choice.personaPack === "") {
+        throw new AgentIdentityError("INVALID_ARGS", "personaPack must be a non-empty slug.");
+      }
+      if (choice.personaPack !== "default") personaPack = choice.personaPack;
+    }
     record = {
       schema: 1,
       session_id: sessionId,
@@ -253,6 +277,7 @@ export function bindChoice(
       identity_uid: choice.identityUid,
       identity_id: choice.identityId,
       persona_digest: choice.personaDigest,
+      ...(personaPack !== undefined ? { persona_pack: personaPack } : {}),
     };
   }
   const content = JSON.stringify(record, null, 2) + "\n";
@@ -282,7 +307,8 @@ export function bindChoice(
     (record.mode === "none" ||
       (existing.identity_uid === record.identity_uid &&
         existing.identity_id === record.identity_id &&
-        existing.anchor_id === requestedAnchor));
+        existing.anchor_id === requestedAnchor &&
+        (existing.persona_pack ?? "default") === (record.persona_pack ?? "default")));
   if (!same) {
     throw new AgentIdentityError(
       "SESSION_IDENTITY_LOCKED",
@@ -297,6 +323,8 @@ export interface BindSessionOptions {
   source?: LockSource;
   /** Defaults to null. */
   anchorId?: string | null;
+  /** P4-D3a: persona pack slug; absent / `default` is written as the implicit default. */
+  personaPack?: string | null;
 }
 
 /**
@@ -317,6 +345,13 @@ export function bindSession(
   if (anchorId !== null && (typeof anchorId !== "string" || anchorId === "")) {
     throw new AgentIdentityError("INVALID_ARGS", "anchorId must be null or a non-empty string.");
   }
+  let personaPack: string | undefined;
+  if (options.personaPack !== undefined && options.personaPack !== null) {
+    if (typeof options.personaPack !== "string" || options.personaPack === "") {
+      throw new AgentIdentityError("INVALID_ARGS", "personaPack must be a non-empty slug.");
+    }
+    if (options.personaPack !== "default") personaPack = options.personaPack;
+  }
   const record: SessionLock = {
     schema: 1,
     session_id: sessionId,
@@ -327,6 +362,7 @@ export function bindSession(
     identity_uid: identityUid,
     identity_id: identityId,
     persona_digest: personaDigest,
+    ...(personaPack !== undefined ? { persona_pack: personaPack } : {}),
   };
   const content = JSON.stringify(record, null, 2) + "\n";
   const p = sessionLockPath(stateDir, sessionId);
@@ -349,6 +385,12 @@ export function bindSession(
     throw new AgentIdentityError(
       "SESSION_IDENTITY_LOCKED",
       `Session is bound to another identity (uid ${existing.identity_uid}).`
+    );
+  }
+  if ((existing.persona_pack ?? "default") !== (record.persona_pack ?? "default")) {
+    throw new AgentIdentityError(
+      "SESSION_IDENTITY_LOCKED",
+      `Session is bound to another persona pack (${existing.persona_pack ?? "default"}); cannot change to ${record.persona_pack ?? "default"}.`
     );
   }
   return { created: false };
