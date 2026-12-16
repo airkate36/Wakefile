@@ -7,6 +7,7 @@ const COMMANDS = [
   "init",
   "list",
   "show",
+  "define",
   "wake",
   "recall",
   "remember",
@@ -25,9 +26,14 @@ function printUsage(): void {
   console.log(`agent-id — file-first identity layer for AI agents
 
 Usage:
-  agent-id init <id> [--dir <path>]
+  agent-id init <id> [--dir <path>] [--definition <text> | --definition-file <path>]
   agent-id list                      list identities in the identities directory
   agent-id show <id|path>
+  agent-id define show <id|path> [--json]
+  agent-id define set <id|path> --author user|agent --expect-version <n> [--reason <text>] (--text <text> | --file <path> | --stdin) [--json]
+  agent-id define history <id|path> [--json]
+  agent-id define revert <id|path> <version> --author user|agent --expect-version <n> [--reason <text>] [--json]
+      identity definition (inline identity.json field; history in definition-history.jsonl; version 0 = empty)
   agent-id wake <id|path> [--session <sid>] [--dry-run] [--json] [--strict] [--expect-digest <hex>]
   agent-id wake --anchor <old-session-id> [--session <sid>] [--dry-run] [--json]
   agent-id recall <id|path> [--session <sid>] "query"

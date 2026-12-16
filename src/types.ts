@@ -4,7 +4,7 @@ export type Isolation =
   | "namespace-arg"
   | "none";
 
-export type WakeInclude = "persona" | "handoff" | "provider";
+export type WakeInclude = "persona" | "definition" | "handoff" | "provider";
 export type WakeOnError = "degrade" | "error";
 
 export interface IdentityConfig {
@@ -14,6 +14,8 @@ export interface IdentityConfig {
   name: string;
   description?: string;
   persona?: string[];
+  /** Stable "who am I" statement. Stored inline in identity.json; blank = absent. */
+  definition?: string;
   handoff?: string;
   wake?: string;
   providers?: string;

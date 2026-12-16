@@ -14,6 +14,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { AgentIdentityError } from "./errors.js";
+import { DEFINITION_HISTORY_FILENAME } from "./definition.js";
 
 /**
  * Minimal path resolution shared by T3's export/import/trust.
@@ -57,7 +58,13 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const EXCLUDED_TOP = new Set(["memory", "state", "skills", ".git", "node_modules"]);
 
 // Fixed, always-allowed identity files (relative, forward slashes).
-const FIXED_FILES = ["identity.json", "handoff.md", "wake.json", "providers.json"];
+const FIXED_FILES = [
+  "identity.json",
+  "handoff.md",
+  "wake.json",
+  "providers.json",
+  DEFINITION_HISTORY_FILENAME,
+];
 
 export function identityHome(env: Env = process.env): string {
   return env.AGENT_IDENTITY_HOME || join(homedir(), ".agent-identity");
@@ -281,9 +288,21 @@ export function collectExportFiles(identityDir: string, id: MinimalIdentity): st
     for (const f of walkRegularFiles(personaDir)) set.add(f);
   }
 
-  for (const name of ["handoff.md", "wake.json", "providers.json"]) {
+  for (const name of [
+    "handoff.md",
+    "wake.json",
+    "providers.json",
+    DEFINITION_HISTORY_FILENAME,
+  ]) {
     const abs = join(identityDir, name);
-    if (existsSync(abs)) set.add(abs);
+    if (!existsSync(abs)) continue;
+    if (lstatSync(abs).isSymbolicLink()) {
+      throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `导出拒绝符号链接: ${abs}`);
+    }
+    if (!lstatSync(abs).isFile()) {
+      throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `导出拒绝非普通文件: ${abs}`);
+    }
+    set.add(abs);
   }
 
   for (const rel of referencedFiles(id)) {

@@ -12,6 +12,7 @@ const IDENTITY_KEYS = new Set([
   "name",
   "description",
   "persona",
+  "definition",
   "handoff",
   "wake",
   "providers",
@@ -106,6 +107,12 @@ export function validateIdentity(data: unknown): IdentityConfig {
         );
       }
     }
+  }
+  if (obj["definition"] !== undefined && typeof obj["definition"] !== "string") {
+    throw new AgentIdentityError(
+      "SCHEMA_INVALID",
+      "identity.json definition must be a string."
+    );
   }
   for (const field of ["handoff", "wake", "providers"] as const) {
     const v = obj[field];

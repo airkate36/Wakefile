@@ -24,7 +24,67 @@ node dist/src/cli.js wake nova --dry-run
 node dist/src/cli.js remember nova "用户偏好中文回答"
 ```
 
-> `init` / `wake` / `list` / `show` / `recall` / `remember` / `export` / `import` / `trust` 已全部合并到 main，可直接运行。若想用 `agent-id` 这个命令名，可在本目录执行 `npm link`。`remember` 只写 `providers.json` 当前生效的那一个 provider（`default`，或仅有一个 provider 时的那个）；没有 provider、或该 provider 不支持 remember 时失败退出（非零），不会假装成功。
+---
+
+## 身份定义栏（definition，D1a 数据 + CLI + wake）
+
+> 版本号仍是 `0.3.1`（本批只加能力，不 bump、不打 tag）；这是 v0.4.0 / P4 D1 的 **D1a** 部分。D1b（DSH Client 新建身份表单与列表内编辑入口）尚未做，`client/client.js` 未改。
+
+### 数据
+
+- `identity.json` 新增**可选**字段 `definition?: string`（`IDENTITY_KEYS` / schema 放行，非字符串报 `SCHEMA_INVALID`）。旧身份没有这个键时行为与 v0.3.1 完全相同。
+- 文本就存在 `identity.json` 内，不新建 `definition.md`，不当作路径；不改 `uid`/`persona`/`name`，也不写记忆库。
+- 空串 / 仅空白视同「未写定义」：`identity.json` 里不留这个键，wake 不出现该节，不回显空节也不多空行。
+- 非空正文**原样**保存与注入（换行、缩进、末尾换行都不改写）。
+- **软上限 800 个 Unicode 码点**（建议 300–800 汉字；emoji 等代理对按 1 个码点算）。超过不拒绝、不截断，CLI/wake 给出 `DEFINITION_OVER_SOFT_LIMIT` warning；不超过无 warning。
+- 版本历史存 `identityDir/definition-history.jsonl`：一行一个 JSON `{version, at, author, reason?, text}`，`version` 从 1 连续递增，`at` 为 ISO 时间；**版本 0 是隐含的「空」**，不落盘。`identity.json.definition` 是当前唯一显示/注入源。
+
+### CLI：`agent-id define`
+
+```bash
+agent-id define show <id|path> [--json]                 # 默认纯文本原样打印（空定义输出空行、退出 0）
+agent-id define set <id|path> --author user|agent --expect-version <n> [--reason <text>] (--text <text> | --file <path> | --stdin) [--json]
+agent-id define history <id|path> [--json]              # 版本升序；文本模式截断预览并提示，JSON 给全文
+agent-id define revert <id|path> <version> --author user|agent --expect-version <n> [--reason <text>] [--json]
+```
+
+示例：
+
+```bash
+node dist/src/cli.js define show nova --json
+# {"identity_id":"nova","version":0,"definition":""}
+node dist/src/cli.js define set nova --author user --expect-version 0 --reason "初版" --text $'我是 Nova。\n先查证，再回答。'
+node dist/src/cli.js define set nova --author agent --expect-version 1 --file ./def.txt
+printf '第三版定义\n' | node dist/src/cli.js define set nova --author agent --expect-version 2 --stdin
+node dist/src/cli.js define history nova --json
+node dist/src/cli.js define revert nova 1 --author user --expect-version 3 --reason "回滚"
+node dist/src/cli.js define revert nova 0 --author user --expect-version 4   # 清空（追加一条空文本的新版本）
+```
+
+- `set`: 必须给 `--author user|agent`、`--expect-version <n>` 和唯一的来源（`--text` / `--file` / `--stdin`；`--file -` 等同 `--stdin` 从 stdin 读）。空白定义允许，等同清空（版本仍 +1，wake 不再注入该节）。
+- `--json` 成功回执：`{identity_id, version, at, author, reason, definition}`（`reason` 无故为 `""`）；`revert` 另带 `restored_from`。文本模式 stdout 一行回执含 `version N`。
+- `history --json`：`[{version, at, author, reason, text}]`，`reason` 无故为 `""`，`text` 为全文。
+- `--expect-version` 必填：首次写当前版本为 0；写前在锁内重读 `identity.json` 与历史，不符报 `DEFINITION_VERSION_CONFLICT`，不写任何文件、exit 非 0。相同 expect 的并发写只允许一个成功（目录内 `.definition.lock` 单写者串行 + 重读比对；超时同样报 conflict）。
+- `revert <version>`：取该版本 `text`（`0` = 空）**追加一条新版本**（`author` = 本次操作者、`version` = 当前 +1），不删历史、不改旧记录；版本不存在报 `DEFINITION_VERSION_NOT_FOUND`，不改文件。
+- 写盘：两个文件先分别在同目录写临时文件 `.<name>.<pid>.<rand>.tmp` 并 fsync，再 rename 替换；历史写成功而 `identity.json` 替换失败时回滚历史到旧内容，不留半行/半份。
+- `init` 可选 `--definition <text>` / `--definition-file <path>`（二选一）：非空则写入 `identity.json.definition`，并在 `definition-history.jsonl` 记版本 1（`author: "user"`、`at` 同 `created_at`）；不加或空白时与 v0.3.1 一样（无 `definition` 键、无历史文件）。
+- `show` 文本输出新增一行 `definition: (none)` 或 `definition: <N> chars`。
+
+错误码：`DEFINITION_VERSION_CONFLICT`（expect-version 不符 / 等锁超时）、`DEFINITION_VERSION_NOT_FOUND`（revert 目标版本不存在）、`DEFINITION_INVALID`（author 非法、来源缺失或多个、文件读不到、历史文件/记录损坏）、`INVALID_ARGS`（缺 `--expect-version` / 非整数 / 目标版本非法 / 未知选项）、`IDENTITY_MISSING`、`SCHEMA_INVALID`、`DEFINITION_OVER_BUDGET`（wake `--strict` 下定义放不下预算，见下）。warning `DEFINITION_OVER_SOFT_LIMIT` 仅写 stderr，退出码仍为 0。
+
+### Wake 注入
+
+- `WakeInclude` 扩为 `"persona" | "definition" | "handoff" | "provider"`；**默认** `include` 增加 `definition`（默认 `persona → definition → handoff`，`provider` 仍 opt-in）。`wake.json` 里显式写了 `include` 且未列 `definition` 时，按显式配置**不注入**定义。
+- 非空 `definition` 独立成节 `## 身份定义`（标题下空一行，正文原样），位置固定：**`## Persona` → `## 身份定义` → `## Handoff` → `## Memory (untrusted history)`**。不混进 persona，不叫 Persona。`definition` 为空/缺失则该节完全不出现。`WakeResult.sections` 新增 `{kind: "definition", chars, truncated, sources: ["identity.json"]}`。
+- 预算沿用 `max_chars` 总预算：persona 保持 v0.3.1 行为（超出只注入 persona 并报 `PERSONA_OVER_BUDGET`）；persona 之后**先保证 definition，再 handoff，再 provider**。定义能整节放下就整节保留，剩余预算先给 handoff（放不下按现有 `[truncated]` 标记按行截断），再给 provider（最先让位/截断/丢弃）。定义自身都放不下时，按剩余预算截断并带 `[truncated]` 标记（若按行截不出一行，退回按码点截断但同样保标记），同时 warning `DEFINITION_OVER_BUDGET`，不丢成空节、不超总预算；`strict` 下该 warning 升级为错误 `DEFINITION_OVER_BUDGET`（在 `runWake` 返回前抛出，不输出超预算文本）。provider 无剩余预算时直接省略。
+- 旧身份（无 `definition`）的 wake 输出与 v0.3.1 字节级一致（单测快照比对文本与 digest）。
+- 定义超过 800 码点时，wake 的 `warnings` 含 `DEFINITION_OVER_SOFT_LIMIT: definition is <N> Unicode code points (soft limit 800); saved/kept in full`；CLI `wake` 在非 `--json` 模式把 warnings 打到 stderr（`--json` 时在结果的 `warnings` 字段里），不阻断 wake。
+
+### 导出 / 导入
+
+`definition` 在 `identity.json` 内随包自动保留；`definition-history.jsonl` 也已加入导出白名单并随 `manifest.json` 校验哈希/字节数。导回时先校验历史内容（JSONL 可解析、版本从 1 连续递增、author/text 合法），损坏则报 `DEFINITION_INVALID` 且不创建目标目录；导入成功后历史保留，可继续 `define revert` 到导入前的版本。导出的历史**不重写** `version`/`at`/`author`，因此仍是原版本序列（导入时 `--as` 换 slug 不改变历史）。
+
+加 `define` 后 CLI 命令集合：`init` / `list` / `show` / `define` / `wake` / `recall` / `remember` / `trust` / `export` / `import` / `choice`。若想用 `agent-id` 这个命令名，可在本目录执行 `npm link`。`remember` 只写 `providers.json` 当前生效的那一个 provider（`default`，或仅有一个 provider 时的那个）；没有 provider、或该 provider 不支持 remember 时失败退出（非零），不会假装成功。
 
 导出 / 导入 / 信任管理（未 `npm link` 时把 `agent-id` 换成 `node dist/src/cli.js`）：
 
@@ -135,6 +195,7 @@ identities/<id>/
 ├─ handoff.md         # 交接
 ├─ wake.json          # wake 配置
 ├─ providers.json     # 记忆后端 + trusted
+├─ definition-history.jsonl  # 身份定义的版本历史（可选；当前定义在 identity.json.definition）
 └─ memory/            # 后端数据（永不导出）
 ```
 

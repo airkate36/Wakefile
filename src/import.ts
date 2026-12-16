@@ -14,6 +14,10 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { AgentIdentityError } from "./errors.js";
 import {
+  DEFINITION_HISTORY_FILENAME,
+  parseDefinitionHistory,
+} from "./definition.js";
+import {
   computeAllowedRelPaths,
   hashFile,
   identitiesRoot,
@@ -221,6 +225,14 @@ export function importIdentity(packagePath: string, opts: ImportOptions = {}): I
 
   const finalId = opts.as ?? identityObj.id;
   validateSlug(finalId);
+
+  // A packaged definition history must be a well-formed JSONL log (contiguous
+  // versions 1..N, valid author/text fields) before anything is created or
+  // copied on disk.
+  if (manifestFiles.has(DEFINITION_HISTORY_FILENAME)) {
+    const histRaw = readFileSync(join(packageDir, DEFINITION_HISTORY_FILENAME), "utf8");
+    parseDefinitionHistory(histRaw);
+  }
 
   const root = identitiesRoot(env);
   mkdirSync(root, { recursive: true });

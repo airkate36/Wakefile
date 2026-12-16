@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 
 export function pathExists(p: string): boolean {
   try {
@@ -17,6 +18,72 @@ export function readTextFile(p: string): string {
 export function writeTextFile(p: string, content: string): void {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, content, "utf8");
+}
+
+/**
+ * Write `content` to a sibling temp file, flush it, and return a `commit`
+ * function that atomically replaces `p` with it. `abort` removes the temp
+ * file. Callers must call exactly one of commit/abort.
+ */
+export function stageTextFileAtomic(
+  p: string,
+  content: string
+): { commit: () => void; abort: () => void } {
+  const dir = path.dirname(p);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(
+    dir,
+    `.${path.basename(p)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+  );
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(tmp, "wx");
+    fs.writeFileSync(fd, content, "utf8");
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+  } catch (err) {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close failure while cleaning up
+      }
+    }
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // ignore unlink failure while cleaning up
+    }
+    throw err;
+  }
+  let settled = false;
+  const abort = (): void => {
+    if (settled) return;
+    settled = true;
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // already gone
+    }
+  };
+  const commit = (): void => {
+    if (settled) return;
+    settled = true;
+    fs.renameSync(tmp, p);
+  };
+  return { commit, abort };
+}
+
+/** Atomic whole-file replace: temp file in the same directory + rename. */
+export function writeTextFileAtomic(p: string, content: string): void {
+  const staged = stageTextFileAtomic(p, content);
+  try {
+    staged.commit();
+  } catch (err) {
+    staged.abort();
+    throw err;
+  }
 }
 
 /**
