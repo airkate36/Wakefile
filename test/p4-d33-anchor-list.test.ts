@@ -6,7 +6,7 @@ import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { IdentityRpcService, type ClientAnchor, type ClientAnchorDetail, type ClientState, type RpcResult } from "../src/dsh/identity-rpc.js";
-import { HostSessionsAdapter, type HostSessionServices } from "../src/dsh/host-sessions.js";
+import { HostSessionsAdapter, extractGistFromEvents, type HostSessionServices } from "../src/dsh/host-sessions.js";
 import { bindValidatedChoice, listRecentAnchors } from "../src/choice.js";
 import { makeTempDir, rmrf, writeDirFile, writeIdentity } from "./helpers.js";
 
@@ -467,6 +467,28 @@ test("d33 rpc: anchorDetail validation mirrors archiveAnchor (unknown session / 
   await bad({ sessionId: "s1", anchorId: 7 }, "INVALID_ARGS");
   await bad({ sessionId: "s1", anchorId: "session-A-aaaaaaaa", extra: 1 }, "INVALID_ARGS");
   await bad({ sessionId: "s1", anchorId: "session-not-bound" }, "ANCHOR_UNAVAILABLE");
+  await bad({ sessionId: "session-unknown", anchorId: "session-A-aaaaaaaa" }, "INVALID_ARGS");
+  await bad({ sessionId: "s1", anchorId: "s1" }, "INVALID_ARGS");
+});
+
+test("d33 model: gist trunks keep the last assistant text when there are four or more user inputs", () => {
+  const g = extractGistFromEvents([
+    userEv("第一个问题"),
+    asstEv("第一段回答"),
+    userEv("补充二"),
+    userEv("补充三"),
+    userEv("补充四"),
+    asstEv("最后回答"),
+  ]);
+  assert.deepEqual(g.trunks.map((t) => t.role), ["user", "user", "user", "assistant"]);
+  assert.deepEqual(g.trunks.map((t) => t.text), ["第一个问题", "补充三", "补充四", "最后回答"]);
+  assert.equal(g.gist, "用户问：第一个问题；最后：最后回答");
+});
+
+test("d33 model: gist clip counts code points so emoji never split surrogates", () => {
+  const g = extractGistFromEvents([userEv("😀".repeat(250)), asstEv("好")]);
+  assert.equal(Array.from(g.trunks[0]!.text).length, 220);
+  assert.equal(g.trunks[0]!.text.endsWith("…"), true);
 });
 
 test("d33 rpc: gist is null (not empty string) when the session cannot be read or has no usable content", async (t) => {

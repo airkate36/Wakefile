@@ -76,7 +76,8 @@ function contentText(content: unknown): string {
 
 function clip(text: string, max: number): string {
   const t = text.trim();
-  return t.length <= max ? t : `${t.slice(0, max - 1)}…`;
+  const chars = Array.from(t);
+  return chars.length <= max ? t : `${chars.slice(0, max - 1).join("")}…`;
 }
 
 function toTrunk(role: "user" | "assistant", text: string): HostSessionTrunk | null {
@@ -121,9 +122,10 @@ export function extractGistFromEvents(events: unknown): HostSessionGist {
     const first = toTrunk("user", firstUser);
     if (first) trunks.push(first);
   }
-  const extraUsers = userTexts.slice(-3);
+  const assistantSlots = lastAssistant !== null ? 1 : 0;
+  const userSlots = Math.max(0, MAX_TRUNKS - (firstUser !== null ? 1 : 0) - assistantSlots);
+  const extraUsers = userSlots > 0 ? userTexts.filter((t) => t !== firstUser).slice(-userSlots) : [];
   for (const t of extraUsers) {
-    if (t === firstUser) continue;
     const trunk = toTrunk("user", t);
     if (trunk) trunks.push(trunk);
   }
@@ -131,7 +133,6 @@ export function extractGistFromEvents(events: unknown): HostSessionGist {
     const last = toTrunk("assistant", lastAssistant);
     if (last) trunks.push(last);
   }
-  if (trunks.length > MAX_TRUNKS) trunks.splice(MAX_TRUNKS);
   out.trunks = trunks;
   if (firstUser !== null || lastAssistant !== null) {
     const parts: string[] = [];

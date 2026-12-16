@@ -1252,6 +1252,18 @@ export class IdentityRpcService {
     if (typeof anchorId !== "string" || anchorId.trim() === "" || anchorId.length > 200) {
       throw invalidArgs("anchorId must be a non-empty string.");
     }
+    let agent: unknown;
+    try {
+      agent = this.getAgent(sessionId);
+    } catch {
+      agent = undefined;
+    }
+    if (agent === undefined || agent === null) {
+      throw invalidArgs(`Unknown session: ${sessionId}`);
+    }
+    if (anchorId === sessionId) {
+      throw invalidArgs("The current session cannot read itself from the picker.");
+    }
     const { stateDir, identitiesDir } = this.dirs();
     const anchor = listRecentAnchors({ stateDir, identitiesDir }).find((a) => a.anchor_id === anchorId);
     if (!anchor) {
