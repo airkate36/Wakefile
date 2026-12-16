@@ -1,4 +1,4 @@
-﻿/**
+/**
  * agent-identity — P3-beta new-session Identity Picker (DSH Web client half).
  *
  * A plain single-file CJS factory for the DSH module loader:
@@ -749,7 +749,21 @@
               var height = pop && pop.scrollHeight ? Math.min(pop.offsetHeight || pop.scrollHeight, window.innerHeight - 24) : 0
               setPos(computePos(rect, height, window.innerWidth, window.innerHeight))
             },
-            [ui.open, ui.view, snap.status, ui.saveError, recapKey(snap.data)]
+            [
+              ui.open,
+              ui.view,
+              snap.status,
+              ui.saveError,
+              recapKey(snap.data),
+              packMgr.status,
+              packMgr.list,
+              packForm.mode,
+              packForm.loading,
+              packForm.blocks.length,
+              packForm.error,
+              ui.notice,
+              ui.formErr,
+            ]
           )
 
           // Focus enters the popover: first enabled option (or first focusable control).
@@ -2119,31 +2133,51 @@
           var refreshRef = useRef(null)
 
           function fetchState() {
-            if (!sessionId) return
+            if (!sessionId) return Promise.resolve(null)
             seqRef.current += 1
             var mine = seqRef.current
-            rpcCall(rpc, 'state', { sessionId: sessionId }).then(function (res) {
-              if (!mountedRef.current || mine !== seqRef.current) return
+            return rpcCall(rpc, 'state', { sessionId: sessionId }).then(function (res) {
+              if (!mountedRef.current || mine !== seqRef.current) return null
               if (res && res.ok) setSnap({ status: 'ready', data: res.value, error: null })
               else setSnap({ status: 'error', data: null, error: (res && res.error) || null })
+              return res || null
             })
           }
 
           useEffect(function () {
             mountedRef.current = true
             setSnap({ status: 'loading', data: null, error: null })
-            fetchState()
             // The header stays mounted when a blank session sends its first
             // message and becomes locked. Refresh on user activity so the
             // switcher appears without a page reload or a session change.
-            function refreshAfterActivity() {
+            function refreshAfterActivity(e) {
               if (refreshRef.current) clearTimeout(refreshRef.current)
-              fetchState()
-              refreshRef.current = setTimeout(function () {
-                refreshRef.current = null
-                if (mountedRef.current) fetchState()
-              }, 1500)
+              if (e && e.type === 'keydown') {
+                // The first message locks the session on the host while this
+                // header stays mounted. Poll briefly after typing so the
+                // switcher appears when the lock lands (not only on the next
+                // click). Stop as soon as the state is locked.
+                var tries = 0
+                function poll() {
+                  fetchState().then(function (res) {
+                    var locked = !!(res && res.ok && res.value && res.value.selection && res.value.selection.locked)
+                    if (!locked && mountedRef.current && tries < 8) {
+                      tries += 1
+                      refreshRef.current = setTimeout(poll, 1000)
+                    } else {
+                      refreshRef.current = null
+                    }
+                  })
+                }
+                poll()
+              } else {
+                fetchState()
+              }
             }
+            // The header slot can mount at the same instant the first message
+            // writes the lock; poll briefly instead of relying on a single
+            // fetch that may race the host.
+            refreshAfterActivity({ type: 'keydown' })
             if (typeof document !== 'undefined') {
               document.addEventListener('keydown', refreshAfterActivity, true)
               document.addEventListener('pointerdown', refreshAfterActivity, true)
