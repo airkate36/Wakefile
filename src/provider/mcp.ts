@@ -254,7 +254,7 @@ export class McpProvider implements MemoryProvider {
     namespace: Namespace,
     item: MemoryItemInput,
     options: RememberOptions
-  ): Promise<{ id?: string } | void> {
+  ): Promise<{ id?: string; warnings?: string[] } | void> {
     void namespace;
     const rememberTool = this.#rememberTool;
     if (rememberTool === undefined) {
@@ -293,7 +293,11 @@ export class McpProvider implements MemoryProvider {
         if (metaSent && isAgentIdentityError(error) && error.code === "ANCHOR_UNSUPPORTED") {
           const fallbackArgs = { ...rememberArgs };
           delete fallbackArgs[this.#metaArgKey!];
-          return this.#callTool(rememberTool, fallbackArgs, options.signal).then(() => ({}));
+          return this.#callTool(rememberTool, fallbackArgs, options.signal).then(() => ({
+            warnings: [
+              "provider 不支持 meta 参数，本次 remember 已降级：未写入 session_id，锚点过滤找不到这条记忆",
+            ],
+          }));
         }
         throw error;
       }

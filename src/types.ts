@@ -130,7 +130,7 @@ export interface MemoryProvider {
     namespace: Namespace,
     item: MemoryItemInput,
     options: RememberOptions
-  ): Promise<{ id?: string } | void>;
+  ): Promise<{ id?: string; warnings?: string[] } | void>;
   forget?(
     namespace: Namespace,
     id: string,

@@ -43,6 +43,7 @@ export interface ProviderRememberInput {
 export interface ProviderRememberOutput {
   providerName: string;
   id?: string;
+  warnings?: string[];
 }
 
 export type { MemoryItem, MemoryProvider, ProviderInfo, RecallRequest } from "../types.js";
@@ -223,6 +224,9 @@ export async function rememberWithProvider(
     const out: ProviderRememberOutput = { providerName: name };
     if (result && typeof result.id === "string") {
       out.id = result.id;
+    }
+    if (result && Array.isArray(result.warnings) && result.warnings.length > 0) {
+      out.warnings = [...result.warnings];
     }
     return out;
   } finally {

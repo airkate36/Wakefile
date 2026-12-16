@@ -50,4 +50,7 @@ export async function run(argv: string[]): Promise<number | void> {
 
   const idPart = out.id !== undefined ? `, id: ${out.id}` : "";
   process.stdout.write(`Remembered via provider ${out.providerName}${idPart}\n`);
+  for (const warning of out.warnings ?? []) {
+    process.stderr.write(`${warning}\n`);
+  }
 }
