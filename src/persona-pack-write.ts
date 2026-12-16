@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { AgentIdentityError } from "./errors.js";
-import { isValidSlug } from "./identity.js";
+import { isValidSlug, loadIdentity } from "./identity.js";
 import {
   DEFAULT_PERSONA_PACK_SLUG,
   PERSONA_PACKS_DIRNAME,
@@ -393,7 +393,7 @@ export function updatePersonaPack(
   // Refuse to mutate a pack that locked sessions or pending selections still
   // point at: editing it would silently change their effective persona. The
   // reference scan fails closed on unreadable/corrupt state, before any write.
-  const refs = countPackReferences(stateDir, input.slug);
+  const refs = countPackReferences(stateDir, input.slug, loadIdentity(dir));
   if (refs > 0) {
     throw new AgentIdentityError(
       "PERSONA_PACK_IN_USE",
@@ -462,8 +462,20 @@ export function getPersonaPackDetail(
   return { ...pack, readOnly: pack.isDefault, blockContents };
 }
 
-/** Count session locks + pending records whose effective `persona_pack` is `slug`. */
-function countPackReferences(stateDir: string, slug: string): number {
+/**
+ * Count session locks + pending records whose effective `persona_pack` is
+ * `slug` AND that belong to this identity (`owner.id` / `owner.uid`). Pack
+ * slugs are per-identity namespaces: identity B's `concise` is a different
+ * pack from identity A's `concise`, so a reference in a record bound to
+ * another identity must not block editing/deleting this one. Records that
+ * carry no identity binding at all (legacy/hand-written) still count — fail
+ * closed, since we cannot prove they are someone else's.
+ */
+function countPackReferences(
+  stateDir: string,
+  slug: string,
+  owner: { id: string; uid: string }
+): number {
   let count = 0;
   for (const sub of ["sessions", "pending"] as const) {
     const dir = path.join(stateDir, sub);
@@ -491,13 +503,16 @@ function countPackReferences(stateDir: string, slug: string): number {
         // Fail closed: a corrupt state record may still be using this pack.
         throw ioError("扫描 persona 包引用失败", err);
       }
-      if (
-        data !== null &&
-        typeof data === "object" &&
-        (data as Record<string, unknown>)["persona_pack"] === slug
-      ) {
+      if (data === null || typeof data !== "object" || Array.isArray(data)) continue;
+      const rec = data as Record<string, unknown>;
+      if (rec["persona_pack"] !== slug) continue;
+      const recId = typeof rec["identity_id"] === "string" && rec["identity_id"] !== "" ? rec["identity_id"] : null;
+      const recUid = typeof rec["identity_uid"] === "string" && rec["identity_uid"] !== "" ? rec["identity_uid"] : null;
+      if (recId === null && recUid === null) {
         count++;
+        continue;
       }
+      if (recId === owner.id || recUid === owner.uid) count++;
     }
   }
   return count;
@@ -535,7 +550,7 @@ export function deletePersonaPack(
   if (dest === null || lst === null || !lst.isDirectory()) {
     throw new AgentIdentityError("PERSONA_PACK_NOT_FOUND", `persona 包不存在: ${slug}`);
   }
-  const refs = countPackReferences(stateDir, slug);
+  const refs = countPackReferences(stateDir, slug, loadIdentity(dir));
   if (refs > 0) {
     throw new AgentIdentityError(
       "PERSONA_PACK_IN_USE",

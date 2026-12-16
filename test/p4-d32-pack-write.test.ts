@@ -823,3 +823,79 @@ test("P1 cleanup: exported sweeper returns removed paths and never follows symli
     rmrf(root);
   }
 });
+
+// ---------------------------------------------------------------------------
+// P2-1: same-slug packs are per-identity — cross-identity references must not block
+// ---------------------------------------------------------------------------
+
+test("P2-1: a lock/pending bound to another identity with the same pack slug does not block update/delete", () => {
+  const { root, dir, stateDir } = mkIdentity();
+  const otherUid = "0195d0e0-7a5a-7a40-9f42-3e9b0a3c8d99";
+  const otherDir = path.join(root, "identities", "beta");
+  try {
+    createPersonaPack(dir, IDENTITY, GOOD);
+    const otherIdentity = { ...IDENTITY };
+    writeIdentity(otherDir, { id: "beta", name: "青岚", uid: otherUid });
+    writeDirFile(otherDir, "persona/00.md", "# 青岚\n默认\n");
+    createPersonaPack(otherDir, otherIdentity, GOOD);
+    // Identity B (beta) has locked sessions and pending selections on its own "concise" pack.
+    writeDirFile(stateDir, "sessions/b-lock.json", JSON.stringify({
+      schema: 1, session_id: "b-lock", mode: "identity", source: "explicit", anchor_id: null,
+      bound_at: "2026-12-17T00:00:00.000Z", identity_uid: otherUid, identity_id: "beta",
+      persona_digest: "d", persona_pack: "concise",
+    }));
+    writeDirFile(stateDir, "pending/b-pending.json", JSON.stringify({
+      schema: 1, session_id: "b-pending", mode: "identity", identity_id: "beta", anchor_id: null,
+      selected_at: "2026-12-17T00:00:00.000Z", persona_pack: "concise",
+    }));
+    // A's update/delete of its own "concise" is not blocked by B's references.
+    const updated = updatePersonaPack(stateDir, dir, IDENTITY, { ...GOOD, name: "属于A的简洁", blocks: [{ file: "00-base.md", text: "A" }] });
+    assert.equal(updated.name, "属于A的简洁");
+    deletePersonaPack(stateDir, dir, IDENTITY, "concise");
+    assert.equal(fs.existsSync(path.join(dir, "persona-packs", "concise")), false);
+    // B's pack is untouched and still blocked by B's own references.
+    assert.equal(loadPersonaPack(otherDir, otherIdentity, "concise").text, "第一块\n\n第二块");
+    assert.throws(
+      () => updatePersonaPack(stateDir, otherDir, otherIdentity, { ...GOOD, name: "改B" }),
+      (e: unknown) => isAgentIdentityError(e) && e.code === "PERSONA_PACK_IN_USE" && /2 个会话/.test(e.message)
+    );
+    assert.throws(
+      () => deletePersonaPack(stateDir, otherDir, otherIdentity, "concise"),
+      (e: unknown) => isAgentIdentityError(e) && e.code === "PERSONA_PACK_IN_USE"
+    );
+    // No cross-identity match: a session matching A's id but carrying a foreign uid still counts for A (by id).
+    createPersonaPack(dir, IDENTITY, GOOD);
+    writeDirFile(stateDir, "sessions/a-id-only.json", JSON.stringify({
+      schema: 1, session_id: "a-id-only", mode: "identity", identity_id: "alpha", identity_uid: "some-other-uid",
+      persona_pack: "concise",
+    }));
+    assert.throws(
+      () => deletePersonaPack(stateDir, dir, IDENTITY, "concise"),
+      (e: unknown) => isAgentIdentityError(e) && e.code === "PERSONA_PACK_IN_USE" && /1 个会话/.test(e.message)
+    );
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("P2-1: legacy records without any identity binding still fail closed and block both identities", () => {
+  const { root, dir, stateDir } = mkIdentity();
+  const otherUid = "0195d0e0-7a5a-7a40-9f42-3e9b0a3c8d98";
+  const otherDir = path.join(root, "identities", "beta");
+  try {
+    createPersonaPack(dir, IDENTITY, GOOD);
+    writeIdentity(otherDir, { id: "beta", name: "青岚", uid: otherUid });
+    writeDirFile(otherDir, "persona/00.md", "# 青岚\n默认\n");
+    createPersonaPack(otherDir, IDENTITY, GOOD);
+    writeDirFile(stateDir, "sessions/legacy.json", JSON.stringify({ session_id: "s1", persona_pack: "concise" }));
+    for (const [id, d] of [["alpha", dir], ["beta", otherDir]] as const) {
+      assert.throws(
+        () => deletePersonaPack(stateDir, d, IDENTITY, "concise"),
+        (e: unknown) => isAgentIdentityError(e) && e.code === "PERSONA_PACK_IN_USE" && /1 个会话/.test(e.message),
+        `legacy record must still block ${id}`
+      );
+    }
+  } finally {
+    rmrf(root);
+  }
+});
