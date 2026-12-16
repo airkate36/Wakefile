@@ -23,14 +23,67 @@ export interface LockHandle {
   release: () => void;
 }
 
+/** Minimal fs surface used by the lock; injectable so TOCTOU races are testable. */
+export interface LockIo {
+  statSync(path: string): fs.Stats;
+  unlinkSync(path: string): void;
+}
+
+const defaultLockIo: LockIo = {
+  statSync: (p) => fs.statSync(p),
+  unlinkSync: (p) => fs.unlinkSync(p),
+};
+
+/** Two snapshots describe the same lock file instance (not a reclaimed-and-replaced one). */
+function sameLockSnapshot(a: fs.Stats, b: fs.Stats): boolean {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs
+  );
+}
+
+/**
+ * Reclaim a lock only if it is still the exact same stale file that was judged
+ * abandoned. Re-stat immediately before unlinking: between the first stat and
+ * the unlink another writer may have reclaimed the stale lock and created a
+ * fresh one. In that case mtime/ctime/size/ino differ (or it is no longer
+ * stale) and we must NOT unlink — leave the new owner's lock alone.
+ */
+export function reclaimStaleLock(
+  lockPath: string,
+  staleMs: number,
+  judgedStale: fs.Stats,
+  io: LockIo = defaultLockIo
+): boolean {
+  let current: fs.Stats;
+  try {
+    current = io.statSync(lockPath);
+  } catch {
+    return false; // already gone or unreadable — never unlink blindly
+  }
+  if (Date.now() - current.mtimeMs <= staleMs) return false;
+  if (!sameLockSnapshot(judgedStale, current)) return false;
+  try {
+    io.unlinkSync(lockPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Async single-writer lock: O_EXCL lock file holding pid + timestamp. Retries
  * with a jittered `setTimeout` (never blocks the event loop); mtime older than
- * `staleMs` is treated as abandoned and reclaimed.
+ * `staleMs` is treated as abandoned and reclaimed — but only after re-checking
+ * that the file is still the same stale snapshot (see `reclaimStaleLock`).
  */
 export async function acquireAsyncLock(
   lockPath: string,
-  opts: AcquireLockOptions
+  opts: AcquireLockOptions,
+  io: LockIo = defaultLockIo
 ): Promise<LockHandle> {
   const startedAt = Date.now();
   const deadline = startedAt + opts.timeoutMs;
@@ -42,31 +95,39 @@ export async function acquireAsyncLock(
       } finally {
         fs.closeSync(fd);
       }
+      // Snapshot our own lock so release() never unlinks a lock that was
+      // reclaimed (as stale) and replaced while we were writing.
+      let owned: fs.Stats | null = null;
+      try {
+        owned = io.statSync(lockPath);
+      } catch {
+        owned = null;
+      }
       return {
         path: lockPath,
         release: () => {
           try {
-            fs.unlinkSync(lockPath);
+            if (owned !== null) {
+              const current = io.statSync(lockPath);
+              if (!sameLockSnapshot(owned, current)) return; // not ours anymore
+            }
+            io.unlinkSync(lockPath);
           } catch {
             // already removed
           }
-        }
+        },
       };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      let stale = false;
+      let judged: fs.Stats;
       try {
-        stale = Date.now() - fs.statSync(lockPath).mtimeMs > opts.staleMs;
+        judged = io.statSync(lockPath);
       } catch {
         await asyncSleep(1);
         continue; // lock vanished between attempts
       }
-      if (stale) {
-        try {
-          fs.unlinkSync(lockPath);
-        } catch {
-          // another writer removed it first
-        }
+      if (Date.now() - judged.mtimeMs > opts.staleMs) {
+        reclaimStaleLock(lockPath, opts.staleMs, judged, io);
         await asyncSleep(0);
         continue;
       }

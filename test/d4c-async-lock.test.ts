@@ -10,6 +10,7 @@ import {
   acceptDefinitionProposal,
   rejectDefinitionProposal,
 } from "../src/definition-proposal.js";
+import { acquireAsyncLock, reclaimStaleLock, type LockIo } from "../src/util/async-lock.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TMP_ROOT = path.join(REPO_ROOT, "tests", ".tmp");
@@ -129,4 +130,79 @@ test("proposal write lock: async acquisition; accept awaits the definition lock 
   await Promise.resolve().then(() => order.push("microtask"));
   await p1;
   assert.ok(order.includes("microtask"));
+});
+
+test("P2-3 stale reclaim TOCTOU: a fresh lock created between judging and unlinking is not deleted", async (t) => {
+  const dir = makeTmp(t);
+  const lock = path.join(dir, ".definition.lock");
+  // A crashed writer's stale lock.
+  fs.writeFileSync(lock, "999 2026-01-01T00:00:00.000Z\n", "utf8");
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(lock, old, old);
+
+  const unlinked: string[] = [];
+  let replaced = false;
+  // Real fs with an interleaving point: right after the first (stale) stat,
+  // another writer reclaims the stale lock and creates a fresh one.
+  const io: LockIo = {
+    statSync(p: string) {
+      const staleStats = fs.statSync(p);
+      if (!replaced) {
+        replaced = true;
+        fs.writeFileSync(p, "20202 2026-12-17T00:00:00.000Z\n", "utf8");
+        const now = new Date();
+        fs.utimesSync(p, now, now);
+      }
+      return staleStats;
+    },
+    unlinkSync(p: string) {
+      unlinked.push(p);
+      fs.unlinkSync(p);
+    },
+  };
+  // Acquire with a short timeout: the fresh foreign lock must survive our
+  // reclaim attempts, so acquisition times out rather than stealing it.
+  await assert.rejects(
+    () => acquireAsyncLock(lock, { timeoutMs: 120, staleMs: 15000, onTimeout: (p) => new Error("timeout " + p) }, io),
+    /timeout/
+  );
+  assert.deepEqual(unlinked, [], "no unlink attempted while only a fresh foreign lock exists");
+  assert.equal(fs.existsSync(lock), true);
+  assert.match(fs.readFileSync(lock, "utf8"), /^20202 /, "the other writer's fresh lock is intact");
+
+  // Direct unit check: reclaimStaleLock refuses when the current file is fresh or differs.
+  fs.writeFileSync(lock, "999 old\n", "utf8");
+  fs.utimesSync(lock, old, old);
+  const staleJudged = fs.statSync(lock);
+  fs.writeFileSync(lock, "20202 new\n", "utf8");
+  const freshNow = new Date();
+  fs.utimesSync(lock, freshNow, freshNow);
+  assert.equal(reclaimStaleLock(lock, 15000, staleJudged), false);
+  assert.equal(fs.existsSync(lock), true);
+  // And it does reclaim when the file is still the same stale snapshot.
+  fs.writeFileSync(lock, "999 old\n", "utf8");
+  fs.utimesSync(lock, old, old);
+  const judged2 = fs.statSync(lock);
+  assert.equal(reclaimStaleLock(lock, 15000, judged2), true);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test("P2-3 release guard: handle.release never unlinks a lock that was reclaimed and replaced by another writer", async (t) => {
+  const dir = makeTmp(t);
+  const lock = path.join(dir, ".definition.lock");
+  const handle = await acquireAsyncLock(lock, { timeoutMs: 500, staleMs: 15000, onTimeout: (p) => new Error("timeout " + p) });
+  assert.match(fs.readFileSync(lock, "utf8"), new RegExp(`^${process.pid} `));
+  // Another writer treated our lock as stale and replaced it with its own fresh lock.
+  fs.writeFileSync(lock, "424242 2026-12-17T00:00:00.000Z\n", "utf8");
+  const now = new Date();
+  fs.utimesSync(lock, now, now);
+  handle.release();
+  assert.equal(fs.existsSync(lock), true, "foreign replacement lock must not be removed by old owner's release");
+  assert.match(fs.readFileSync(lock, "utf8"), /^424242 /);
+  // Normal release still works for our own lock.
+  const h2dir = makeTmp(t);
+  const lock2 = path.join(h2dir, ".definition.lock");
+  const h2 = await acquireAsyncLock(lock2, { timeoutMs: 500, staleMs: 15000, onTimeout: (p) => new Error("timeout " + p) });
+  h2.release();
+  assert.equal(fs.existsSync(lock2), false);
 });
