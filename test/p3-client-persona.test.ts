@@ -905,6 +905,58 @@ test("d32 client: delete requires confirm; cancel keeps the pack, confirm calls 
   assert.equal(byClass(rt, "ai-idp-pack-row").some((r) => r.props["data-pack"] === "stern"), false, "deleted pack gone from list");
 });
 
+test("d32 client: with multiple custom packs, edit/delete controls target their own row", async () => {
+  const twoList = {
+    ...PACK_LIST,
+    packs: [
+      ...PACK_LIST.packs,
+      { slug: "gentle", name: "温和", description: "软一点", isDefault: false, readOnly: false, blockCount: 1, chars: 30, overBudget: false },
+    ],
+  };
+  const rpc = makeRpc((endpoint, payload) => {
+    if (endpoint === "state") return { ok: true, value: makeState([item("alpha", "远")]) };
+    if (endpoint === "listPersonaPacks") return { ok: true, value: twoList };
+    if (endpoint === "getPersonaPack") {
+      return {
+        ok: true,
+        value: {
+          slug: payload["personaPack"], name: payload["personaPack"], description: "", isDefault: false, readOnly: false,
+          blocks: [{ file: "00-main.md", text: "x" }], maxChars: 2000,
+        },
+      };
+    }
+    if (endpoint === "deletePersonaPack") {
+      return {
+        ok: true,
+        value: {
+          list: { ...twoList, packs: twoList.packs.filter((p) => p.slug !== payload["slug"]) },
+          state: makeState([item("alpha", "远")]),
+        },
+      };
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`);
+  });
+
+  const rt = await mountPicker(rpc);
+  await openManager(rt);
+  assert.equal(byClass(rt, "ai-idp-pack-edit").length, 2);
+  click(rt, byClass(rt, "ai-idp-pack-edit")[0], "edit first custom pack");
+  await settle(rt);
+  const editCalls = rpc.calls.filter((c) => c.endpoint === "getPersonaPack");
+  assert.deepEqual(plain(editCalls[editCalls.length - 1]!.payload), { sessionId: "s1", identityId: "alpha", personaPack: "stern" });
+
+  const rt2 = await mountPicker(rpc);
+  await openManager(rt2);
+  click(rt2, byClass(rt2, "ai-idp-pack-del")[0], "delete first custom pack");
+  await settle(rt2);
+  const confirm = byClass(rt2, "ai-idp-confirm")[0];
+  assert.equal(confirm?.props["data-pack-confirm"], "stern");
+  click(rt2, all(confirm, (el) => el.type === "button" && textOf(el).includes("确认删除"))[0], "confirm");
+  await settle(rt2);
+  const deleteCalls = rpc.calls.filter((c) => c.endpoint === "deletePersonaPack");
+  assert.equal((plain(deleteCalls[deleteCalls.length - 1]!.payload) as { slug?: string }).slug, "stern");
+});
+
 test("d32 client: creating a pack calls createPersonaPack with name/description/blocks (no slug field) and refreshes state + list", async () => {
   const rpc = managerRpc({
     write: (_e, payload) => ({

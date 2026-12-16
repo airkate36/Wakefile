@@ -2520,8 +2520,7 @@
                 var mgrPacks = (packMgr.list && packMgr.list.packs) || []
                 var mgrConfirm = packMgr.confirming
                 var mgrRows = []
-                for (var mpi = 0; mpi < mgrPacks.length; mpi++) {
-                  var p = mgrPacks[mpi]
+                mgrPacks.forEach(function (p) {
                   var ro = !!(p.readOnly || p.isDefault || p.slug === 'default')
                   var confirmingThis = !!(mgrConfirm && mgrConfirm.slug === p.slug)
                   mgrRows.push(h('div', { key: 'mgr-' + p.slug, className: 'ai-idp-item ai-idp-pack-row', 'data-pack': p.slug },
@@ -2548,7 +2547,7 @@
                       )
                     ))
                   }
-                }
+                })
                 mgrRows.push(h('button', {
                   key: 'mgr-new', type: 'button', role: 'menuitem', className: 'ai-idp-item ai-idp-new ai-idp-pack-new',
                   disabled: busy || sending, onClick: function () { openPackForm(null) },
