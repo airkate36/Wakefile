@@ -185,6 +185,8 @@
           if (code === 'DEFINITION_VERSION_NOT_FOUND') return '定义版本不存在'
           if (code === 'DEFINITION_INVALID' || code === 'DEFINITION_OVER_BUDGET' || code === 'SCHEMA_INVALID') return '定义未通过校验'
           if (code === 'IDENTITY_MISSING') return '这个身份已不存在'
+          if (code === 'DEFINITION_PROPOSAL_NOT_FOUND') return '提议不存在'
+          if (code === 'DEFINITION_PROPOSAL_INVALID') return '提议状态不可操作'
           if (code === 'INVALID_ARGS') return '请求未通过校验'
           return '身份不可用'
         }
@@ -210,6 +212,8 @@
           if (code === 'DEFINITION_VERSION_CONFLICT') return '定义已在别处改过，请关闭后重开当前表单'
           if (code === 'DEFINITION_VERSION_NOT_FOUND') return err && err.message ? String(err.message) : '要保存的定义版本已不存在，请关闭后重开当前表单。'
           if (code === 'IDENTITY_MISSING') return '该身份已被删除，无法保存定义；请关闭后重新打开。'
+          if (code === 'DEFINITION_PROPOSAL_NOT_FOUND') return '这条提议已不存在，请返回列表刷新。'
+          if (code === 'DEFINITION_PROPOSAL_INVALID') return err && err.message ? String(err.message) : '这条提议已被处理，无法重复操作。'
           if (code === 'DEFINITION_INVALID' || code === 'DEFINITION_OVER_BUDGET' || code === 'SCHEMA_INVALID') return err && err.message ? String(err.message) : '定义内容不合法，请检查后重试。'
           if (code === 'INVALID_ARGS') return err && err.message ? String(err.message) : '请求参数不合法，请检查后重试。'
           if (field === 'workspace') return '本工作区默认身份不可用，请改选其他身份或点「不启用」。'
@@ -758,6 +762,19 @@
           '.ai-idp-confirm-text{color:#f3c1c1;font-size:11px;line-height:1.5}',
           '.ai-idp-confirm .ai-idp-trail{justify-content:flex-end}',
           '.ai-idp-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
+          '.ai-idp-prop-open{display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:11px;text-align:left}',
+          '.ai-idp-prop-badge{display:inline-block;min-width:16px;padding:0 5px;margin-left:6px;border-radius:8px;background:#83ade9;color:#0a1420;font-size:9.5px;font-weight:600;line-height:16px;text-align:center}',
+          '.ai-idp-prop-list{display:flex;flex-direction:column;gap:6px;margin:8px 0 0;padding:0 8px;list-style:none}',
+          '.ai-idp-prop-row{display:block;width:100%;padding:8px 10px;border:1px solid rgba(157,181,205,.14);border-radius:8px;background:rgba(145,174,205,.03);color:#c9d6e2;font:inherit;font-size:11px;text-align:left}',
+          '.ai-idp-prop-row:hover:not(:disabled){background:rgba(145,174,205,.08)}',
+          '.ai-idp-prop-meta{display:flex;flex-wrap:wrap;gap:4px 10px;color:#7f93a6;font-size:9.5px;line-height:1.5}',
+          '.ai-idp-prop-reason{margin-top:3px;color:#a9b8c6;font-size:10.5px;line-height:1.5;word-break:break-word}',
+          '.ai-idp-prop-tag{padding:0 6px;border-radius:6px;border:1px solid rgba(231,123,123,.4);color:#f3c1c1;font-size:9px}',
+          '.ai-idp-prop-panes{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}',
+          '.ai-idp-prop-pane{min-width:0}.ai-idp-prop-pane-title{margin-bottom:4px;color:#91a2b2;font-size:10px}',
+          '.ai-idp-prop-text{margin:0;max-height:200px;overflow:auto;padding:7px 9px;border:1px solid rgba(157,181,205,.14);border-radius:7px;background:#0c151e;color:#e8eff6;font:inherit;font-size:10.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word}',
+          '.ai-idp-prop-section{margin-top:10px;font-size:10.5px;color:#a9b8c6;line-height:1.55;word-break:break-word}.ai-idp-prop-section ul{margin:4px 0 0;padding-left:16px}',
+          '.ai-idp-prop-ok{color:#8fe3a4}.ai-idp-prop-warn{color:#f0c987}',
           '@media (prefers-reduced-motion: reduce){.ai-idp-pop{animation:none}.ai-idp-chip,.ai-idp-item{transition:none}}',
         ].join('\n')
 
@@ -791,6 +808,12 @@
         // ------------------------------------------------------------------
         // RPC
         // ------------------------------------------------------------------
+        var EMPTY_PROP = { id: null, listStatus: 'idle', openCount: null, list: [], listError: null, detail: null, detailStatus: 'idle', detailError: null, note: '', confirming: null, busy: false, decideError: null, notice: '' }
+
+        function proposalTime(at) {
+          return typeof at === 'string' ? at.replace('T', ' ').slice(0, 16) : ''
+        }
+
         function rpcCall(rpc, endpoint, payload, signal) {
           if (!rpc || typeof rpc.call !== 'function') {
             return Promise.resolve({
@@ -878,6 +901,10 @@
           var deleteUi = deleteState[0], setDeleteUi = deleteState[1]
           var edit = editState[0]
           var setEdit = editState[1]
+          // D4b: pending definition proposals for the identity open in the editor.
+          var propState = useState(EMPTY_PROP)
+          var prop = propState[0]
+          var setProp = propState[1]
           // P4-D3.2: persona pack manager (list + form) state.
           var packMgrState = useState({ status: 'idle', list: null, error: null, notice: '', confirming: null })
           var packMgr = packMgrState[0]
@@ -1239,6 +1266,10 @@
           function goBack() {
             if (ui.view === 'anchorDetail') {
               closeAnchorDetail()
+            } else if (ui.view === 'proposalDetail') {
+              backToProposalList()
+            } else if (ui.view === 'proposals') {
+              backToEditFromProposals()
             } else if (ui.view === 'packform') {
               if (packForm.busy) return
               setUi(function (u) { return Object.assign({}, u, { view: 'packs' }) })
@@ -1406,6 +1437,126 @@
               error: it.definitionError || null,
             })
             setUi(function (u) { return Object.assign({}, u, { view: 'edit', formErr: null, saveError: null, busy: null, savedNotice: '', notice: '' }) })
+            setProp(Object.assign({}, EMPTY_PROP, { id: it.id }))
+            loadProposals(it.id, true)
+          }
+
+          // D4b: proposal list. quiet=true (opening the editor) never shows an
+          // error: the badge simply stays absent when the Host cannot list.
+          function loadProposals(identityId, quiet) {
+            if (!sessionId || !identityId) return
+            if (!quiet) setProp(function (p) { return p.id === identityId ? Object.assign({}, p, { listStatus: 'loading', listError: null }) : p })
+            rpcCall(rpc, 'listDefinitionProposals', { sessionId: sessionId, identityId: identityId }).then(function (res) {
+              if (!mountedRef.current) return
+              setProp(function (p) {
+                if (p.id !== identityId) return p
+                if (res && res.ok && res.value) {
+                  var list = Array.isArray(res.value.proposals) ? res.value.proposals : []
+                  return Object.assign({}, p, { listStatus: 'ready', list: list, openCount: typeof res.value.openCount === 'number' ? res.value.openCount : list.length, listError: null })
+                }
+                if (res && res.aborted) return p
+                return quiet ? Object.assign({}, p, { listStatus: 'idle' }) : Object.assign({}, p, { listStatus: 'error', listError: (res && res.error) || null })
+              })
+            })
+          }
+
+          function openProposals() {
+            if (ui.busy || sending || !edit.id) return
+            setProp(function (p) { return Object.assign({}, p, { detail: null, detailStatus: 'idle', detailError: null, note: '', confirming: null, decideError: null, notice: '' }) })
+            setUi(function (u) { return Object.assign({}, u, { view: 'proposals', formErr: null, saveError: null, busy: null }) })
+            loadProposals(edit.id, false)
+          }
+
+          function backToEditFromProposals() {
+            setUi(function (u) { return Object.assign({}, u, { view: 'edit', formErr: null, saveError: null, busy: null }) })
+          }
+
+          function openProposalDetail(proposalId) {
+            if (!sessionId || !edit.id || prop.busy) return
+            var id = edit.id
+            setProp(function (p) { return Object.assign({}, p, { detail: null, detailStatus: 'loading', detailError: null, note: '', confirming: null, decideError: null, notice: '' }) })
+            setUi(function (u) { return Object.assign({}, u, { view: 'proposalDetail', formErr: null, saveError: null, busy: null }) })
+            rpcCall(rpc, 'getDefinitionProposal', { sessionId: sessionId, identityId: id, proposalId: proposalId }).then(function (res) {
+              if (!mountedRef.current) return
+              setProp(function (p) {
+                if (p.id !== id) return p
+                if (res && res.ok && res.value) return Object.assign({}, p, { detail: res.value, detailStatus: 'ready', detailError: null })
+                if (res && res.aborted) return p
+                return Object.assign({}, p, { detail: null, detailStatus: 'error', detailError: (res && res.error) || null })
+              })
+            })
+          }
+
+          function backToProposalList() {
+            if (prop.busy) return
+            setProp(function (p) { return Object.assign({}, p, { detail: null, detailStatus: 'idle', detailError: null, note: '', confirming: null, decideError: null }) })
+            setUi(function (u) { return Object.assign({}, u, { view: 'proposals', formErr: null, saveError: null, busy: null }) })
+            if (edit.id) loadProposals(edit.id, false)
+          }
+
+          // First click only arms a confirmation; nothing is written until the
+          // explicit second click (decideProposal).
+          function armProposalDecision(action) {
+            if (prop.busy || !prop.detail) return
+            setProp(function (p) { return Object.assign({}, p, { confirming: action, decideError: null }) })
+          }
+
+          function disarmProposalDecision() {
+            if (prop.busy) return
+            setProp(function (p) { return Object.assign({}, p, { confirming: null, decideError: null }) })
+          }
+
+          function decideProposal() {
+            var action = prop.confirming
+            var d = prop.detail
+            if (!action || !d || !d.proposal || prop.busy || sending || !sessionId || !edit.id) return
+            if (action === 'accept' ? !d.canAccept : !d.canReject) return
+            var id = edit.id
+            var name = edit.name
+            var payload = { sessionId: sessionId, identityId: id, proposalId: d.proposal.id, action: action }
+            var note = String(prop.note || '').trim()
+            if (note) payload.note = note
+            setProp(function (p) { return Object.assign({}, p, { busy: true, decideError: null }) })
+            rpcCall(rpc, 'decideDefinitionProposal', payload).then(function (res) {
+              if (!mountedRef.current) return
+              if (res && res.ok) {
+                var v = res.value || {}
+                var notice
+                if (action === 'accept') {
+                  var newText = typeof v.currentDefinition === 'string' ? v.currentDefinition : d.proposal.text
+                  var newVersion = typeof v.currentVersion === 'number' ? v.currentVersion : edit.version + 1
+                  setSnap(function (prev) {
+                    var data0 = prev && prev.data
+                    if (!data0 || !data0.identities || !data0.identities.items) return prev
+                    var nextItems = data0.identities.items.map(function (it) {
+                      return it && it.id === id ? Object.assign({}, it, { definition: newText, definitionVersion: newVersion, definitionError: null }) : it
+                    })
+                    return Object.assign({}, prev, { data: Object.assign({}, data0, { identities: Object.assign({}, data0.identities, { items: nextItems }) }) })
+                  })
+                  setEdit(function (e0) { return e0.id === id ? Object.assign({}, e0, { definition: newText, version: newVersion, error: null }) : e0 })
+                  notice = '已接受提议并应用到「' + name + '」（v' + newVersion + '）'
+                  if (typeof v.warning === 'string' && v.warning) notice += '。' + v.warning
+                } else {
+                  notice = '已拒绝该提议，身份定义未改动'
+                }
+                setProp(function (p) { return p.id === id ? Object.assign({}, p, { busy: false, detail: null, detailStatus: 'idle', note: '', confirming: null, decideError: null, notice: notice }) : p })
+                setUi(function (u) { return Object.assign({}, u, { view: 'proposals', busy: null, formErr: null, saveError: null }) })
+                loadProposals(id, false)
+              } else if (res && !res.aborted) {
+                setProp(function (p) { return p.id === id ? Object.assign({}, p, { busy: false, decideError: res.error || null }) : p })
+                // The definition moved or the proposal was decided elsewhere: re-read it so the buttons reflect Host truth.
+                var code = res.error && res.error.code
+                if (code === 'DEFINITION_VERSION_CONFLICT' || code === 'DEFINITION_PROPOSAL_INVALID') {
+                  rpcCall(rpc, 'getDefinitionProposal', { sessionId: sessionId, identityId: id, proposalId: d.proposal.id }).then(function (r2) {
+                    if (!mountedRef.current || !r2 || !r2.ok || !r2.value) return
+                    setProp(function (p) { return p.id === id ? Object.assign({}, p, { detail: r2.value, confirming: null }) : p })
+                  })
+                  doFetch(false)
+                }
+              } else {
+                setProp(function (p) { return Object.assign({}, p, { busy: false }) })
+              }
+            })
           }
 
           function backToMainFromEdit() {
@@ -2723,6 +2874,20 @@
                   }),
                   h('span', { className: 'ai-idp-hint' }, '保存会新增定义版本（作者：用户）；若别处已改动需重新打开表单')
                 ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'ai-idp-btn ai-idp-prop-open',
+                    'data-action': 'proposals-open',
+                    disabled: ui.busy !== null || sending,
+                    onClick: openProposals,
+                  },
+                  h('span', {}, '待审提议'),
+                  prop.id === edit.id && typeof prop.openCount === 'number' && prop.openCount > 0
+                    ? h('span', { className: 'ai-idp-prop-badge', 'aria-label': prop.openCount + ' 条待审' }, String(prop.openCount))
+                    : null
+                ),
                 ui.formErr
                   ? h('div', { className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(ui.formErr))
                   : null,
@@ -2767,6 +2932,155 @@
                   '删除身份…'
                 )
               )
+            } else if (ui.view === 'proposals') {
+              header = h(
+                'header',
+                { className: 'ai-idp-header' },
+                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回编辑身份定义', onClick: backToEditFromProposals }, h(Icon, { name: 'back', size: 14 })),
+                h(
+                  'div',
+                  { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '待审提议'),
+                  h('div', { className: 'ai-idp-subtitle' }, edit.name + ' · 当前 v' + edit.version)
+                )
+              )
+              var propBodyEls = []
+              if (prop.notice) propBodyEls.push(h('div', { key: 'notice', className: 'ai-idp-note-ok', role: 'status', 'aria-live': 'polite' }, prop.notice))
+              if (prop.listStatus === 'loading' && !prop.list.length) {
+                propBodyEls.push(h('div', { key: 'loading', className: 'ai-idp-loading', role: 'status' }, '正在读取待审提议…'))
+              } else if (prop.listStatus === 'error') {
+                propBodyEls.push(h('div', { key: 'err', className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(prop.listError)))
+              } else if (!prop.list.length) {
+                propBodyEls.push(h('div', { key: 'empty', className: 'ai-idp-loading', 'data-state': 'proposals-empty' }, '暂无待审提议'))
+              } else {
+                propBodyEls.push(
+                  h(
+                    'ul',
+                    { key: 'list', className: 'ai-idp-prop-list' },
+                    prop.list.map(function (pr) {
+                      return h(
+                        'li',
+                        { key: pr.id },
+                        h(
+                          'button',
+                          { type: 'button', className: 'ai-idp-prop-row', 'data-proposal': pr.id, onClick: function () { openProposalDetail(pr.id) } },
+                          h(
+                            'div',
+                            { className: 'ai-idp-prop-meta' },
+                            h('span', {}, proposalTime(pr.at)),
+                            h('span', {}, '提议者：' + (pr.author || '未知')),
+                            h('span', {}, '基于 v' + pr.baseVersion),
+                            pr.expired ? h('span', { className: 'ai-idp-prop-tag' }, '已过期') : null
+                          ),
+                          h('div', { className: 'ai-idp-prop-reason' }, pr.reason || '（未写理由）')
+                        )
+                      )
+                    })
+                  )
+                )
+              }
+              body = h('div', { className: 'ai-idp-form' }, propBodyEls)
+              footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '提议只有你接受后才会写入新定义版本；拒绝不会改动定义。'))
+            } else if (ui.view === 'proposalDetail') {
+              var pd = prop.detail
+              var pp = pd && pd.proposal ? pd.proposal : null
+              header = h(
+                'header',
+                { className: 'ai-idp-header' },
+                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回待审提议列表', disabled: prop.busy, onClick: backToProposalList }, h(Icon, { name: 'back', size: 14 })),
+                h(
+                  'div',
+                  { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '审阅提议'),
+                  h('div', { className: 'ai-idp-subtitle' }, edit.name + (pp ? ' · 基于 v' + pp.baseVersion + ' · 当前 v' + pd.currentVersion : ''))
+                )
+              )
+              var pdEls = []
+              if (prop.detailStatus === 'loading') {
+                pdEls.push(h('div', { key: 'loading', className: 'ai-idp-loading', role: 'status' }, '正在读取提议…'))
+              } else if (prop.detailStatus === 'error' || !pp) {
+                pdEls.push(h('div', { key: 'err', className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(prop.detailError || { code: 'DEFINITION_PROPOSAL_NOT_FOUND' })))
+              } else {
+                var pdEvidence = Array.isArray(pp.evidence) ? pp.evidence : []
+                pdEls.push(
+                  h(
+                    'div',
+                    { key: 'panes', className: 'ai-idp-prop-panes' },
+                    h('div', { className: 'ai-idp-prop-pane', 'data-pane': 'current' }, h('div', { className: 'ai-idp-prop-pane-title' }, '当前定义 v' + pd.currentVersion), h('pre', { className: 'ai-idp-prop-text' }, pd.currentDefinition || '（空）')),
+                    h('div', { className: 'ai-idp-prop-pane', 'data-pane': 'proposal' }, h('div', { className: 'ai-idp-prop-pane-title' }, '提议的新定义'), h('pre', { className: 'ai-idp-prop-text' }, pp.text || '（空）'))
+                  )
+                )
+                pdEls.push(h('div', { key: 'meta', className: 'ai-idp-prop-section' }, '提议者：' + (pp.author || '未知') + '（自称，未验证） · ' + proposalTime(pp.at)))
+                pdEls.push(h('div', { key: 'reason', className: 'ai-idp-prop-section', 'data-section': 'reason' }, '理由：' + (pp.reason || '（未写理由）')))
+                pdEls.push(
+                  h(
+                    'div',
+                    { key: 'evidence', className: 'ai-idp-prop-section', 'data-section': 'evidence' },
+                    '证据：' + (pdEvidence.length ? '' : '无'),
+                    pdEvidence.length
+                      ? h(
+                          'ul',
+                          {},
+                          pdEvidence.map(function (ev, i) {
+                            return h(
+                              'li',
+                              { key: i },
+                              h('span', { className: ev.verified ? 'ai-idp-prop-ok' : 'ai-idp-prop-warn' }, ev.verified ? '已核实' : '未核实'),
+                              '：' + (ev.quote || '') + (ev.ref ? '（' + ev.ref + '）' : '')
+                            )
+                          })
+                        )
+                      : null
+                  )
+                )
+                if (pd.blockedReason) pdEls.push(h('div', { key: 'blocked', className: 'ai-idp-formerr', role: 'status', 'data-state': 'proposal-blocked' }, pd.blockedReason))
+                if (pd.canAccept || pd.canReject) {
+                  pdEls.push(
+                    h(
+                      'label',
+                      { key: 'note', className: 'ai-idp-field' },
+                      h('span', { className: 'ai-idp-field-label' }, h('span', {}, '处理备注'), h('span', {}, '可选')),
+                      h('textarea', {
+                        className: 'ai-idp-textarea',
+                        name: 'proposal-note',
+                        rows: 2,
+                        autoComplete: 'off',
+                        value: prop.note,
+                        disabled: prop.busy,
+                        onChange: function (e) { var v = e.target.value; setProp(function (p0) { return Object.assign({}, p0, { note: v }) }) },
+                      })
+                    )
+                  )
+                }
+                if (prop.confirming) {
+                  pdEls.push(
+                    h(
+                      'div',
+                      { key: 'confirm', className: 'ai-idp-confirm', role: 'alertdialog', 'data-confirm': prop.confirming },
+                      h('div', { className: 'ai-idp-confirm-text' }, prop.confirming === 'accept' ? '确认接受？将写入「' + edit.name + '」的新定义版本（v' + (pd.currentVersion + 1) + '，作者：用户）。' : '确认拒绝？该提议将标记为已拒绝，身份定义不会改动。'),
+                      h(
+                        'div',
+                        { className: 'ai-idp-trail' },
+                        h('button', { type: 'button', className: 'ai-idp-btn', 'data-action': 'proposal-confirm-cancel', disabled: prop.busy, onClick: disarmProposalDecision }, '取消'),
+                        h('button', { type: 'button', className: 'ai-idp-btn ai-idp-btn-primary', 'data-action': 'proposal-confirm-yes', disabled: prop.busy || sending, onClick: decideProposal }, prop.busy ? '处理中…' : prop.confirming === 'accept' ? '确认接受' : '确认拒绝')
+                      )
+                    )
+                  )
+                }
+                if (prop.decideError) pdEls.push(h('div', { key: 'decide-err', className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(prop.decideError)))
+                if (!prop.confirming && (pd.canAccept || pd.canReject)) {
+                  pdEls.push(
+                    h(
+                      'div',
+                      { key: 'actions', className: 'ai-idp-actions' },
+                      h('button', { type: 'button', className: 'ai-idp-btn', 'data-action': 'proposal-reject', disabled: prop.busy || !pd.canReject, onClick: function () { armProposalDecision('reject') } }, '拒绝'),
+                      h('button', { type: 'button', className: 'ai-idp-btn ai-idp-btn-primary', 'data-action': 'proposal-accept', disabled: prop.busy || sending || !pd.canAccept, onClick: function () { armProposalDecision('accept') } }, '接受并应用')
+                    )
+                  )
+                }
+              }
+              body = h('div', { className: 'ai-idp-form' }, pdEls)
+              footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '接受会新增一个定义版本；取消或返回不会写入任何内容。'))
             } else if (ui.view === 'deleteIdentity') {
               var delPreview = deleteUi.preview
               var delReasons = delPreview && Array.isArray(delPreview.reasons) ? delPreview.reasons : []

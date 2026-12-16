@@ -224,7 +224,7 @@ test("package manifest declares the web client module and ships it", () => {
       bundle?: { patch?: string };
     };
   };
-  assert.equal(pkg.version, "0.5.1");
+  assert.equal(pkg.version, "0.6.0");
   assert.equal(pkg.exports["./client"], "./client/client.js");
   assert.ok(fs.existsSync(fileURLToPath(new URL("../../client/client.js", import.meta.url))));
   assert.ok(pkg.files.includes("client"), "client/ must be in the npm files whitelist");

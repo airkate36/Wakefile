@@ -31,7 +31,14 @@ import {
   writeInitialDefinitionHistory,
   type DefinitionAuthor,
 } from "../definition.js";
-import { isValidSlug } from "../identity.js";
+import {
+  acceptDefinitionProposal,
+  getDefinitionProposal,
+  listDefinitionProposals,
+  rejectDefinitionProposal,
+  type ProposalView,
+} from "../definition-proposal.js";
+import { isValidSlug, loadIdentity } from "../identity.js";
 import { loadPersona } from "../persona.js";
 import {
   PERSONA_PACK_LIMITS,
@@ -81,6 +88,9 @@ export const RPC_ENDPOINTS = [
   "select",
   "createIdentity",
   "setDefinition",
+  "listDefinitionProposals",
+  "getDefinitionProposal",
+  "decideDefinitionProposal",
   "switchPersona",
   "listPersonaPacks",
   "getPersonaPack",
@@ -239,6 +249,27 @@ function requireExpectVersion(value: unknown): number {
   return value;
 }
 
+function requireProposalId(value: unknown): string {
+  if (typeof value !== "string" || value.trim() === "" || value.length > 128) {
+    throw invalidArgs("proposalId must be a non-empty string of at most 128 characters.");
+  }
+  if (/[/\\\0]/.test(value)) throw invalidArgs("proposalId must not contain path separators.");
+  return value;
+}
+
+function optionalBoolean(value: unknown, field: string): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value !== "boolean") throw invalidArgs(`${field} must be a boolean when provided.`);
+  return value;
+}
+
+function optionalNote(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw invalidArgs("note must be a string when provided.");
+  if (value.length > 2000) throw invalidArgs("note must be at most 2000 characters.");
+  return value;
+}
+
 function optionalReason(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") throw invalidArgs("reason must be a string when provided.");
@@ -296,6 +327,63 @@ export interface ClientIdentity {
   definitionError: { code: string; message: string } | null;
   /** P4-D3a: persona pack summaries ({slug,name,description,isDefault}) for this identity. */
   persona_packs: { slug: string; name: string; description: string; isDefault: boolean }[];
+}
+
+/** D4b: one evidence quote of a definition proposal; `verified` is store-assigned and never client-writable. */
+export interface ClientProposalEvidence {
+  quote: string;
+  ref: string | null;
+  source: string | null;
+  at: string | null;
+  verified: boolean;
+}
+
+/** D4b: read-side proposal DTO (camelCase). `expired` is derived on every read. */
+export interface ClientDefinitionProposal {
+  id: string;
+  at: string;
+  author: DefinitionAuthor;
+  baseVersion: number;
+  text: string;
+  reason: string | null;
+  evidence: ClientProposalEvidence[];
+  status: "open" | "accepted" | "rejected";
+  decidedBy: "user";
+  decidedAt: string | null;
+  note: string | null;
+  appliedVersion: number | null;
+  expired: boolean;
+}
+
+export interface ClientDefinitionProposalList {
+  identityId: string;
+  currentVersion: number;
+  /** Open proposals (expired included), regardless of `all`. */
+  openCount: number;
+  proposals: ClientDefinitionProposal[];
+}
+
+export interface ClientDefinitionProposalDetail {
+  identityId: string;
+  currentVersion: number;
+  currentDefinition: string;
+  proposal: ClientDefinitionProposal;
+  canAccept: boolean;
+  canReject: boolean;
+  /** Fixed, path-free explanation when accept/reject is unavailable; null otherwise. */
+  blockedReason: string | null;
+}
+
+export interface ClientDefinitionProposalDecision {
+  identityId: string;
+  action: "accept" | "reject";
+  proposal: ClientDefinitionProposal;
+  currentVersion: number;
+  currentDefinition: string;
+  /** True when accept only reconciled a crash-interrupted apply (setDefinition was not called again). */
+  reconciled: boolean;
+  overSoftLimit: boolean;
+  warning: string | null;
 }
 
 /** Successful `setDefinition` result: the freshly written definition and its version. */
@@ -797,6 +885,9 @@ export class IdentityRpcService {
       if (endpoint === "anchorDetail") return await this.handleAnchorDetail(payload, signal);
       if (endpoint === "identityDeletePreview") return await this.handleIdentityDeletePreview(payload, signal);
       if (endpoint === "deleteIdentity") return await this.handleDeleteIdentity(payload, signal);
+      if (endpoint === "listDefinitionProposals") return await this.handleListDefinitionProposals(payload, signal);
+      if (endpoint === "getDefinitionProposal") return await this.handleGetDefinitionProposal(payload, signal);
+      if (endpoint === "decideDefinitionProposal") return await this.handleDecideDefinitionProposal(payload, signal);
       return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
@@ -1912,6 +2003,150 @@ export class IdentityRpcService {
       warning,
     });
   }
+
+  // -------------------------------------------------------------------------
+  // D4b: definition proposals (list / get / decide)
+  // -------------------------------------------------------------------------
+
+  /** Shared session + identity gate for the proposal endpoints; never accepts a path. */
+  private proposalTarget(payload: Record<string, unknown>, signal: AbortSignal): { identityId: string; dir: string } {
+    const sessionId = requireSessionId(payload);
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    let agent: unknown;
+    try {
+      agent = this.getAgent(sessionId);
+    } catch {
+      agent = undefined;
+    }
+    if (agent === undefined || agent === null) {
+      throw invalidArgs(`Unknown session: ${sessionId}`);
+    }
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    const { identitiesDir } = this.dirs();
+    return { identityId, dir: path.join(identitiesDir, identityId) };
+  }
+
+  private async handleListDefinitionProposals(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientDefinitionProposalList>> {
+    assertOnlyKeys(payload, ["sessionId", "identityId", "all"], "listDefinitionProposals payload");
+    const all = optionalBoolean(payload["all"], "all");
+    const { identityId, dir } = this.proposalTarget(payload, signal);
+    const full = listDefinitionProposals(dir, { all: true });
+    const open = full.proposals.filter((p) => p.status === "open");
+    return this.ok({
+      identityId,
+      currentVersion: full.current_version,
+      openCount: open.length,
+      proposals: (all ? full.proposals : open).map(toClientProposal),
+    });
+  }
+
+  private async handleGetDefinitionProposal(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientDefinitionProposalDetail>> {
+    assertOnlyKeys(payload, ["sessionId", "identityId", "proposalId"], "getDefinitionProposal payload");
+    const proposalId = requireProposalId(payload["proposalId"]);
+    const { identityId, dir } = this.proposalTarget(payload, signal);
+    const view = getDefinitionProposal(dir, proposalId);
+    const info = describeDefinition(dir, loadIdentity(dir));
+    return this.ok({
+      identityId,
+      currentVersion: info.version,
+      currentDefinition: info.definition,
+      proposal: toClientProposal(view),
+      ...proposalDecidability(view),
+    });
+  }
+
+  /**
+   * User-only decision. Delegates to D4a accept/reject (version conflict,
+   * expired, crash reconciliation); decided_by is always "user". There is no
+   * agent tool or automatic caller for this endpoint.
+   */
+  private async handleDecideDefinitionProposal(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientDefinitionProposalDecision>> {
+    assertOnlyKeys(
+      payload,
+      ["sessionId", "identityId", "proposalId", "action", "note"],
+      "decideDefinitionProposal payload"
+    );
+    const proposalId = requireProposalId(payload["proposalId"]);
+    const action = payload["action"];
+    if (action !== "accept" && action !== "reject") {
+      throw invalidArgs('action must be "accept" or "reject".');
+    }
+    const note = optionalNote(payload["note"]);
+    const { identityId, dir } = this.proposalTarget(payload, signal);
+    const opts = note !== undefined ? { note } : {};
+    let view: ProposalView;
+    let reconciled = false;
+    if (action === "accept") {
+      const res = acceptDefinitionProposal(dir, proposalId, opts);
+      view = res.proposal;
+      reconciled = res.reconciled;
+    } else {
+      view = rejectDefinitionProposal(dir, proposalId, opts).proposal;
+    }
+    const info = describeDefinition(dir, loadIdentity(dir));
+    const warning = action === "accept" ? definitionSoftLimitWarning(info.definition) : null;
+    if (warning) this.warn(warning);
+    return this.ok({
+      identityId,
+      action,
+      proposal: toClientProposal(view),
+      currentVersion: info.version,
+      currentDefinition: info.definition,
+      reconciled,
+      overSoftLimit: action === "accept" && isDefinitionOverSoftLimit(info.definition),
+      warning,
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// D4b proposal DTO helpers
+// ---------------------------------------------------------------------------
+
+function toClientProposal(p: ProposalView): ClientDefinitionProposal {
+  return {
+    id: p.id,
+    at: p.at,
+    author: p.author,
+    baseVersion: p.base_version,
+    text: p.text,
+    reason: p.reason ?? null,
+    evidence: p.evidence.map((e) => ({
+      quote: e.quote,
+      ref: e.ref ?? null,
+      source: e.source ?? null,
+      at: e.at ?? null,
+      verified: e.verified === true,
+    })),
+    status: p.status,
+    decidedBy: p.decided_by,
+    decidedAt: p.decided_at ?? null,
+    note: p.note ?? null,
+    appliedVersion: p.applied_version ?? null,
+    expired: p.expired,
+  };
+}
+
+function proposalDecidability(
+  p: ProposalView
+): Pick<ClientDefinitionProposalDetail, "canAccept" | "canReject" | "blockedReason"> {
+  if (p.status === "accepted") return { canAccept: false, canReject: false, blockedReason: "该提议已被接受。" };
+  if (p.status === "rejected") return { canAccept: false, canReject: false, blockedReason: "该提议已被拒绝。" };
+  if (p.expired) {
+    return { canAccept: false, canReject: true, blockedReason: "定义已变化，请重新提议；此提议只能拒绝。" };
+  }
+  return { canAccept: true, canReject: true, blockedReason: null };
 }
 
 // ---------------------------------------------------------------------------
