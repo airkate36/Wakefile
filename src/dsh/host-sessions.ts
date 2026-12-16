@@ -13,6 +13,7 @@
 export interface HostSessionQueryLike {
   listSessions?(signal?: AbortSignal): Promise<unknown> | unknown;
   readTitleSnapshots?(ids: string[], signal?: AbortSignal): Promise<unknown> | unknown;
+  readSession?(sessionId: string, signal?: AbortSignal): Promise<unknown> | unknown;
 }
 
 export interface HostWorkspaceControllerLike {
@@ -35,7 +36,111 @@ export interface HostSessionSnapshot {
   archived: Set<string> | null;
   /** Internal DSH sessions (delegations) that must not appear as user conversations. */
   subagentIds: Set<string>;
+  /** sessionId -> deterministic one-line gist (first real user input + last assistant text). */
+  gists: Map<string, string>;
   warnings: string[];
+}
+
+/** One extracted conversation trunk line (a truncated excerpt for the detail view). */
+export interface HostSessionTrunk {
+  /** "user" | "assistant" — who produced the text. */
+  role: "user" | "assistant";
+  text: string;
+}
+
+/** Deterministic extraction from a session log: gist plus detail-view trunks. */
+export interface HostSessionGist {
+  /** ≤ ~100 chars: `用户问：…；最后：…`, or null when nothing usable was found. */
+  gist: string | null;
+  /** Up to 4 excerpts: first real user input, last 1-3 user inputs, last assistant text. */
+  trunks: HostSessionTrunk[];
+}
+
+const MAX_GIST_CHARS = 100;
+const MAX_TRUNK_CHARS = 220;
+const MAX_TRUNKS = 4;
+
+/** Join the text blocks of a DSH message `content` array into one trimmed string. */
+function contentText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const block of content) {
+    if (!isRecord(block)) continue;
+    if (block["type"] === "text" && typeof block["text"] === "string") {
+      const t = block["text"].trim();
+      if (t !== "") parts.push(t);
+    }
+  }
+  return parts.join(" ").trim();
+}
+
+function clip(text: string, max: number): string {
+  const t = text.trim();
+  return t.length <= max ? t : `${t.slice(0, max - 1)}…`;
+}
+
+function toTrunk(role: "user" | "assistant", text: string): HostSessionTrunk | null {
+  const t = text.trim();
+  if (t === "") return null;
+  return { role, text: clip(t, MAX_TRUNK_CHARS) };
+}
+
+/**
+ * Deterministic (no LLM) gist from a DSH session event list:
+ *  - 起因 = the first real user input (`user/message` with `source.kind === "user"`).
+ *  - 结果 = the last assistant text (`assistant/message`).
+ * Injected inputs (wake / memory / reminders / relays) carry other `source.kind`
+ * values or a `form` and are skipped. Never throws.
+ */
+export function extractGistFromEvents(events: unknown): HostSessionGist {
+  const out: HostSessionGist = { gist: null, trunks: [] };
+  if (!Array.isArray(events)) return out;
+  let firstUser: string | null = null;
+  const userTexts: string[] = [];
+  let lastAssistant: string | null = null;
+  for (const raw of events) {
+    if (!isRecord(raw)) continue;
+    const type = raw["type"];
+    const data = raw["data"];
+    if (type === "user/message" && isRecord(data)) {
+      const source = data["source"];
+      if (!isRecord(source) || source["kind"] !== "user") continue;
+      const text = contentText(data["content"]);
+      if (text === "") continue;
+      if (firstUser === null) firstUser = text;
+      userTexts.push(text);
+    } else if (type === "assistant/message" && isRecord(data)) {
+      const message = data["message"];
+      const text = isRecord(message) ? contentText(message["content"]) : "";
+      if (text !== "") lastAssistant = text;
+    }
+  }
+  // Detail-view trunks: first user input + last 1-3 user inputs + last assistant text.
+  const trunks: HostSessionTrunk[] = [];
+  if (firstUser !== null) {
+    const first = toTrunk("user", firstUser);
+    if (first) trunks.push(first);
+  }
+  const extraUsers = userTexts.slice(-3);
+  for (const t of extraUsers) {
+    if (t === firstUser) continue;
+    const trunk = toTrunk("user", t);
+    if (trunk) trunks.push(trunk);
+  }
+  if (lastAssistant !== null) {
+    const last = toTrunk("assistant", lastAssistant);
+    if (last) trunks.push(last);
+  }
+  if (trunks.length > MAX_TRUNKS) trunks.splice(MAX_TRUNKS);
+  out.trunks = trunks;
+  if (firstUser !== null || lastAssistant !== null) {
+    const parts: string[] = [];
+    if (firstUser !== null) parts.push(`用户问：${clip(firstUser, 56)}`);
+    if (lastAssistant !== null) parts.push(`最后：${clip(lastAssistant, 56)}`);
+    const raw = parts.join("；");
+    out.gist = raw.length <= MAX_GIST_CHARS ? raw : `${raw.slice(0, MAX_GIST_CHARS - 1)}…`;
+  }
+  return out;
 }
 
 export interface HostSessionsOptions {
@@ -163,6 +268,7 @@ export class HostSessionsAdapter {
       lastActive: new Map(),
       archived: archivedOverride ?? null,
       subagentIds: new Set(),
+      gists: new Map(),
       warnings: [],
     };
     const { sessionQuery, workspaceController } = this.services();
@@ -216,6 +322,24 @@ export class HostSessionsAdapter {
       }
     }
 
+    // Gists: deterministic extraction from each session's first real user input
+    // and last assistant text. Best-effort and bounded; failures degrade to
+    // `gist: null` on that row, never blocking titles/archived state.
+    if (sessionQuery && typeof sessionQuery.readSession === "function" && ids.length > 0) {
+      // v0.4.3 hotfix: read anchor sessions concurrently. Reading large session
+      // logs serially multiplied the 2.5s per-call timeout by the number of
+      // anchors and stalled every state/select/write RPC for ~10 seconds.
+      await Promise.all(ids.map(async (id) => {
+        try {
+          const raw = await withTimeout((s) => sessionQuery.readSession!(id, s), this.timeoutMs, signal);
+          const gist = extractGistFromEvents(isRecord(raw) ? raw["events"] : undefined);
+          if (gist.gist !== null) out.gists.set(id, gist.gist);
+        } catch (error) {
+          // per-session failure is not worth a warning per id; keep quiet.
+        }
+      }));
+    }
+
     // Archive set: workspaceController.follow() first (baseline) frame.
     if (archivedOverride === undefined || archivedOverride === null) {
       if (workspaceController && typeof workspaceController.follow === "function") {
@@ -254,6 +378,22 @@ export class HostSessionsAdapter {
       this.timeoutMs,
       signal
     );
+  }
+
+  /**
+   * Read one session's gist + detail trunks for the anchor detail view.
+   * Returns null when the Host cannot read sessions; throws nothing on content
+   * failure (empty gist is returned instead).
+   */
+  async gist(sessionId: string, signal: AbortSignal | undefined): Promise<HostSessionGist | null> {
+    const sessionQuery = this.services().sessionQuery;
+    if (!sessionQuery || typeof sessionQuery.readSession !== "function") return null;
+    try {
+      const raw = await withTimeout((s) => sessionQuery.readSession!(sessionId, s), this.timeoutMs, signal);
+      return extractGistFromEvents(isRecord(raw) ? raw["events"] : undefined);
+    } catch {
+      return null;
+    }
   }
 
   /** Archive `sessionId`; returns the complete archived-id set when reported. */

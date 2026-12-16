@@ -81,6 +81,8 @@
           if (!q) return true
           var title = String(a.title || '').toLowerCase()
           if (title.indexOf(q) !== -1) return true
+          var gist = String(a.gist || '').toLowerCase()
+          if (gist.indexOf(q) !== -1) return true
           var id = String(a.anchorId || '').toLowerCase()
           if (id === q) return true
           return q.length >= 4 && id.indexOf(q) === 0
@@ -385,6 +387,83 @@
         }
 
         // ------------------------------------------------------------------
+        // v0.4.3: cross-session catalog cache (module-scoped, keyed by the
+        // workspace directory path the Host reports in `state.workspace.path`).
+        // Populated on every successful state/select; seeds a brand-new blank
+        // session so its chip renders immediately instead of a gray placeholder.
+        // The seed is display-only: writes still go through the Host and are
+        // overwritten by the authoritative `state` result.
+        // ------------------------------------------------------------------
+        var catalogCache = { entries: {}, lastPath: null, lastAt: 0 }
+
+        function rememberCatalog(value) {
+          if (!value || !value.workspace) return
+          var ws = value.workspace
+          var path = ws && typeof ws.path === 'string' && ws.path ? ws.path : null
+          if (!path) return // older Host without the path field: nothing to key on
+          var now = typeof Date === 'function' ? Date.now() : 0
+          catalogCache.entries[path] = {
+            workspace: ws,
+            identities: value.identities || { items: [], invalid: [] },
+            at: now,
+          }
+          catalogCache.lastPath = path
+          catalogCache.lastAt = now
+        }
+
+            function wsKeyForSession(wsSnap, sessionId) {
+          if (!wsSnap || !Array.isArray(wsSnap.items) || !sessionId) return null
+          for (var i = 0; i < wsSnap.items.length; i++) {
+            var w = wsSnap.items[i]
+            if (w && Array.isArray(w.sessionIds) && w.sessionIds.indexOf(sessionId) >= 0 && typeof w.path === 'string' && w.path) {
+              return w.path
+            }
+          }
+          return null
+        }
+
+        // Build a provisional ClientState (workspace default only) for a
+        // brand-new session. Never fabricates a pending/locked selection.
+        function buildSeed(sessionId, entry) {
+          var ws = entry.workspace || {}
+          var ids = entry.identities || { items: [], invalid: [] }
+          var hasDefault = !!(ws.mapped && ws.identityId && ws.identityName && !ws.error)
+          var selection = {
+            source: hasDefault ? 'workspace' : 'none',
+            mode: hasDefault ? 'identity' : null,
+            identityId: hasDefault ? ws.identityId : null,
+            identityName: hasDefault ? ws.identityName : null,
+            anchorId: null,
+            anchorStatus: null,
+            lockSource: hasDefault ? 'workspace' : null,
+            locked: false,
+            boundAt: null,
+            selectedAt: null,
+            personaPack: 'default',
+            personaSwitches: [],
+            error: null,
+          }
+          return {
+            sessionId: sessionId,
+            selectable: true,
+            selection: selection,
+            workspace: ws,
+            overridesWorkspace: false,
+            emphasized: false,
+            identities: ids,
+            anchors: [],
+            anchorHost: { archiveSupported: false, archiveKnown: false, warnings: [] },
+          }
+        }
+
+        function seedForSession(sessionId, wsSnap) {
+            var path = wsKeyForSession(wsSnap, sessionId)
+          var entry = path && catalogCache.entries[path] ? catalogCache.entries[path] : null
+          if (!entry) return null
+          return buildSeed(sessionId, entry)
+        }
+
+        // ------------------------------------------------------------------
         // Icons
         // ------------------------------------------------------------------
         var ICONS = {
@@ -525,6 +604,19 @@
           '.ai-idp-anchor-more:focus-visible{outline:2px solid rgba(126,166,229,.6)}',
           '.ai-idp-anchor-menu{display:flex;flex-wrap:wrap;gap:6px;padding:4px 10px 8px 46px}',
           '.ai-idp-anchor-toast{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
+          '.ai-idp-anchor-gist{margin-top:5px;color:#9fb0bf;font-size:10px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}',
+          '.ai-idp-detail-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:4px 4px 6px}',
+          '.ai-idp-detail-title{flex:1;min-width:0;color:#e8eff6;font-size:12.5px;font-weight:600;line-height:1.4;word-break:break-word}',
+          '.ai-idp-detail-meta{display:flex;align-items:center;gap:6px;padding:0 4px 4px}',
+          '.ai-idp-detail-gist{margin:4px 4px 8px;padding:9px 11px;border:1px solid rgba(157,181,205,.14);border-left:3px solid rgba(126,166,229,.5);border-radius:8px;background:rgba(145,174,205,.05);color:#c6d4e0;font-size:11px;line-height:1.6;word-break:break-word}',
+          '.ai-idp-detail-trunks{display:flex;flex-direction:column;gap:7px;margin:2px 4px 8px}',
+          '.ai-idp-detail-trunk{display:flex;gap:8px;align-items:flex-start;padding:7px 9px;border-radius:8px;background:rgba(145,174,205,.04)}',
+          '.ai-idp-detail-trunk-role{flex:0 0 auto;color:#8eacd0;font-size:9px;margin-top:2px}',
+          '.ai-idp-detail-trunk-user .ai-idp-detail-trunk-role{color:#9fc7b8}',
+          '.ai-idp-detail-trunk-text{flex:1;min-width:0;color:#b9c7d3;font-size:10.5px;line-height:1.55;word-break:break-word}',
+          '.ai-idp-detail-confirm{display:flex;align-items:center;gap:8px;margin:10px 4px 2px;padding:10px 11px;border:1px solid rgba(157,181,205,.16);border-radius:8px;color:#c6d4e0;font-size:11px;cursor:pointer}',
+          '.ai-idp-detail-confirm input{margin:0}',
+          '.ai-idp-detail .ai-idp-detail-head{margin-top:8px}',
           '.ai-idp-form{padding:2px 15px 14px;margin:0}',
           '.ai-idp-field{display:block;margin-top:11px}',
           '.ai-idp-field-label{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;color:#91a2b2;font-size:10.5px}',
@@ -542,6 +634,11 @@
           '.ai-idp-btn:disabled{opacity:.5}',
           '.ai-idp-btn-primary{border-color:#7da9e8;background:#83ade9;color:#0a1420;font-weight:600}',
           '.ai-idp-btn-primary:hover:not(:disabled){background:#9abbef;color:#0a1420}',
+          '.ai-idp-btn-danger{border-color:rgba(231,123,123,.5);background:rgba(190,80,80,.22);color:#f3c1c1}',
+          '.ai-idp-btn-danger:hover:not(:disabled){background:rgba(190,80,80,.34);color:#fadada}',
+          '.ai-idp-confirm{margin:2px 12px 8px;padding:10px 11px;border:1px solid rgba(231,123,123,.34);border-radius:10px;background:rgba(190,80,80,.1);display:flex;flex-direction:column;gap:8px}',
+          '.ai-idp-confirm-text{color:#f3c1c1;font-size:11px;line-height:1.5}',
+          '.ai-idp-confirm .ai-idp-trail{justify-content:flex-end}',
           '.ai-idp-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
           '@media (prefers-reduced-motion: reduce){.ai-idp-pop{animation:none}.ai-idp-chip,.ai-idp-item{transition:none}}',
         ].join('\n')
@@ -661,14 +758,15 @@
           var edit = editState[0]
           var setEdit = editState[1]
           // P4-D3.2: persona pack manager (list + form) state.
-          var packMgrState = useState({ status: 'idle', list: null, error: null, notice: '' })
+          var packMgrState = useState({ status: 'idle', list: null, error: null, notice: '', confirming: null })
           var packMgr = packMgrState[0]
           var setPackMgr = packMgrState[1]
           var packFormState = useState({ mode: 'create', slug: '', name: '', description: '', blocks: [{ file: '00-main.md', text: '' }], error: null, busy: false, loading: false })
           var packForm = packFormState[0]
           var setPackForm = packFormState[1]
           // v0.4.2: 接续旧对话列表 UI state (search / archived filter / row menu / toast).
-          var anchorUiState = useState({ query: '', includeArchived: false, menuFor: null, busyId: null, error: null, toast: null })
+          // v0.4.3: detail = anchor detail view {anchorId,status,data,error}; detailChecked = the explicit confirm checkbox.
+          var anchorUiState = useState({ query: '', includeArchived: false, menuFor: null, busyId: null, error: null, toast: null, detail: null, detailChecked: false })
           var anchorState = anchorUiState[0]
           var setAnchorState = anchorUiState[1]
 
@@ -702,6 +800,8 @@
           } catch (ignoredWs) {
             wsSnap = undefined
           }
+          var wsSnapRef = useRef(wsSnap)
+          wsSnapRef.current = wsSnap
 
           useEffect(
             function () {
@@ -731,11 +831,14 @@
               var ac = typeof AbortController === 'function' ? new AbortController() : null
               abortRef.current = ac
               if (showLoading) {
-                setSnap(function (prev) { return { status: 'loading', data: prev.data, error: null } })
+                var seed = seedForSession(sessionId, wsSnapRef.current)
+                if (seed) setSnap({ status: 'ready', data: seed, error: null })
+                else setSnap(function (prev) { return { status: 'loading', data: prev.data, error: null } })
               }
               return rpcCall(rpc, 'state', { sessionId: sessionId }, ac ? ac.signal : undefined).then(function (res) {
                 if (!mountedRef.current || mySeq !== seqRef.current) return res
                 if (res.ok) {
+                  rememberCatalog(res.value)
                   setSnap({ status: 'ready', data: res.value, error: null })
                 } else if (!res.aborted) {
                   setSnap(function (prev) { return { status: 'error', data: prev.data, error: res.error } })
@@ -759,11 +862,13 @@
           // Refetch silently when the workspace snapshot changes while mounted.
           useEffect(
             function () {
+              if (!sessionId) return
+              var seed = seedForSession(sessionId, wsSnap)
+              if (seed) setSnap(function (prev) { return prev.status === 'loading' ? { status: 'ready', data: seed, error: null } : prev })
               if (firstWsRef.current) {
                 firstWsRef.current = false
                 return
               }
-              if (!sessionId) return
               doFetch(false)
             },
             [wsSnap, sessionId, doFetch]
@@ -916,6 +1021,7 @@
           }
 
           function applyNewState(value, successText) {
+            rememberCatalog(value)
             setSnap({ status: 'ready', data: value, error: null })
             var stillBad = !!(value && value.selection && value.selection.error)
             var locked = !!(value && value.selection && value.selection.locked)
@@ -988,7 +1094,9 @@
           }
 
           function goBack() {
-            if (ui.view === 'packform') {
+            if (ui.view === 'anchorDetail') {
+              closeAnchorDetail()
+            } else if (ui.view === 'packform') {
               if (packForm.busy) return
               setUi(function (u) { return Object.assign({}, u, { view: 'packs' }) })
             } else if (ui.view === 'packs') {
@@ -1005,11 +1113,40 @@
           function loadPackList(notice) {
             var id = mgrIdentityId()
             if (!id) return
-            setPackMgr(function (m) { return { status: 'loading', list: m.list, error: null, notice: notice || '' } })
+            setPackMgr(function (m) { return { status: 'loading', list: m.list, error: null, notice: notice || '', confirming: null } })
             rpcCall(rpc, 'listPersonaPacks', { sessionId: sessionId, identityId: id }).then(function (res) {
               if (!mountedRef.current) return
-              if (res.ok) setPackMgr({ status: 'ready', list: res.value, error: null, notice: notice || '' })
-              else if (!res.aborted) setPackMgr(function (m) { return { status: 'error', list: m.list, error: res.error, notice: '' } })
+              if (res.ok) setPackMgr({ status: 'ready', list: res.value, error: null, notice: notice || '', confirming: null })
+              else if (!res.aborted) setPackMgr(function (m) { return { status: 'error', list: m.list, error: res.error, notice: '', confirming: null } })
+            })
+          }
+
+          // P4-D3.4: two-step delete confirm (button -> inline confirm), then Host RPC.
+          function confirmDeletePack(slug, name) {
+            if (busy || sending) return
+            setPackMgr(function (m) { return Object.assign({}, m, { confirming: { slug: slug, name: name, busy: false, error: null } }) })
+          }
+
+          function cancelDeletePack() {
+            setPackMgr(function (m) { return Object.assign({}, m, { confirming: null }) })
+          }
+
+          function doDeletePack(slug) {
+            if (busy || sending) return
+            var id = mgrIdentityId()
+            if (!id) return
+            setPackMgr(function (m) { return Object.assign({}, m, { confirming: { slug: slug, name: m.confirming && m.confirming.name, busy: true, error: null } }) })
+            rpcCall(rpc, 'deletePersonaPack', { sessionId: sessionId, identityId: id, slug: slug }).then(function (res) {
+              if (!mountedRef.current) return
+              if (res.ok) {
+                var v = res.value || {}
+                if (v.state) setSnap({ status: 'ready', data: v.state, error: null })
+                setPackMgr({ status: 'ready', list: v.list || null, error: null, notice: '已删除人格包', confirming: null })
+              } else if (!res.aborted) {
+                setPackMgr(function (m) { return Object.assign({}, m, { confirming: { slug: slug, name: m.confirming && m.confirming.name, busy: false, error: res.error } }) })
+              } else {
+                setPackMgr(function (m) { return Object.assign({}, m, { confirming: null }) })
+              }
             })
           }
 
@@ -1082,18 +1219,17 @@
             if (packForm.busy || packForm.loading || sending) return
             var id = mgrIdentityId()
             if (!id) return
+            var isEdit = packForm.mode === 'edit'
             var payload = {
               sessionId: sessionId,
               identityId: id,
-              slug: String(packForm.slug || '').trim(),
               name: String(packForm.name || '').trim(),
-              description: String(packForm.description || ''),
+              description: String(packForm.description || '').trim(),
               blocks: packForm.blocks.map(function (b) { return { file: String(b.file || '').trim(), text: String(b.text || '') } }),
             }
-            if (!payload.slug) { setPackForm(function (f) { return Object.assign({}, f, { error: { code: 'INVALID_ARGS', message: '请填写 slug（小写字母、数字、连字符）' } }) }); return }
+            if (isEdit) payload.slug = String(packForm.slug || '').trim()
             if (!payload.name) { setPackForm(function (f) { return Object.assign({}, f, { error: { code: 'INVALID_ARGS', message: '请填写人格包名称' } }) }); return }
             setPackForm(function (f) { return Object.assign({}, f, { busy: true, error: null }) })
-            var isEdit = packForm.mode === 'edit'
             var call = isEdit
               ? rpcCall(rpc, 'updatePersonaPack', payload)
               : rpcCall(rpc, 'createPersonaPack', payload)
@@ -1230,7 +1366,11 @@
 
           // v0.4.2: anchor list body (search, group, archive filter, row menu).
           function setAnchorUi(patch) {
-            setAnchorState(function (s) { return Object.assign({}, s, patch) })
+            if (typeof patch === 'function') {
+              setAnchorState(patch)
+            } else {
+              setAnchorState(function (s) { return Object.assign({}, s, patch) })
+            }
           }
 
           function copyAnchorId(anchorId) {
@@ -1264,6 +1404,46 @@
             })
           }
 
+          // v0.4.3: clicking a row no longer selects immediately — it opens the
+          // detail view. Selecting requires the explicit checkbox + save.
+          function openAnchorDetail(anchorId) {
+            if (ui.busy || sending || !sessionId) return
+            retryRef.current = null
+            setUi(function (u) { return Object.assign({}, u, { view: 'anchorDetail', saveError: null, formErr: null, savedNotice: '' }) })
+            setAnchorUi({ detail: { anchorId: anchorId, status: 'loading', data: null, error: null }, detailChecked: false, error: null })
+            rpcCall(rpc, 'anchorDetail', { sessionId: sessionId, anchorId: anchorId }).then(function (res) {
+              if (!mountedRef.current) return
+              if (res.ok) {
+                setAnchorUi(function (s) {
+                  return s.detail && s.detail.anchorId === anchorId
+                    ? Object.assign({}, s, { detail: { anchorId: anchorId, status: 'ready', data: res.value, error: null } })
+                    : s
+                })
+              } else if (!res.aborted) {
+                setAnchorUi(function (s) {
+                  return s.detail && s.detail.anchorId === anchorId
+                    ? Object.assign({}, s, { detail: { anchorId: anchorId, status: 'error', data: null, error: res.error } })
+                    : s
+                })
+              }
+            })
+          }
+
+          function closeAnchorDetail() {
+            setAnchorUi({ detail: null, detailChecked: false, error: null })
+            setUi(function (u) { return Object.assign({}, u, { view: 'anchor', saveError: null }) })
+          }
+
+          function confirmAnchorDetail() {
+            var d = anchorState.detail
+            if (!d || d.status !== 'ready' || !d.data) return
+            if (!anchorState.detailChecked) {
+              setAnchorUi({ error: { code: 'INVALID_ARGS', message: '请先勾选“接续这条对话”再保存。' } })
+              return
+            }
+            selectChoice({ mode: 'identity', identityId: d.data.identityId, anchorId: d.data.anchorId }, '已接续旧对话的身份：' + (d.data.identityName || d.data.identityId))
+          }
+
           function renderAnchorBody(data, busy) {
             var anchors = data.anchors || []
             var host = data.anchorHost || { archiveSupported: false, archiveKnown: false, warnings: [] }
@@ -1277,7 +1457,7 @@
                 type: 'search',
                 autoComplete: 'off',
                 spellCheck: 'false',
-                placeholder: '搜索标题，或输入会话 ID 前缀（≥4 位）',
+                placeholder: '搜索标题 / 内容，或输入会话 ID 前缀（≥4 位）',
                 'aria-label': '搜索旧对话',
                 value: anchorState.query,
                 onChange: function (e) { setAnchorUi({ query: e && e.target ? String(e.target.value) : '' }) },
@@ -1344,7 +1524,7 @@
                       onClick: stale
                         ? undefined
                         : function () {
-                            selectChoice({ mode: 'identity', identityId: a.identityId, anchorId: a.anchorId }, '已接续旧对话的身份：' + name)
+                            openAnchorDetail(a.anchorId)
                           },
                     },
                     h('span', { className: 'ai-idp-avatar', 'aria-hidden': 'true' }, firstChar(name)),
@@ -1357,6 +1537,7 @@
                         h('span', { className: 'ai-idp-item-title ai-idp-anchor-title' }, title),
                         a.lastActive || a.time ? h('time', { className: 'ai-idp-anchor-time', dateTime: a.lastActive || a.time }, formatTime(a.lastActive || a.time)) : null
                       ),
+                      a.gist ? h('span', { className: 'ai-idp-anchor-gist' }, String(a.gist)) : null,
                       h(
                         'span',
                         { className: 'ai-idp-anchor-meta' },
@@ -1943,9 +2124,13 @@
                 body = h(AlertBlock, { error: packMgr.error, allowRetry: true, busy: busy, onRetry: function () { loadPackList('') } })
               } else {
                 var mgrPacks = (packMgr.list && packMgr.list.packs) || []
-                var mgrRows = mgrPacks.map(function (p) {
+                var mgrConfirm = packMgr.confirming
+                var mgrRows = []
+                for (var mpi = 0; mpi < mgrPacks.length; mpi++) {
+                  var p = mgrPacks[mpi]
                   var ro = !!(p.readOnly || p.isDefault || p.slug === 'default')
-                  return h('div', { key: 'mgr-' + p.slug, className: 'ai-idp-item ai-idp-pack-row', 'data-pack': p.slug },
+                  var confirmingThis = !!(mgrConfirm && mgrConfirm.slug === p.slug)
+                  mgrRows.push(h('div', { key: 'mgr-' + p.slug, className: 'ai-idp-item ai-idp-pack-row', 'data-pack': p.slug },
                     h('span', { className: 'ai-idp-body' },
                       h('span', { className: 'ai-idp-line' },
                         h('span', { className: 'ai-idp-item-title' }, packDisplayName(p, p.slug)),
@@ -1955,10 +2140,21 @@
                       h('span', { className: 'ai-idp-desc' }, (p.description ? p.description + ' · ' : '') + (p.blockCount || 0) + ' 块 · ' + (p.chars || 0) + ' 字符')
                     ),
                     ro ? null : h('span', { className: 'ai-idp-trail' },
-                      h('button', { type: 'button', className: 'ai-idp-btn ai-idp-pack-edit', 'data-pack': p.slug, disabled: busy || sending, onClick: function () { openPackForm(p.slug) } }, '编辑')
+                      h('button', { type: 'button', className: 'ai-idp-btn ai-idp-pack-edit', 'data-pack': p.slug, disabled: busy || sending || confirmingThis, onClick: function () { openPackForm(p.slug) } }, '编辑'),
+                      h('button', { type: 'button', className: 'ai-idp-btn ai-idp-pack-del', 'data-pack': p.slug, disabled: busy || sending || confirmingThis, onClick: function () { confirmDeletePack(p.slug, p.name) } }, confirmingThis ? '删除中…' : '删除')
                     )
-                  )
-                })
+                  ))
+                  if (confirmingThis) {
+                    mgrRows.push(h('div', { key: 'mgr-confirm-' + p.slug, className: 'ai-idp-confirm', role: 'alertdialog', 'aria-label': '确认删除人格包', 'data-pack-confirm': p.slug },
+                      mgrConfirm.error ? h(AlertBlock, { error: mgrConfirm.error, allowRetry: false }) : null,
+                      h('span', { className: 'ai-idp-confirm-text' }, '确定删除人格包「' + packDisplayName(p, p.slug) + '」？删除后无法恢复。'),
+                      h('span', { className: 'ai-idp-trail' },
+                        h('button', { type: 'button', className: 'ai-idp-btn', disabled: mgrConfirm.busy, onClick: cancelDeletePack }, '取消'),
+                        h('button', { type: 'button', className: 'ai-idp-btn ai-idp-btn-danger', 'data-pack': p.slug, disabled: mgrConfirm.busy, onClick: function () { doDeletePack(p.slug) } }, mgrConfirm.busy ? '删除中…' : '确认删除')
+                      )
+                    ))
+                  }
+                }
                 mgrRows.push(h('button', {
                   key: 'mgr-new', type: 'button', role: 'menuitem', className: 'ai-idp-item ai-idp-new ai-idp-pack-new',
                   disabled: busy || sending, onClick: function () { openPackForm(null) },
@@ -1991,19 +2187,14 @@
                 ? h('div', { className: 'ai-idp-loading' }, '正在读取人格包…')
                 : h('form', { className: 'ai-idp-form ai-idp-packform', onSubmit: submitPackForm, noValidate: true },
                     h('label', { className: 'ai-idp-field' },
-                      h('span', { className: 'ai-idp-field-label' }, h('span', {}, 'Slug'), h('span', {}, pfEdit ? '不可修改' : '小写字母、数字、连字符')),
-                      h('input', { className: 'ai-idp-input', name: 'pack-slug', type: 'text', autoComplete: 'off', spellCheck: 'false', value: packForm.slug, readOnly: pfEdit, disabled: pfDis || pfEdit,
-                        onChange: function (e) { patchPackForm({ slug: e.target.value }) } })
+                      h('span', { className: 'ai-idp-field-label' }, h('span', {}, '用途备注'), h('span', {}, '可选 · 这类对话做什么用 / 什么场景用')),
+                      h('input', { className: 'ai-idp-input', name: 'pack-description', type: 'text', autoComplete: 'off', value: packForm.description, disabled: pfDis,
+                        onChange: function (e) { patchPackForm({ description: e.target.value }) } })
                     ),
                     h('label', { className: 'ai-idp-field' },
                       h('span', { className: 'ai-idp-field-label' }, h('span', {}, '名称'), h('span', {}, '必填')),
                       h('input', { className: 'ai-idp-input', name: 'pack-name', type: 'text', autoComplete: 'off', value: packForm.name, disabled: pfDis,
                         onChange: function (e) { patchPackForm({ name: e.target.value }) } })
-                    ),
-                    h('label', { className: 'ai-idp-field' },
-                      h('span', { className: 'ai-idp-field-label' }, h('span', {}, '描述'), h('span', {}, '可选')),
-                      h('input', { className: 'ai-idp-input', name: 'pack-description', type: 'text', autoComplete: 'off', value: packForm.description, disabled: pfDis,
-                        onChange: function (e) { patchPackForm({ description: e.target.value }) } })
                     ),
                     packForm.blocks.map(function (b, i) {
                       return h('div', { key: 'blk-' + i, className: 'ai-idp-field ai-idp-block', 'data-block': String(i) },
@@ -2065,6 +2256,75 @@
                 { className: 'ai-idp-footer' },
                 h(Icon, { name: 'info', size: 12 }),
                 h('span', {}, '新会话只继承身份并保存 anchor_id；不会复制旧聊天记录。按锚点过滤记忆需 provider 另行支持。')
+              )
+            } else if (ui.view === 'anchorDetail') {
+              var det = anchorState.detail
+              var detData = det && det.data
+              var detTitle = detData ? (detData.title || detData.label || detData.shortId || detData.anchorId) : ''
+              var detName = detData ? (detData.identityName || detData.identityId || '未知身份') : ''
+              header = h(
+                'header',
+                { className: 'ai-idp-header' },
+                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回旧对话列表', onClick: goBack }, h(Icon, { name: 'back', size: 14 })),
+                h('div', { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '接续旧对话'),
+                  h('div', { className: 'ai-idp-subtitle' }, detName)
+                )
+              )
+              var detEls = []
+              if (det && det.status === 'loading') {
+                detEls.push(h('div', { key: 'det-loading', className: 'ai-idp-loading' }, '正在读取对话摘要…'))
+              } else if (det && det.status === 'error') {
+                detEls.push(h(AlertBlock, { key: 'det-error', error: det.error, allowRetry: true, busy: false, onRetry: function () { openAnchorDetail(det.anchorId) } }))
+              } else if (detData) {
+                if (anchorState.error) detEls.push(h(AlertBlock, { key: 'det-local-err', error: anchorState.error, allowRetry: false }))
+                detEls.push(h('div', { key: 'det-head', className: 'ai-idp-detail-head' },
+                  h('div', { className: 'ai-idp-detail-title' }, detTitle),
+                  detData.time || detData.lastActive
+                    ? h('time', { className: 'ai-idp-anchor-time', dateTime: detData.lastActive || detData.time }, formatTime(detData.lastActive || detData.time))
+                    : null
+                ))
+                detEls.push(h('div', { key: 'det-meta', className: 'ai-idp-detail-meta' },
+                  h('span', { className: 'ai-idp-tag' }, detName),
+                  detData.archived === true ? h('span', { className: 'ai-idp-tag' }, '已归档') : null,
+                  detData.status === 'stale' ? h('span', { className: 'ai-idp-tag is-warn' }, '锚点不可用') : null
+                ))
+                if (detData.gist) detEls.push(h('div', { key: 'det-gist', className: 'ai-idp-detail-gist' }, String(detData.gist)))
+                if (Array.isArray(detData.trunks) && detData.trunks.length) {
+                  var trunkEls = detData.trunks.map(function (tr, ti) {
+                    return h('div', { key: 'det-trunk-' + ti, className: 'ai-idp-detail-trunk ai-idp-detail-trunk-' + tr.role },
+                      h('span', { className: 'ai-idp-detail-trunk-role' }, tr.role === 'user' ? '用户' : (detName || '助手')),
+                      h('span', { className: 'ai-idp-detail-trunk-text' }, String(tr.text))
+                    )
+                  })
+                  detEls.push(h('div', { key: 'det-trunks', className: 'ai-idp-detail-trunks' }, trunkEls))
+                }
+                var detSucc = anchorSuccessorText(detData)
+                if (detSucc) detEls.push(h('div', { key: 'det-succ', className: 'ai-idp-anchor-reason' }, detSucc))
+                if (detData.status !== 'stale') {
+                  detEls.push(h('label', { key: 'det-confirm', className: 'ai-idp-detail-confirm' },
+                    h('input', {
+                      type: 'checkbox',
+                      name: 'anchor-detail-confirm',
+                      checked: !!anchorState.detailChecked,
+                      onChange: function (e) { setAnchorUi({ detailChecked: !!(e && e.target && e.target.checked), error: null }) },
+                    }),
+                    h('span', {}, '接续这条对话（继承「' + detName + '」的身份）')
+                  ))
+                }
+              }
+              body = h('div', { className: 'ai-idp-menu ai-idp-detail', role: 'group', 'aria-label': '旧对话详情' }, detEls)
+              footer = h(
+                'footer',
+                { className: 'ai-idp-footer' },
+                detData && detData.status !== 'stale'
+                  ? h('button', {
+                      type: 'button',
+                      className: 'ai-idp-btn ai-idp-btn-primary',
+                      disabled: ui.busy === 'save' || !anchorState.detailChecked,
+                      onClick: confirmAnchorDetail,
+                    }, ui.busy === 'save' ? '保存中…' : '保存并接续')
+                  : h('span', {}, '这条旧对话的锚点已不可用，无法接续。')
               )
             } else if (ui.view === 'create') {
               // create view
@@ -2576,8 +2836,8 @@
             enumerable: false,
             configurable: false,
             writable: false,
-            value: {
-              deriveChip: deriveChip,
+          value: {
+            deriveChip: deriveChip,
               errorTitle: errorTitle,
               errorDetail: errorDetail,
               formatTime: formatTime,
@@ -2585,7 +2845,12 @@
               computePos: computePos,
               workspaceBadge: workspaceBadge,
               defaultDescription: defaultDescription,
-              currentChecked: currentChecked,
+            currentChecked: currentChecked,
+            rememberCatalog: rememberCatalog,
+            catalogCache: catalogCache,
+                wsKeyForSession: wsKeyForSession,
+            buildSeed: buildSeed,
+            seedForSession: seedForSession,
               buildAnchorModel: buildAnchorModel,
               anchorMatches: anchorMatches,
               anchorSuccessorText: anchorSuccessorText,

@@ -5,6 +5,8 @@ import path from "node:path";
 import {
   PERSONA_PACK_LIMITS,
   createPersonaPack,
+  deletePersonaPack,
+  generatePackSlug,
   getPersonaPackDetail,
   updatePersonaPack,
   validatePersonaPackWriteInput,
@@ -123,7 +125,6 @@ test("D3.2 create: 拒绝 default/坏 slug/路径穿越/重名；失败零改动
     reject({ ...GOOD, slug: "Bad_Slug" }, "INVALID_ARGS");
     reject({ ...GOOD, slug: "../evil" }, "INVALID_ARGS");
     reject({ ...GOOD, slug: "a/b" }, "INVALID_ARGS");
-    reject({ ...GOOD, slug: "" }, "INVALID_ARGS");
     reject({ ...GOOD }, "PERSONA_PACK_EXISTS");
     reject({ ...GOOD, slug: "x", name: "  " }, "INVALID_ARGS");
     reject({ ...GOOD, slug: "x", blocks: [] }, "INVALID_ARGS");
@@ -377,8 +378,10 @@ test("D3.2 RPC_ENDPOINTS 列表含新端点且旧端点保留", () => {
     "getPersonaPack",
     "createPersonaPack",
     "updatePersonaPack",
+    "deletePersonaPack",
     "archiveAnchor",
     "unarchiveAnchor",
+    "anchorDetail",
   ]);
 });
 
@@ -529,6 +532,128 @@ test("D3.2 RPC: 旁侧坏包导致 list 校验失败时，create/update 在写�
     );
     assert.equal(created.code, "SCHEMA_INVALID");
     assert.deepEqual(snapshot(path.join(fx.identitiesDir, "alpha")), before, "create failure must not leave victim on disk");
+  } finally {
+    rmrf(fx.root);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// v0.4.3 / P4-D3.3: slug 是内部机器标识（create 省略时自动生成）
+// ---------------------------------------------------------------------------
+
+test("D3.3 generatePackSlug: 名称派生 ASCII、中文兜底、冲突加后缀、永不 default", () => {
+  assert.equal(generatePackSlug("Code Review", new Set()), "code-review");
+  assert.equal(generatePackSlug("A b  C", new Set()), "a-b-c");
+  assert.equal(generatePackSlug("远", new Set()).length > 0, true);
+  const fallback = generatePackSlug("远", new Set());
+  assert.match(fallback, /^pack-[0-9a-f]{8}$/);
+  // collision gets a numeric suffix, still avoids default
+  const taken = new Set(["code-review", "default"]);
+  const s = generatePackSlug("Code Review", taken);
+  assert.notEqual(s, "code-review");
+  assert.notEqual(s, "default");
+  assert.match(s, /^code-review-\d+$/);
+  assert.ok(!taken.has(s));
+});
+
+test("D3.3 create: 省略 slug 自动生成，名称可中文；update 仍需 slug", () => {
+  const { root, dir } = mkIdentity();
+  try {
+    const p1 = createPersonaPack(dir, IDENTITY, { name: "简洁", description: "短句", blocks: GOOD.blocks });
+    assert.match(p1.slug, /^pack-[0-9a-f]{8}$/);
+    assert.equal(p1.name, "简洁");
+    assert.equal(loadPersonaPack(dir, IDENTITY, p1.slug).slug, p1.slug);
+    // 同名再建不冲突（生成不同 slug）
+    const p2 = createPersonaPack(dir, IDENTITY, { name: "简洁", blocks: GOOD.blocks });
+    assert.notEqual(p2.slug, p1.slug);
+    // update 没有 slug 定位 -> 拒绝
+    assert.throws(() => updatePersonaPack(dir, IDENTITY, { name: "改名", blocks: GOOD.blocks }), /slug/);
+    // 显式 ASCII 名称派生 slug
+    const p3 = createPersonaPack(dir, IDENTITY, { name: "Code Review", blocks: GOOD.blocks });
+    assert.equal(p3.slug, "code-review");
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("D3.3 RPC create: 无 slug 时返回实际生成的 slug，state 可见", async () => {
+  const fx = fixture();
+  try {
+    const created = mustOk(
+      await call<{ pack: { slug: string; name: string }; list: { packs: Array<{ slug: string }> } }>(
+        fx,
+        "createPersonaPack",
+        { sessionId: "s1", name: "简洁", description: "用途备注", blocks: GOOD.blocks }
+      )
+    );
+    assert.match(created.pack.slug, /^pack-[0-9a-f]{8}$/);
+    assert.equal(created.pack.name, "简洁");
+    assert.ok(created.list.packs.some((p) => p.slug === created.pack.slug));
+  } finally {
+    rmrf(fx.root);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// v0.4.3 / P4-D3.4: 删除自定义包（引用保护 + default 不可删）
+// ---------------------------------------------------------------------------
+
+test("D3.4 delete: 删自定义包、default/坏 slug/不存在/symlink 拒绝、引用保护", () => {
+  const { root, dir } = mkIdentity();
+  const stateDir = path.join(root, "state");
+  try {
+    createPersonaPack(dir, IDENTITY, GOOD);
+    // 默认不可删
+    assert.throws(() => deletePersonaPack(stateDir, dir, IDENTITY, "default"), (e: unknown) => {
+      assert.ok(isAgentIdentityError(e), String(e));
+      assert.equal(e.code, "PERSONA_PACK_IN_USE");
+      return true;
+    });
+    // 坏 slug / 不存在
+    assert.throws(() => deletePersonaPack(stateDir, dir, IDENTITY, "../x"), /slug/);
+    assert.throws(() => deletePersonaPack(stateDir, dir, IDENTITY, "ghost"), (e: unknown) => {
+      assert.ok(isAgentIdentityError(e), String(e));
+      assert.equal(e.code, "PERSONA_PACK_NOT_FOUND");
+      return true;
+    });
+    // 引用保护：sessions 下锁引用 concise
+    writeDirFile(stateDir, "sessions/abc.json", JSON.stringify({ session_id: "s1", persona_pack: "concise" }));
+    assert.throws(() => deletePersonaPack(stateDir, dir, IDENTITY, "concise"), (e: unknown) => {
+      assert.ok(isAgentIdentityError(e), String(e));
+      assert.equal(e.code, "PERSONA_PACK_IN_USE");
+      assert.match(e.message, /1 个会话/);
+      return true;
+    });
+    // 解除引用后可删
+    writeDirFile(stateDir, "sessions/abc.json", JSON.stringify({ session_id: "s1", persona_pack: "default" }));
+    deletePersonaPack(stateDir, dir, IDENTITY, "concise");
+    assert.ok(!fs.existsSync(path.join(dir, "persona-packs", "concise")));
+    assert.deepEqual(listPersonaPacks(dir, IDENTITY).map((p) => p.slug), ["default"]);
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("D3.4 RPC delete: 全链路 + 引用中拒绝 + 跨身份隔离", async () => {
+  const fx = fixture();
+  try {
+    mustOk(await call(fx, "createPersonaPack", RPC_GOOD));
+    // 选中 concise（写 pending，引用保护应生效）
+    mustOk(await call(fx, "select", { sessionId: "s1", choice: { mode: "identity", identityId: "alpha", personaPack: "concise" } }));
+    const locked = mustFail(await call(fx, "deletePersonaPack", { sessionId: "s1", slug: "concise" }));
+    assert.equal(locked.code, "PERSONA_PACK_IN_USE");
+    // default 不可删
+    assert.equal(mustFail(await call(fx, "deletePersonaPack", { sessionId: "s1", slug: "default" })).code, "PERSONA_PACK_IN_USE");
+    // 重新选中 default 解除引用后可删，list 刷新、state 回到 default
+    mustOk(await call(fx, "select", { sessionId: "s1", choice: { mode: "identity", identityId: "alpha", personaPack: "default" } }));
+    const del = mustOk(await call<{ list: { packs: Array<{ slug: string }> }; state: ClientState }>(
+      fx, "deletePersonaPack", { sessionId: "s1", slug: "concise" }
+    ));
+    assert.deepEqual(del.list.packs.map((p) => p.slug), ["default"]);
+    assert.equal(del.state.selection.personaPack, "default");
+    assert.ok(!fs.existsSync(path.join(fx.identitiesDir, "alpha", "persona-packs", "concise")));
+    // 跨身份：slug 不在本身份 -> NOT_FOUND
+    assert.equal(mustFail(await call(fx, "deletePersonaPack", { sessionId: "s1", slug: "ghost" })).code, "PERSONA_PACK_NOT_FOUND");
   } finally {
     rmrf(fx.root);
   }

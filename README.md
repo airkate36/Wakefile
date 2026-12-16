@@ -368,6 +368,15 @@ Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host �
 - **新增 Host RPC**（共 11 个端点）：`archiveAnchor` / `unarchiveAnchor {sessionId, anchorId}`，成功返回刷新后的 state；`anchorId` 必须在当前锁集合内且不能是本会话，错误码 `INVALID_ARGS` / `ANCHOR_UNAVAILABLE` / `ARCHIVE_UNAVAILABLE`（宿主无归档服务）/ `ARCHIVE_FAILED`。`state.anchors[]` 新增 `archived`（true/false/**null=未知**）、`lastActive`、`successors[]`，并新增 `state.anchorHost {archiveSupported, archiveKnown, warnings}`。
 - **Host 读取与降级**（`src/dsh/host-sessions.ts`）：标题读 `sessionQuery.readTitleSnapshots`，活动时间读标题更新时间 / `listSessions().header.createdAt`，归档集合读 `workspaceController.follow()` 首帧 baseline；每次调用都带 AbortSignal 与 2.5 秒超时。任一服务缺失或失败时 state 照常返回：标题为空、`archived = null`（**不当作未归档，也不当作已归档**）、活动时间回退到绑定时间，警告只含服务名与简短原因，不含路径或聊天内容。
 - 版本 `0.4.2`；单测见 `test/p4-d33-anchor-list.test.ts`。尚未做真机手工演示。
+
+### P4-D3.4：人格包管理补齐 + 接续旧对话浓缩主干 + 新会话即时候选（v0.4.3，2026-12-17）
+
+- **人格包用途备注与删除**：表单中的「用途备注」（`description`，可选）说明这类对话做什么用、什么场景用。新建人格包时可不填 slug，Host 从名称派生 ASCII slug，中文/空结果走稳定兜底，冲突自动加 `-2` 等后缀，且永不生成 `default`；更新仍必须给 slug。自定义人格包可删除：列表显示危险操作，点击后需二次确认（取消保留、确认后调 `deletePersonaPack` 并刷新 list/state）；`default`、非法 slug、不存在的包、symlink、仍被引用中的包均拒绝删除。
+- **接续旧对话**：Host 在读取锚点时确定性提取「浓缩主干」`gist`（首条真实用户输入 + 最后助手文本，跳过 agent-identity 注入/系统轮；≤100 字符），列表行显示 gist 并支持按 gist 子串搜索；点击行先进入详情，详情显示 gist 与最多 4 条截断摘录（≤220 字符/条，首条 + 最近用户输入 + 最后助手文本）。必须勾选「接续这条对话（继承「<名>」的身份）」后「保存并接续」才提交，不再点一下行就直接选中。新增 RPC `anchorDetail {sessionId, anchorId}`，与 archive 同一套校验（校验失败不凭空猜）。
+- **新会话即时候选**：Client 用内存 catalog 缓存最近一次 `state` 的身份/人格摘要，键为 Host 返回的 `state.workspace.path` 加工作区 `sessionIds` 归属校验；新建 alpha 会话在初次 `state` RPC 返回前即先用该工作区默认态渲染身份/人格选项，RPC 返回后再用权威 state 覆盖。路径只作本地内存缓存键，不放进任何 RPC 参数；未知会话、工作区或缓存过期均不会借用别人的数据。Host 的 `ClientWorkspaceDefault` 新增 `path` 字段；`state.workspace.path` 是唯一路径来源。
+- **RPC 端点**（`/agent-identity`，共 13 个）：在 v0.4.2 的 11 个之上新增 `deletePersonaPack`、`anchorDetail`。`state.anchors[]` 新增 `gist`；Host 无会话服务时 gist 为 `null` 而不是空串。Client 不发送路径/工作目录，工作区路径只来自 Host 的 state。
+- 版本 `0.4.3`；测试 `npm test`：**404 tests = 400 pass / 4 skip / 0 fail**（4 skip 为 Windows 符号链接权限受限的既有用例）。新增用例见 `test/p4-d32-pack-write.test.ts`、`test/p4-d33-anchor-list.test.ts`、`test/p3-client-persona.test.ts`；尚未做 v0.4.3 真机手工演示与独立验收。
+
 ## 安装 / 构建
 
 ```bash

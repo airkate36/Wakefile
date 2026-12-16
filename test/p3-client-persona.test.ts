@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
@@ -841,6 +841,7 @@ function managerRpc(opts: { write?: (endpoint: string, payload: Record<string, u
       return { ok: true, value: { slug: payload["personaPack"], name: "严厉", description: "说话更直接", isDefault: false, readOnly: false, blocks: [{ file: "00-main.md", text: "直接说" }, { file: "10-tone.md", text: "少客套" }], maxChars: 2000 } };
     }
     if (opts.write && (endpoint === "createPersonaPack" || endpoint === "updatePersonaPack")) return opts.write(endpoint, payload);
+    if (opts.write && endpoint === "deletePersonaPack") return opts.write(endpoint, payload);
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
 }
@@ -857,6 +858,8 @@ test("d32 client: manager lists packs, default is read-only without edit, custom
   assert.ok(textOf(rows[0]).includes("只读"));
   assert.equal(classesOf(rows[0], "ai-idp-pack-edit").length, 0, "default pack has no edit button");
   assert.equal(classesOf(rows[1], "ai-idp-pack-edit").length, 1);
+  assert.equal(classesOf(rows[0], "ai-idp-pack-del").length, 0, "default pack has no delete button");
+  assert.equal(classesOf(rows[1], "ai-idp-pack-del").length, 1, "custom pack has delete button");
   assert.ok(byClass(rt, "ai-idp-pack-new")[0], "new pack button");
   // Escape walks back one level, then closes.
   keyDown(rt, popover(rt.tree), "Escape");
@@ -867,12 +870,47 @@ test("d32 client: manager lists packs, default is read-only without edit, custom
   assert.equal(popover(rt.tree), null);
 });
 
-test("d32 client: creating a pack calls createPersonaPack with slug/name/description/blocks and refreshes state + list", async () => {
+test("d32 client: delete requires confirm; cancel keeps the pack, confirm calls deletePersonaPack and refreshes", async () => {
   const rpc = managerRpc({
     write: (_e, payload) => ({
       ok: true,
       value: {
-        pack: { slug: payload["slug"] },
+        list: { ...PACK_LIST, packs: PACK_LIST.packs.filter((p) => p.slug !== "stern") },
+        state: makeState([item("alpha", "远")]),
+      },
+    }),
+  });
+  const rt = await mountPicker(rpc);
+  await openManager(rt);
+  const confirmButtons = (): AnyEl[] => all(byClass(rt, "ai-idp-confirm")[0], (el) => el.type === "button");
+  click(rt, byClass(rt, "ai-idp-pack-del")[0], "delete stern");
+  await settle(rt);
+  assert.ok(byClass(rt, "ai-idp-confirm")[0], "inline confirm appears");
+  assert.equal(rpc.calls.filter((c) => c.endpoint === "deletePersonaPack").length, 0, "no delete before confirm");
+  // cancel keeps the pack
+  click(rt, confirmButtons().find((b) => textOf(b).includes("取消"))!, "cancel");
+  await settle(rt);
+  assert.equal(byClass(rt, "ai-idp-confirm").length, 0, "cancel dismisses confirm");
+  assert.equal(rpc.calls.filter((c) => c.endpoint === "deletePersonaPack").length, 0);
+  // reopen confirm, then confirm delete
+  click(rt, byClass(rt, "ai-idp-pack-del")[0], "delete stern again");
+  await settle(rt);
+  click(rt, confirmButtons().find((b) => textOf(b).includes("确认删除"))!, "confirm delete");
+  rt.render();
+  await settle(rt);
+  const dels = rpc.calls.filter((c) => c.endpoint === "deletePersonaPack");
+  assert.equal(dels.length, 1);
+  assert.deepEqual(plain(dels[0]!.payload), { sessionId: "s1", identityId: "alpha", slug: "stern" });
+  assert.ok(textOf(popover(rt.tree)).includes("已删除人格包"));
+  assert.equal(byClass(rt, "ai-idp-pack-row").some((r) => r.props["data-pack"] === "stern"), false, "deleted pack gone from list");
+});
+
+test("d32 client: creating a pack calls createPersonaPack with name/description/blocks (no slug field) and refreshes state + list", async () => {
+  const rpc = managerRpc({
+    write: (_e, payload) => ({
+      ok: true,
+      value: {
+        pack: { slug: "calm" },
         list: { ...PACK_LIST, packs: [...PACK_LIST.packs, { slug: "calm", name: "平静", description: "", isDefault: false, readOnly: false, blockCount: 1, chars: 3, overBudget: false }] },
         state: makeState([item("alpha", "远", [...PACKS_ALPHA, { slug: "calm", name: "平静", description: "", isDefault: false }])]),
       },
@@ -883,7 +921,10 @@ test("d32 client: creating a pack calls createPersonaPack with slug/name/descrip
   click(rt, byClass(rt, "ai-idp-pack-new")[0], "new pack");
   await settle(rt);
   assert.equal(popover(rt.tree)?.props["data-view"], "packform");
-  type(rt, "pack-slug", "calm");
+  // v0.4.3: 无 slug 输入栏，用途备注在前、名称必填
+  assert.equal(byName(rt, "pack-slug"), null, "no slug input");
+  assert.ok(byName(rt, "pack-description"), "用途备注 input present");
+  type(rt, "pack-description", "平静聊天");
   type(rt, "pack-name", "平静");
   type(rt, "block-text-0", "慢一点");
   click(rt, byClass(rt, "ai-idp-block-add")[0], "add block");
@@ -897,8 +938,9 @@ test("d32 client: creating a pack calls createPersonaPack with slug/name/descrip
   const calls = rpc.calls.filter((c) => c.endpoint === "createPersonaPack");
   assert.equal(calls.length, 1);
   const p = plain(calls[0]!.payload) as Record<string, unknown>;
-  assert.equal(p["slug"], "calm");
+  assert.equal("slug" in (p as object), false, "slug is internal, never sent on create");
   assert.equal(p["name"], "平静");
+  assert.equal(p["description"], "平静聊天");
   assert.equal(p["identityId"], "alpha");
   assert.equal(JSON.stringify(p["blocks"]), JSON.stringify([{ file: "00-main.md", text: "慢一点" }, { file: "02-block.md", text: "多停顿" }]));
   assert.equal(popover(rt.tree)?.props["data-view"], "packs", "returns to the list on success");
@@ -906,7 +948,7 @@ test("d32 client: creating a pack calls createPersonaPack with slug/name/descrip
   assert.ok(textOf(popover(rt.tree)).includes("已创建人格包"));
 });
 
-test("d32 client: editing loads blocks, slug is read-only, submit calls updatePersonaPack", async () => {
+test("d32 client: editing loads blocks and description, submit calls updatePersonaPack with slug", async () => {
   const rpc = managerRpc({ write: () => ({ ok: true, value: { pack: {}, list: PACK_LIST, state: makeState([item("alpha", "远")]) } }) });
   const rt = await mountPicker(rpc);
   await openManager(rt);
@@ -914,8 +956,9 @@ test("d32 client: editing loads blocks, slug is read-only, submit calls updatePe
   await settle(rt);
   const g = rpc.calls.filter((c) => c.endpoint === "getPersonaPack");
   assert.deepEqual(plain(g[0]!.payload), { sessionId: "s1", identityId: "alpha", personaPack: "stern" });
-  assert.equal(byName(rt, "pack-slug")?.props["readOnly"], true);
+  assert.equal(byName(rt, "pack-slug"), null, "no slug input in edit either");
   assert.equal(byName(rt, "pack-name")?.props["value"], "严厉");
+  assert.equal(byName(rt, "pack-description")?.props["value"], "说话更直接");
   assert.equal(byName(rt, "block-text-1")?.props["value"], "少客套");
   type(rt, "block-text-0", "改过");
   // reorder: move block 0 down
@@ -927,12 +970,12 @@ test("d32 client: editing loads blocks, slug is read-only, submit calls updatePe
   const u = rpc.calls.filter((c) => c.endpoint === "updatePersonaPack");
   assert.equal(u.length, 1);
   const p = plain(u[0]!.payload) as Record<string, unknown>;
-  assert.equal(p["slug"], "stern");
+  assert.equal(p["slug"], "stern", "update still locates the pack by slug");
   assert.equal(JSON.stringify(p["blocks"]), JSON.stringify([{ file: "10-tone.md", text: "少客套" }, { file: "00-main.md", text: "改过" }]));
   assert.ok(textOf(popover(rt.tree)).includes("已保存人格包"));
 });
 
-test("d32 client: a failed save keeps every input and shows the error; empty slug is refused locally", async () => {
+test("d32 client: a failed save keeps every input and shows the error; empty name is refused locally", async () => {
   const rpc = managerRpc({ write: () => ({ ok: false, error: { code: "INVALID_ARGS", message: "blocks[0].file 不合法" } }) });
   const rt = await mountPicker(rpc);
   await openManager(rt);
@@ -941,9 +984,8 @@ test("d32 client: a failed save keeps every input and shows the error; empty slu
   const form = (): AnyEl => all(popover(rt.tree), (el) => el.type === "form")[0]!;
   form().props["onSubmit"]({ preventDefault() {} });
   rt.render();
-  assert.equal(rpc.calls.filter((c) => c.endpoint === "createPersonaPack").length, 0, "empty slug never reaches the Host");
+  assert.equal(rpc.calls.filter((c) => c.endpoint === "createPersonaPack").length, 0, "empty name never reaches the Host");
   assert.ok(byClass(rt, "ai-idp-formerr").length === 1);
-  type(rt, "pack-slug", "bad");
   type(rt, "pack-name", "坏");
   type(rt, "block-text-0", "内容保留");
   form().props["onSubmit"]({ preventDefault() {} });
@@ -951,9 +993,81 @@ test("d32 client: a failed save keeps every input and shows the error; empty slu
   await settle(rt);
   assert.equal(rpc.calls.filter((c) => c.endpoint === "createPersonaPack").length, 1);
   assert.equal(popover(rt.tree)?.props["data-view"], "packform", "stays on the form");
-  assert.equal(byName(rt, "pack-slug")?.props["value"], "bad");
+  assert.equal(byName(rt, "pack-name")?.props["value"], "坏");
   assert.equal(byName(rt, "block-text-0")?.props["value"], "内容保留");
   assert.ok(textOf(byClass(rt, "ai-idp-formerr")[0]).includes("不合法"));
+});
+
+test("d33 client: clicking an anchor row opens the detail view (no select) and only save-with-checkbox submits", async () => {
+  const anchors = [
+    {
+      anchorId: "session-0e81b27c-aaaa", identityId: "alpha", identityName: "远", identityKnown: true,
+      time: "2026-12-16T09:00:00.000Z", shortId: "0e81b27c", label: "session-0e81b27c-aaaa", title: null,
+      status: "ok", reason: null, archived: false, lastActive: "2026-12-16T10:00:00.000Z", successors: [],
+      gist: "用户问：帮我看看 agent-identity 的验收判据；最后：逐项给出结果",
+    },
+  ];
+  let current: Record<string, unknown> = makeState([item("alpha", "远")], { anchors });
+  const rpc = makeRpc((endpoint, payload) => {
+    if (endpoint === "state") return { ok: true, value: current };
+    if (endpoint === "anchorDetail") {
+      return { ok: true, value: { ...anchors[0], trunks: [{ role: "user", text: "帮我看看验收判据" }, { role: "assistant", text: "逐项给出结果" }] } };
+    }
+    if (endpoint === "select") {
+      const choice = payload["choice"] as Record<string, unknown>;
+      assert.equal(choice["mode"], "identity");
+      assert.equal(choice["identityId"], "alpha");
+      assert.equal(choice["anchorId"], "session-0e81b27c-aaaa");
+      current = makeState([item("alpha", "远")], {
+        selection: { source: "pending", mode: "identity", identityId: "alpha", identityName: "远", personaPack: "default", anchorId: choice["anchorId"], anchorStatus: "ok", locked: false },
+      });
+      return { ok: true, value: current };
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`);
+  });
+  const rt = await mountPicker(rpc);
+  await openPicker(rt);
+
+  // Navigate main → 接续旧对话 list.
+  const entry = all(popover(rt.tree), (el) => el.props["role"] === "menuitem" && textOf(el).includes("接续旧对话"))[0];
+  assert.ok(entry, "接续旧对话 entry must exist");
+  click(rt, entry, "接续旧对话 entry");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "anchor");
+
+  // Click a row: must NOT select — opens the detail view instead.
+  const row = classesOf(popover(rt.tree), "ai-idp-anchor").filter((el) => el.type === "button")[0];
+  assert.ok(row, "anchor row must exist");
+  click(rt, row, "anchor row");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "anchorDetail", "row click opens the detail view");
+  assert.equal(rpc.calls.filter((c) => c.endpoint === "select").length, 0, "no select before explicit save");
+  assert.deepEqual(plain(rpc.calls.filter((c) => c.endpoint === "anchorDetail")[0]!.payload), { sessionId: "s1", anchorId: "session-0e81b27c-aaaa" });
+
+  // Detail shows the gist.
+  const detText = textOf(popover(rt.tree));
+  assert.ok(detText.includes("验收判据"), `detail view shows the deterministic gist; got: [${detText}]`);
+
+  // Save button is disabled until the checkbox is checked.
+  const save = all(popover(rt.tree), (el) => el.type === "button" && textOf(el).includes("保存并接续"))[0];
+  assert.ok(save, "save button must exist");
+  assert.equal(save.props["disabled"], true, "save is disabled before the checkbox is checked");
+
+  // Check the confirm checkbox, then save → single select carrying the anchorId.
+  const checkbox = byName(rt, "anchor-detail-confirm");
+  assert.ok(checkbox, "confirm checkbox must exist");
+  checkbox!.props["onChange"]({ target: { checked: true } });
+  rt.render();
+  await settle(rt);
+  const save2 = all(popover(rt.tree), (el) => el.type === "button" && textOf(el).includes("保存并接续"))[0];
+  assert.ok(save2, "save button must still exist");
+  assert.equal(save2!.props["disabled"], false, "save enabled after checking");
+  click(rt, save2, "save and continue");
+  await settle(rt);
+  const selects = rpc.calls.filter((c) => c.endpoint === "select");
+  assert.equal(selects.length, 1);
+  assert.deepEqual(plain(selects[0]!.payload), { sessionId: "s1", choice: { mode: "identity", identityId: "alpha", anchorId: "session-0e81b27c-aaaa" } });
+  assert.equal(popover(rt.tree), null, "popover closes after a successful anchor save");
 });
 
 test("d32 client: none disables the persona chip; locked sessions show no persona chip", async () => {
@@ -970,4 +1084,53 @@ test("d32 client: none disables the persona chip; locked sessions show no person
   const rt2 = await mountPicker(locked);
   assert.equal(personaChip(rt2), null);
   assert.equal(classesOf(rt2.tree, "ai-idp-persona-chip").length, 0);
+});
+
+test("d343 client: workspace catalog seeds a new session chip before state arrives, then state overrides", async () => {
+  T.catalogCache.entries = {};
+  const cached = makeState([item("alpha", "远")], {
+    workspace: { mapped: true, slug: "alpha", path: "C:\\work\\alpha", identityId: "alpha", identityName: "远", valid: true, error: null },
+  });
+  T.rememberCatalog(cached);
+  const wsSnap = {
+    items: [{ workspaceId: "w1", path: "C:\\work\\alpha", title: "alpha", sessionIds: ["s-new"], createdAt: "", updatedAt: "" }],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+    state: "idle",
+    phase: "ready",
+    error: null,
+  };
+  assert.equal(T.seedForSession("s-other", wsSnap), null, "unknown session must not borrow a workspace seed");
+  const seed = T.seedForSession("s-new", wsSnap);
+  assert.equal(seed.selection.source, "workspace");
+  assert.equal(seed.selection.identityName, "远");
+
+  let resolveState!: (value: unknown) => void;
+  const rpc = { call: () => new Promise((resolve) => { resolveState = resolve; }) };
+  runtime.unmount();
+  runtime.states = [];
+  runtime.refs = [];
+  runtime.callbackSlots = [];
+  runtime.effectSlots = [];
+  runtime.pendingEffects = [];
+  runtime.dirty = false;
+  runtime.tree = null;
+  runtime.mount(Picker, {
+    sessionId: "s-new",
+    rpc,
+    useWorkspaces: (select: (s: unknown) => unknown) => select(wsSnap),
+  });
+  runtime.render();
+  await tick(); // rpcCall invokes rpc.call on a microtask
+  assert.equal(chipEl(runtime)?.props["disabled"], false, "seeded new-session chip must be enabled immediately");
+  assert.ok(textOf(chipEl(runtime)).includes("远"), "seeded chip should show the cached workspace default");
+
+  const authoritative = makeState([item("alpha", "新名")], {
+    sessionId: "s-new",
+    workspace: { mapped: true, slug: "alpha", path: "C:\\work\\alpha", identityId: "alpha", identityName: "新名", valid: true, error: null },
+  });
+  (authoritative.selection as Record<string, unknown>).identityName = "新名";
+  resolveState({ ok: true, value: authoritative });
+  await settle(runtime);
+  assert.ok(textOf(chipEl(runtime)).includes("新名"), "authoritative state must replace the provisional seed");
 });

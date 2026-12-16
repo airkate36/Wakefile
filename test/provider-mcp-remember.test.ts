@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -119,7 +119,7 @@ test("mcp remember: tools/call memory_remember receives the mapped text, and cli
   const init = JSON.parse(readLines(initPath)[0]!) as { name: string; version: string };
   assert.equal(init.name, "agent-identity");
   assert.equal(init.version, VERSION);
-    assert.equal(VERSION, "0.4.2");
+    assert.equal(VERSION, "0.4.3");
 });
 
 test("mcp remember: recall still works when a remember binding is configured (and vice versa)", async (t) => {

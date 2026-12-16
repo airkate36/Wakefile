@@ -60,6 +60,51 @@ function badInput(message: string): AgentIdentityError {
   return new AgentIdentityError("INVALID_ARGS", message);
 }
 
+/** ASCII-slugify a display name for a pack slug; null when nothing usable survives. */
+function slugifyPackName(name: string): string | null {
+  const slug = name
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48)
+    .replace(/-+$/g, "");
+  if (slug === "" || !isValidSlug(slug)) return null;
+  return slug;
+}
+
+/**
+ * Generate a machine slug for a new pack: name-derived ASCII when possible,
+ * else `pack-<8hex>`; a numeric suffix is appended until it is unique among
+ * `taken` (and never the reserved `default`).
+ */
+export function generatePackSlug(name: string, taken: ReadonlySet<string>): string {
+  const derived = slugifyPackName(name);
+  const base = (derived ?? `pack-${randomBytes(4).toString("hex")}`).slice(0, 44);
+  let slug = base;
+  let i = 2;
+  while (taken.has(slug) || slug === DEFAULT_PERSONA_PACK_SLUG) {
+    slug = `${base}-${i}`;
+    i++;
+  }
+  return slug;
+}
+
+/** Names of existing pack directories (slugs) under `packsDir`, if any. */
+function existingPackSlugs(packsDir: string): Set<string> {
+  const taken = new Set<string>();
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(packsDir, { withFileTypes: true });
+  } catch {
+    return taken;
+  }
+  for (const ent of entries) {
+    if (ent.isDirectory() && !ent.name.startsWith(".")) taken.add(ent.name);
+  }
+  return taken;
+}
+
 function validateBlockFileName(file: unknown, index: number): string {
   const where = `blocks[${index}].file`;
   if (typeof file !== "string" || file.trim() === "") {
@@ -120,14 +165,21 @@ export function validatePersonaPackWriteInput(input: unknown): PersonaPackWriteI
     throw badInput("persona 包输入必须是对象");
   }
   const obj = input as Record<string, unknown>;
-  if (typeof obj.slug !== "string" || obj.slug === "") throw badInput("slug 必须是非空字符串");
-  if (obj.slug === DEFAULT_PERSONA_PACK_SLUG) {
-    throw badInput(`slug "${DEFAULT_PERSONA_PACK_SLUG}" 为保留名称，不能新建或修改`);
-  }
-  if (!isValidSlug(obj.slug)) {
-    throw badInput(
-      `非法 persona 包 slug: ${JSON.stringify(obj.slug)}（须匹配 [a-z0-9][a-z0-9-]{0,47}）`
-    );
+  // v0.4.3: slug is an internal machine id, never user-facing. On create the
+  // Client omits it and the write layer generates one; on update it must still
+  // be present (it locates the pack to edit). Empty/absent => generate.
+  let slug = "";
+  if (obj.slug !== undefined && obj.slug !== null && obj.slug !== "") {
+    if (typeof obj.slug !== "string") throw badInput("slug 必须是字符串");
+    if (obj.slug === DEFAULT_PERSONA_PACK_SLUG) {
+      throw badInput(`slug "${DEFAULT_PERSONA_PACK_SLUG}" 为保留名称，不能新建或修改`);
+    }
+    if (!isValidSlug(obj.slug)) {
+      throw badInput(
+        `非法 persona 包 slug: ${JSON.stringify(obj.slug)}（须匹配 [a-z0-9][a-z0-9-]{0,47}）`
+      );
+    }
+    slug = obj.slug;
   }
   if (typeof obj.name !== "string" || obj.name.trim() === "") {
     throw badInput("name 必须是非空字符串");
@@ -173,7 +225,7 @@ export function validatePersonaPackWriteInput(input: unknown): PersonaPackWriteI
       }
     }
   }
-  return { slug: obj.slug, name, description, blocks };
+  return { slug, name, description, blocks };
 }
 
 function rmQuiet(p: string): void {
@@ -256,15 +308,20 @@ export function createPersonaPack(
   identity: Pick<IdentityConfig, "persona">,
   rawInput: unknown
 ): PersonaPack {
-  const input = validatePersonaPackWriteInput(rawInput);
+  const validated = validatePersonaPackWriteInput(rawInput);
   const dir = path.resolve(identityDir);
   assertIdentityDir(dir);
   assertNoReservedDefaultConflict(dir);
   const existingPacksDir = getPacksDir(dir);
   const packsDir = existingPacksDir ?? path.join(dir, PERSONA_PACKS_DIRNAME);
-  const dest = path.join(packsDir, input.slug);
+  // v0.4.3: slug is a machine id — when the Client omits it, derive one from
+  // the name and make it unique among existing packs (and never `default`).
+  const slug =
+    validated.slug === "" ? generatePackSlug(validated.name, existingPackSlugs(packsDir)) : validated.slug;
+  const input: PersonaPackWriteInput = { ...validated, slug };
+  const dest = path.join(packsDir, slug);
   if (lstatOrNull(dest) !== null) {
-    throw new AgentIdentityError("PERSONA_PACK_EXISTS", `persona 包已存在: ${input.slug}`);
+    throw new AgentIdentityError("PERSONA_PACK_EXISTS", `persona 包已存在: ${slug}`);
   }
   const tmp = stagePackDir(dir, input);
   let createdPacksDir = false;
@@ -287,12 +344,12 @@ export function createPersonaPack(
     undoPacksDir();
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "EEXIST" || code === "ENOTEMPTY") {
-      throw new AgentIdentityError("PERSONA_PACK_EXISTS", `persona 包已存在: ${input.slug}`);
+      throw new AgentIdentityError("PERSONA_PACK_EXISTS", `persona 包已存在: ${slug}`);
     }
     throw ioError("创建 persona 包失败", err);
   }
   try {
-    return loadPersonaPack(dir, identity, input.slug);
+    return loadPersonaPack(dir, identity, slug);
   } catch (err) {
     rmQuiet(dest);
     undoPacksDir();
@@ -311,6 +368,9 @@ export function updatePersonaPack(
   rawInput: unknown
 ): PersonaPack {
   const input = validatePersonaPackWriteInput(rawInput);
+  if (input.slug === "") {
+    throw new AgentIdentityError("INVALID_ARGS", "updatePersonaPack 需要 slug 定位要更新的包");
+  }
   const dir = path.resolve(identityDir);
   assertIdentityDir(dir);
   assertNoReservedDefaultConflict(dir);
@@ -386,4 +446,90 @@ export function getPersonaPackDetail(
     }
   }
   return { ...pack, readOnly: pack.isDefault, blockContents };
+}
+
+/** Count session locks + pending records whose effective `persona_pack` is `slug`. */
+function countPackReferences(stateDir: string, slug: string): number {
+  let count = 0;
+  for (const sub of ["sessions", "pending"] as const) {
+    const dir = path.join(stateDir, sub);
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      throw ioError(`Cannot scan ${sub} (please retry)`, err);
+    }
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      const p = path.join(dir, name);
+      let raw: string;
+      try {
+        raw = fs.readFileSync(p, "utf8");
+      } catch (err) {
+        throw ioError(`Cannot read ${p} (please retry)`, err);
+      }
+      let data: unknown;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        continue; // corrupt records are handled by other code paths
+      }
+      if (
+        data !== null &&
+        typeof data === "object" &&
+        (data as Record<string, unknown>)["persona_pack"] === slug
+      ) {
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
+/**
+ * P4-D3.4: delete a custom pack directory. Refuses `default`, a bad slug, a
+ * missing pack, a symlink, and any pack still referenced as the effective
+ * `persona_pack` of a session lock or pending record (`PERSONA_PACK_IN_USE`).
+ * Cross-identity protection is enforced by the RPC layer (`resolvePackIdentity`).
+ */
+export function deletePersonaPack(
+  stateDir: string,
+  identityDir: string,
+  identity: Pick<IdentityConfig, "persona">,
+  slug: string
+): void {
+  if (slug === DEFAULT_PERSONA_PACK_SLUG) {
+    throw new AgentIdentityError("PERSONA_PACK_IN_USE", "默认人格包不可删除");
+  }
+  if (!isValidSlug(slug)) {
+    throw badInput(`非法 persona 包 slug: ${JSON.stringify(slug)}（须匹配 [a-z0-9][a-z0-9-]{0,47}）`);
+  }
+  const dir = path.resolve(identityDir);
+  assertIdentityDir(dir);
+  const packsDir = getPacksDir(dir);
+  const dest = packsDir === null ? null : path.join(packsDir, slug);
+  const lst = dest === null ? null : lstatOrNull(dest);
+  if (lst !== null && lst.isSymbolicLink()) {
+    throw new AgentIdentityError(
+      "PATH_OUTSIDE_IDENTITY",
+      `persona 包 "${slug}" 目录是符号链接`
+    );
+  }
+  if (dest === null || lst === null || !lst.isDirectory()) {
+    throw new AgentIdentityError("PERSONA_PACK_NOT_FOUND", `persona 包不存在: ${slug}`);
+  }
+  const refs = countPackReferences(stateDir, slug);
+  if (refs > 0) {
+    throw new AgentIdentityError(
+      "PERSONA_PACK_IN_USE",
+      `有 ${refs} 个会话正在使用该人格包，请先切换后再删除`
+    );
+  }
+  try {
+    fs.rmSync(dest, { recursive: true, force: false });
+  } catch (err) {
+    throw ioError("删除 persona 包失败", err);
+  }
 }

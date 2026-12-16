@@ -36,11 +36,12 @@ import { loadPersona } from "../persona.js";
 import {
   PERSONA_PACK_LIMITS,
   createPersonaPack,
+  deletePersonaPack,
   getPersonaPackDetail,
   updatePersonaPack,
   type PersonaPackDetail,
 } from "../persona-pack-write.js";
-import { listPersonaPacks } from "../persona-pack.js";
+import { listPersonaPacks, type PersonaPack } from "../persona-pack.js";
 import { loadWakeConfig, resolveWakeSettings } from "../wake.js";
 import type { IdentityConfig } from "../types.js";
 import { uuidv7 } from "../util/uuid.js";
@@ -80,8 +81,10 @@ export const RPC_ENDPOINTS = [
   "getPersonaPack",
   "createPersonaPack",
   "updatePersonaPack",
+  "deletePersonaPack",
   "archiveAnchor",
   "unarchiveAnchor",
+  "anchorDetail",
 ] as const;
 export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number];
 
@@ -330,6 +333,34 @@ export interface ClientAnchor {
   lastActive: string;
   /** v0.4.2: non-archived sessions that inherited this anchor (derived live). */
   successors: ClientAnchorSuccessor[];
+  /** v0.4.3: deterministic one-line gist (`用户问：…；最后：…`); null when unreadable. */
+  gist: string | null;
+}
+
+export interface ClientAnchorDetail {
+  anchorId: string;
+  identityId: string;
+  identityName: string | null;
+  identityKnown: boolean;
+  /** Bound time (ISO-8601). */
+  time: string;
+  shortId: string;
+  label: string;
+  title: string | null;
+  status: "ok" | "stale";
+  reason: { code: string; message: string } | null;
+  archived: boolean | null;
+  lastActive: string;
+  successors: ClientAnchorSuccessor[];
+  /** v0.4.3: full one-line gist for the detail view; null when unreadable. */
+  gist: string | null;
+  /** v0.4.3: up to 4 truncated excerpt trunks (first user input / recent user inputs / last assistant). */
+  trunks: ClientAnchorTrunk[];
+}
+
+export interface ClientAnchorTrunk {
+  role: "user" | "assistant";
+  text: string;
 }
 
 export interface ClientAnchorSuccessor {
@@ -372,6 +403,8 @@ export interface ClientWorkspaceDefault {
   mapped: boolean;
   /** Raw configured slug/path, present even when its identity is missing. */
   slug: string | null;
+  /** v0.4.3: canonical workspace directory path (Host-resolved), null when unmapped/unknown. Client catalog-cache key. */
+  path: string | null;
   identityId: string | null;
   identityName: string | null;
   valid: boolean;
@@ -433,6 +466,11 @@ export interface ClientPersonaPackDetail {
 
 export interface ClientPersonaPackWriteResult {
   pack: ClientPersonaPackDetail;
+  list: ClientPersonaPackList;
+  state: ClientState;
+}
+
+export interface ClientPersonaPackDeleteResult {
   list: ClientPersonaPackList;
   state: ClientState;
 }
@@ -721,8 +759,10 @@ export class IdentityRpcService {
       if (endpoint === "getPersonaPack") return await this.handleGetPersonaPack(payload, signal);
       if (endpoint === "createPersonaPack") return await this.handleWritePersonaPack("create", payload, signal);
       if (endpoint === "updatePersonaPack") return await this.handleWritePersonaPack("update", payload, signal);
+      if (endpoint === "deletePersonaPack") return await this.handleDeletePersonaPack(payload, signal);
       if (endpoint === "archiveAnchor") return await this.handleArchiveAnchor(true, payload, signal);
       if (endpoint === "unarchiveAnchor") return await this.handleArchiveAnchor(false, payload, signal);
+      if (endpoint === "anchorDetail") return await this.handleAnchorDetail(payload, signal);
       return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
@@ -746,7 +786,7 @@ export class IdentityRpcService {
   private async workspaceDefaultFor(
     sessionId: string,
     signal: AbortSignal
-  ): Promise<{ mapped: boolean; slug: string | null }> {
+  ): Promise<{ mapped: boolean; slug: string | null; path: string | null }> {
     // The Host always resolves the agent; an unknown session is an error even
     // when the workspace path itself is not consulted.
     let agent: unknown;
@@ -763,7 +803,7 @@ export class IdentityRpcService {
     }
     if (!this.resolveWorkspace.mapped()) {
       const fallback = this.resolveWorkspace.fallbackSlug();
-      return { mapped: fallback !== null, slug: fallback };
+      return { mapped: fallback !== null, slug: fallback, path: null };
     }
     let workspacePath: string;
     try {
@@ -784,7 +824,7 @@ export class IdentityRpcService {
       );
     }
     const slug = this.resolveWorkspace.match(workspacePath);
-    return { mapped: slug !== null, slug };
+    return { mapped: slug !== null, slug, path: workspacePath };
   }
 
   /**
@@ -795,11 +835,12 @@ export class IdentityRpcService {
   private inspectWorkspaceDefault(
     stateDir: string,
     identitiesDir: string,
-    raw: { mapped: boolean; slug: string | null }
+    raw: { mapped: boolean; slug: string | null; path: string | null }
   ): ClientWorkspaceDefault {
     const def: ClientWorkspaceDefault = {
       mapped: raw.mapped,
       slug: raw.slug,
+      path: raw.path,
       identityId: null,
       identityName: null,
       valid: false,
@@ -1083,7 +1124,7 @@ export class IdentityRpcService {
     archivedOverride?: Set<string> | null
   ): Promise<{ anchors: ClientAnchor[]; anchorHost: ClientAnchorHost }> {
     const recent: RecentAnchor[] = listRecentAnchors({ stateDir, identitiesDir });
-    let snap: HostSessionSnapshot = { titles: new Map(), lastActive: new Map(), archived: null, subagentIds: new Set(), warnings: [] };
+    let snap: HostSessionSnapshot = { titles: new Map(), lastActive: new Map(), archived: null, subagentIds: new Set(), gists: new Map(), warnings: [] };
     if (this.hostSessions) {
       const ids = new Set<string>();
       for (const a of recent) {
@@ -1130,6 +1171,7 @@ export class IdentityRpcService {
             title: snap.titles.get(id) ?? null,
             archived: archivedOf(id),
           })),
+        gist: snap.gists.get(anchor.anchor_id) ?? null,
       };
     });
     return {
@@ -1193,6 +1235,85 @@ export class IdentityRpcService {
       throw new AgentIdentityError("ARCHIVE_FAILED", archive ? "归档失败，请稍后重试。" : "撤销归档失败，请稍后重试。");
     }
     const value = await this.buildState(sessionId, signal, archivedSet);
+    return this.ok(value);
+  }
+
+  // -------------------------------------------------------------------------
+  // anchorDetail (v0.4.3)
+  // -------------------------------------------------------------------------
+
+  private async handleAnchorDetail(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientAnchorDetail>> {
+    assertOnlyKeys(payload, ["sessionId", "anchorId"], "anchorDetail payload");
+    const sessionId = requireSessionId(payload);
+    const anchorId = payload["anchorId"];
+    if (typeof anchorId !== "string" || anchorId.trim() === "" || anchorId.length > 200) {
+      throw invalidArgs("anchorId must be a non-empty string.");
+    }
+    const { stateDir, identitiesDir } = this.dirs();
+    const anchor = listRecentAnchors({ stateDir, identitiesDir }).find((a) => a.anchor_id === anchorId);
+    if (!anchor) {
+      throw new AgentIdentityError("ANCHOR_UNAVAILABLE", "该旧对话不在可接续列表中。");
+    }
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    const name = nameOfIdentity(identitiesDir, anchor.identity_id);
+    let status: "ok" | "stale" = anchor.status;
+    let reason: ChoiceProblem | null = anchor.reason ?? null;
+    if (status === "ok" && name === null) {
+      status = "stale";
+      reason = { code: "ANCHOR_IDENTITY_MISSING", message: "bound identity is not available" };
+    }
+    // Gist + trunks come from a single read of the anchor's own session.
+    let gist: string | null = null;
+    let trunks: ClientAnchorTrunk[] = [];
+    if (this.hostSessions) {
+      const extracted = await this.hostSessions.gist(anchor.anchor_id, signal);
+      if (extracted) {
+        gist = extracted.gist;
+        trunks = extracted.trunks.map((t) => ({ role: t.role, text: t.text }));
+      }
+    }
+    let snap: HostSessionSnapshot = {
+      titles: new Map(),
+      lastActive: new Map(),
+      archived: null,
+      subagentIds: new Set(),
+      gists: new Map(),
+      warnings: [],
+    };
+    if (this.hostSessions) {
+      snap = await this.hostSessions.snapshot([anchor.anchor_id, ...anchor.successor_ids], signal);
+    }
+    const archivedOf = (id: string): boolean | null => (snap.archived ? snap.archived.has(id) : null);
+    const value: ClientAnchorDetail = {
+      anchorId: anchor.anchor_id,
+      identityId: anchor.identity_id,
+      identityName: name,
+      identityKnown: name !== null,
+      time: anchor.bound_at,
+      shortId: shortId(anchor.anchor_id),
+      label: anchor.label,
+      title: snap.titles.get(anchor.anchor_id) ?? null,
+      status,
+      reason: reason ? { code: reason.code, message: reason.message } : null,
+      archived: archivedOf(anchor.anchor_id),
+      lastActive: snap.lastActive.get(anchor.anchor_id) ?? anchor.bound_at,
+      successors: anchor.successor_ids
+        .filter((id) => archivedOf(id) !== true)
+        .filter((id) => !snap.subagentIds.has(id))
+        .map((id) => ({
+          sessionId: id,
+          shortId: shortId(id),
+          title: snap.titles.get(id) ?? null,
+          archived: archivedOf(id),
+        })),
+      gist: gist ?? snap.gists.get(anchor.anchor_id) ?? null,
+      trunks,
+    };
     return this.ok(value);
   }
 
@@ -1346,7 +1467,16 @@ export class IdentityRpcService {
       `${what} payload`
     );
     const sessionId = requireSessionId(payload);
-    const slug = requireSlug(payload["slug"], "slug");
+    // v0.4.3: slug is internal — required for update (locates the pack), optional
+    // for create (the write layer derives one from the name when absent/empty).
+    let slug: string;
+    if (kind === "create") {
+      const raw = payload["slug"];
+      slug =
+        raw === undefined || raw === null || raw === "" ? "" : requireSlug(raw, "slug");
+    } else {
+      slug = requireSlug(payload["slug"], "slug");
+    }
     const { identityId, identityDir, cfg } = await this.resolvePackIdentity(payload, sessionId, signal);
     const input = {
       slug,
@@ -1358,12 +1488,31 @@ export class IdentityRpcService {
     // not turn a successful write into an error response (the Client would
     // keep stale input while the old pack is already gone).
     this.packList(identityId, identityDir, cfg);
-    if (kind === "create") createPersonaPack(identityDir, cfg, input);
-    else updatePersonaPack(identityDir, cfg, input);
-    const detail = getPersonaPackDetail(identityDir, cfg, slug);
+    let written: PersonaPack;
+    if (kind === "create") written = createPersonaPack(identityDir, cfg, input);
+    else written = updatePersonaPack(identityDir, cfg, input);
+    const detail = getPersonaPackDetail(identityDir, cfg, written.slug);
     const maxChars = this.maxCharsFor(identityDir, cfg);
     return this.ok({
       pack: this.packDto(detail, maxChars),
+      list: this.packList(identityId, identityDir, cfg),
+      state: await this.buildState(sessionId, signal),
+    });
+  }
+
+  private async handleDeletePersonaPack(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientPersonaPackDeleteResult>> {
+    assertOnlyKeys(payload, ["sessionId", "identityId", "slug"], "deletePersonaPack payload");
+    const sessionId = requireSessionId(payload);
+    const slug = requireSlug(payload["slug"], "slug");
+    const { identityId, identityDir, cfg } = await this.resolvePackIdentity(payload, sessionId, signal);
+    // Validate the list BEFORE deleting (same rationale as write).
+    this.packList(identityId, identityDir, cfg);
+    const { stateDir } = this.dirs();
+    deletePersonaPack(stateDir, identityDir, cfg, slug);
+    return this.ok({
       list: this.packList(identityId, identityDir, cfg),
       state: await this.buildState(sessionId, signal),
     });

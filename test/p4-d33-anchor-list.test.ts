@@ -5,7 +5,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { IdentityRpcService, type ClientAnchor, type ClientState, type RpcResult } from "../src/dsh/identity-rpc.js";
+import { IdentityRpcService, type ClientAnchor, type ClientAnchorDetail, type ClientState, type RpcResult } from "../src/dsh/identity-rpc.js";
 import { HostSessionsAdapter, type HostSessionServices } from "../src/dsh/host-sessions.js";
 import { bindValidatedChoice, listRecentAnchors } from "../src/choice.js";
 import { makeTempDir, rmrf, writeDirFile, writeIdentity } from "./helpers.js";
@@ -24,10 +24,13 @@ function writeId(identitiesDir: string, slug: string, name: string): void {
 interface FakeHost {
   archived: Set<string>;
   titles: Map<string, string>;
+  /** sessionId -> event list fed to extractGistFromEvents via readSession. */
+  sessions: Map<string, unknown[]>;
   calls: string[];
   failArchive: boolean;
   failFollow: boolean;
   failTitles: boolean;
+  failSessions: boolean;
   services: HostSessionServices;
 }
 
@@ -35,10 +38,12 @@ function fakeHost(): FakeHost {
   const host: FakeHost = {
     archived: new Set(),
     titles: new Map(),
+    sessions: new Map(),
     calls: [],
     failArchive: false,
     failFollow: false,
     failTitles: false,
+    failSessions: false,
     services: {},
   };
   host.services = {
@@ -51,6 +56,11 @@ function fakeHost(): FakeHost {
             ? { sessionId: id, status: "fulfilled", value: { title: { title: host.titles.get(id), updatedAt: Date.parse("2026-12-10T08:00:00Z") } } }
             : { sessionId: id, status: "rejected", reason: "none" }
         );
+      },
+      readSession: async (id: string) => {
+        host.calls.push(`readSession:${id}`);
+        if (host.failSessions) throw new Error("session store down");
+        return { events: host.sessions.get(id) ?? [] };
       },
       listSessions: async () => [],
     },
@@ -198,6 +208,7 @@ function row(over: Partial<ClientAnchor> & { anchorId: string }): ClientAnchor {
     archived: false,
     lastActive: "2026-12-01T00:00:00.000Z",
     successors: [],
+    gist: null,
     ...over,
   } as ClientAnchor;
 }
@@ -240,6 +251,18 @@ test("d33 model: search matches title substring (case-insensitive), id prefix >=
   const none = plain(M.buildAnchorModel(rows, { query: "没有这个" }));
   assert.equal(none.count, 0);
   assert.equal(none.searching, true);
+});
+
+test("d33 model: search also matches the gist line (浓缩主干)", () => {
+  const rows = [
+    row({ anchorId: "session-0e81b27c-aaaa", title: null, gist: "用户问：帮我看看 agent-identity 的验收判据；最后：逐项给出结果" }),
+    row({ anchorId: "session-9f00ffee-bbbb", title: null, gist: null }),
+  ];
+  const ids = (q: string) => plain(M.buildAnchorModel(rows, { query: q })).groups.flatMap((g) => g.rows.map((r) => r.anchorId));
+  assert.deepEqual(ids("验收判据"), ["session-0e81b27c-aaaa"]);
+  assert.deepEqual(ids("逐项"), ["session-0e81b27c-aaaa"]);
+  assert.deepEqual(ids("agent-identity"), ["session-0e81b27c-aaaa"]);
+  assert.deepEqual(ids("没有"), []);
 });
 
 test("d33 model: a non-empty search crosses archived / unavailable rows", () => {
@@ -379,6 +402,89 @@ test("d33 spike degradation: a hanging Host read times out instead of blocking s
   const st = ok(await call(fx, "state", { sessionId: "s1" }));
   assert.ok(Date.now() - started < 3000);
   assert.equal(anchor(st, "session-A-aaaaaaaa").archived, null);
+});
+
+// ---------------------------------------------------------------------------
+// RPC: anchorDetail + gist (v0.4.3)
+// ---------------------------------------------------------------------------
+
+const userEv = (text: string, kind = "user") => ({
+  type: "user/message",
+  data: { role: "user", content: [{ type: "text", text }], source: { kind } },
+});
+const asstEv = (text: string) => ({
+  type: "assistant/message",
+  data: { role: "assistant", message: { content: [{ type: "text", text }] } },
+});
+const injectedEv = (text: string) => userEv(text, "agent-identity");
+
+test("d33 rpc: state carries a deterministic gist from the first real user input and last assistant text; injected inputs are skipped", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  fx.host.sessions.set("session-A-aaaaaaaa", [
+    injectedEv("你是远，维护线总监。"),
+    userEv("帮我看看 agent-identity 的验收判据"),
+    asstEv("我先读任务书，再给你逐项结果。"),
+    userEv("好，开始吧"),
+  ]);
+  const st = ok(await call(fx, "state", { sessionId: "s1" }));
+  const a = anchor(st, "session-A-aaaaaaaa");
+  assert.equal(a.gist, "用户问：帮我看看 agent-identity 的验收判据；最后：我先读任务书，再给你逐项结果。");
+});
+
+test("d33 rpc: anchorDetail returns gist + up to 4 truncated trunks without guessing when Host is absent", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  fx.host.sessions.set("session-A-aaaaaaaa", [
+    injectedEv("系统注入：你是远。"),
+    userEv("第一个问题，帮我重构 runner"),
+    userEv("再补充一点"),
+    asstEv("收到，先写最小块落盘。"),
+  ]);
+  const d = ok(await call<ClientAnchorDetail>(fx, "anchorDetail", { sessionId: "s1", anchorId: "session-A-aaaaaaaa" }));
+  assert.equal(d.anchorId, "session-A-aaaaaaaa");
+  assert.equal(d.identityName, "远");
+  assert.equal(d.status, "ok");
+  assert.equal(d.gist, "用户问：第一个问题，帮我重构 runner；最后：收到，先写最小块落盘。");
+  assert.deepEqual(d.trunks.map((x) => x.role), ["user", "user", "assistant"]);
+  assert.ok(d.trunks.every((x) => x.text.length > 0));
+  assert.equal(d.trunks[0]!.text, "第一个问题，帮我重构 runner");
+});
+
+test("d33 rpc: anchorDetail validation mirrors archiveAnchor (unknown session / bad anchor / not in lock set / extra keys)", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  const bad = async (payload: unknown, code: string) => {
+    const r = await call(fx, "anchorDetail", payload);
+    assert.equal(r.ok, false);
+    assert.equal((r as { ok: false; error: { code: string } }).error.code, code);
+  };
+  await bad({ sessionId: "s1" }, "INVALID_ARGS");
+  await bad({ sessionId: "s1", anchorId: "" }, "INVALID_ARGS");
+  await bad({ sessionId: "s1", anchorId: 7 }, "INVALID_ARGS");
+  await bad({ sessionId: "s1", anchorId: "session-A-aaaaaaaa", extra: 1 }, "INVALID_ARGS");
+  await bad({ sessionId: "s1", anchorId: "session-not-bound" }, "ANCHOR_UNAVAILABLE");
+});
+
+test("d33 rpc: gist is null (not empty string) when the session cannot be read or has no usable content", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  bind(fx, "session-A-aaaaaaaa", "alpha");
+  // no sessions entry -> readSession returns [] -> no gist
+  let st = ok(await call(fx, "state", { sessionId: "s1" }));
+  assert.equal(anchor(st, "session-A-aaaaaaaa").gist, null);
+
+  fx.host.failSessions = true;
+  fx.host.titles.set("session-A-aaaaaaaa", "A 对话");
+  st = ok(await call(fx, "state", { sessionId: "s1" }));
+  const a = anchor(st, "session-A-aaaaaaaa");
+  assert.equal(a.gist, null);
+  assert.equal(a.title, "A 对话", "titles/archived enrichment is independent of the gist read");
+  assert.equal(st.anchorHost.archiveKnown, true);
+  assert.ok(!st.anchorHost.warnings.some((w) => w.includes("gist")), "gist read failures are silent, not warnings");
 });
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -520,7 +520,7 @@ test("cli: remember missing text / blank text → INVALID_ARGS non-zero", async 
 test("version: --version matches package.json and VERSION, and help lists remember", (t) => {
   const home = makeTempDir();
   t.after(() => rmTemp(home));
-  assert.equal(ROOT_PACKAGE.version, "0.4.2");
+  assert.equal(ROOT_PACKAGE.version, "0.4.3");
   assert.equal(VERSION, ROOT_PACKAGE.version);
 
   const version = runCliProcess(["--version"], home);
