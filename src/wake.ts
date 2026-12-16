@@ -17,6 +17,7 @@ import {
 } from "./util/text.js";
 import { loadHandoff } from "./handoff.js";
 import { loadPersona } from "./persona.js";
+import { loadPersonaPack } from "./persona-pack.js";
 import { definitionSoftLimitWarning, effectiveDefinition } from "./definition.js";
 import { bindSession, readSessionLock } from "./session.js";
 import type { LockSource } from "./session.js";
@@ -66,6 +67,13 @@ export interface RunWakeOptions {
    * session half-way. Lock conflicts still throw.
    */
   deferLock?: boolean;
+  /**
+   * P4-D2 preview-only: render the persona section from `persona-packs/<slug>`
+   * (or `default` = legacy persona) instead of `cfg.persona`. Not a selection
+   * mechanism: the CLI only accepts it together with `--dry-run`, and the
+   * session lock's persona digest still comes from the rendered text.
+   */
+  personaPack?: string;
 }
 
 interface SectionSpec {
@@ -307,7 +315,13 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
     warnings.push(`UNKNOWN_EVENT: ${name}`);
   }
 
-  const persona = loadPersona(dir, cfg.persona);
+  const persona =
+    opts.personaPack !== undefined
+      ? (() => {
+          const pack = loadPersonaPack(dir, cfg, opts.personaPack);
+          return { text: pack.text, sources: pack.sources, warnings: pack.warnings };
+        })()
+      : loadPersona(dir, cfg.persona);
   warnings.push(...persona.warnings);
   const handoff = loadHandoff(dir, cfg);
   const personaDigest = sha256Hex(persona.text);

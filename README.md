@@ -26,6 +26,68 @@ node dist/src/cli.js remember nova "用户偏好中文回答"
 
 ---
 
+## 人格包 / 积木（v0.4.0 P4-D2：数据层 + 校验 + CLI 预览）
+
+> 版本号仍是 `0.3.1`（本批只加能力）。D2 只做**命名人格包**的读取、校验与预览；
+> 新会话选哪套包并锁定是 D3，本批 wake 的真实注入仍走原来的 `persona` 规则。
+
+### 目录与 `pack.json`
+
+```
+identities/<id>/
+├─ persona/*.md                 # 老规则；隐含的 default 包
+├─ persona-packs/
+│  └─ concise/
+│     ├─ pack.json              # schema 1（UTF-8）
+│     ├─ 00-base.md
+│     └─ 01-examples.md
+```
+
+```json
+{
+  "schema": 1,
+  "slug": "concise",
+  "name": "简洁",
+  "description": "短句、少铺垫",
+  "blocks": ["00-base.md", "01-examples.md"]
+}
+```
+
+规则：
+
+- 必填：`schema: 1`、`slug`、`name`（非空字符串）、`blocks`（非空字符串数组，按数组顺序拼装）。
+- 可选：`description`（字符串）。**未知顶层字段忽略**（向前兼容），必需字段类型错误 / 非法 JSON / 非 UTF-8 一律失败。
+- `slug` 必须等于目录名，且沿用现有 identity id 规则 `[a-z0-9][a-z0-9-]{0,47}`（只小写字母/数字/连字符）。
+- `default` 是**保留** slug：代表老身份的隐含默认包（内容 = `loadPersona(identityDir, identity.persona)`，含未引用文件 warning）。出现 `persona-packs/default/` 视为冲突，明确报错 `SCHEMA_INVALID`。
+- `blocks` 每项是相对该包目录的普通 `.md` 路径：不许绝对路径、盘符、`..`、空段，不许符号链接（路径上任何一段是链接都拒绝），必须是已存在的普通文件；否则报错并指出包 slug。
+- 新包**只按 manifest 的 `blocks`** 拼装，不自动收集目录里未列出的 `.md`；块之间用 `\n` 连接，整体 `trimEnd()`。块内容原样读取（合法 UTF-8，空文件允许、按空块参与拼接）。
+- `persona-packs/` 不存在视为零个新包，老身份完全无感。`persona-packs/` 本身若是符号链接或非目录，报错而不静默跳过。
+- 坏包不跳过：`list` 和 `preview` 都会失败并给出包 slug（缺 `pack.json`、schema 错、slug 不匹配、空 `blocks`、缺块等）。
+- 读取只读：不写文件、不写 session/lock/pending、不联网。
+- 导出/导入：`persona-packs/` 下所有普通文件随身份一起导出并进入 manifest；导入沿用安全规则（白名单 `persona-packs/`、拒绝符号链接与越界路径）。编辑/新建包本轮只靠文件编辑，没有 CLI 写命令。
+
+### CLI
+
+```bash
+# 列包：default 在前，其余按 slug 字典序；文本含 slug / name / 块数 / 是否 default
+node dist/src/cli.js persona list nova [--json]
+
+# 预览某包：文本模式先打印拼好的正文，末尾附 pack / chars / max_chars / over_budget / sources
+node dist/src/cli.js persona preview nova --pack concise [--json]
+node dist/src/cli.js persona preview nova            # 缺省 --pack default = 老 persona 结果
+
+# 可选：dry-run 下预览带该 persona 节的整段 wake（不落盘；非 dry-run 拒绝，选择器归 D3）
+node dist/src/cli.js wake nova --dry-run --persona-pack concise
+```
+
+- `--json` 输出稳定可解析 JSON（只走 stdout；错误走 stderr 非零退出）。`preview --json` 字段：`identity_id`, `pack:{slug,name,description,isDefault}`, `blocks`（manifest 原文顺序）, `text`, `chars`, `max_chars`, `over_budget`, `sources`（身份相对 posix 路径，按拼装顺序）, `warnings`。`list --json` 每项：`slug`, `name`, `description`, `blocks`, `sources`, `isDefault`。
+- `chars` 是 `text` 的 Unicode 码点数（`Array.from(text).length`），与 wake 计字口径一致。
+- 预算口径：读身份 `wake.json` 的 `events.session_start.max_chars`，缺省退回 `defaults.max_chars`，再缺省用代码默认 2400（与 wake 解析一致）；`over_budget = chars > max_chars`。预览不会新建 wake 锁或写任何 state。
+- 错误：用法/校验非零退出，stderr 一行 `CODE: message`；`--json` 时 stdout 不混入错误 JSON。
+- 本命令的名字是 `persona`（不是 `personas`），子命令 `list` / `preview`；`agent-id --help` 已列出。
+
+---
+
 ## 身份定义栏（definition，D1 数据 + CLI + wake + Client）
 
 > 版本号仍是 `0.3.1`（本批只加能力，不 bump、不打 tag）；这是 v0.4.0 / P4 D1 的 **D1a + D1b**。D1b 已在 DSH Client 接上：新建身份表单有可选的多行「身份定义」，身份列表每行有「编辑」入口；Host RPC 增加 `setDefinition` 并让 `createIdentity` 接受可选 `definition`（见下文 P3-beta 节）。
@@ -84,7 +146,7 @@ node dist/src/cli.js define revert nova 0 --author user --expect-version 4   # �
 
 `definition` 在 `identity.json` 内随包自动保留；`definition-history.jsonl` 也已加入导出白名单并随 `manifest.json` 校验哈希/字节数。导回时先校验历史内容（JSONL 可解析、版本从 1 连续递增、author/text 合法），损坏则报 `DEFINITION_INVALID` 且不创建目标目录；导入成功后历史保留，可继续 `define revert` 到导入前的版本。导出的历史**不重写** `version`/`at`/`author`，因此仍是原版本序列（导入时 `--as` 换 slug 不改变历史）。
 
-加 `define` 后 CLI 命令集合：`init` / `list` / `show` / `define` / `wake` / `recall` / `remember` / `trust` / `export` / `import` / `choice`。若想用 `agent-id` 这个命令名，可在本目录执行 `npm link`。`remember` 只写 `providers.json` 当前生效的那一个 provider（`default`，或仅有一个 provider 时的那个）；没有 provider、或该 provider 不支持 remember 时失败退出（非零），不会假装成功。
+加 `define` 后 CLI 命令集合：`init` / `list` / `show` / `define` / `wake` / `recall` / `remember` / `trust` / `export` / `import` / `choice` / `persona`。若想用 `agent-id` 这个命令名，可在本目录执行 `npm link`。`remember` 只写 `providers.json` 当前生效的那一个 provider（`default`，或仅有一个 provider 时的那个）；没有 provider、或该 provider 不支持 remember 时失败退出（非零），不会假装成功。
 
 导出 / 导入 / 信任管理（未 `npm link` 时把 `agent-id` 换成 `node dist/src/cli.js`）：
 
@@ -181,6 +243,7 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 | `src/import.ts` | 导入：校验 + 原子复制 + 强制不可信 | T3 |
 | `src/commands/{export,import,trust}.ts` | CLI 子命令 | T3 |
 | `src/commands/{init,wake,recall}.ts` | CLI 子命令 | T1/T2 |
+| `src/persona-pack.ts` / `src/commands/persona.ts` | 人格包：读取/校验/预览（default + persona-packs） | v0.4.0 P4-D2 |
 | `src/version.ts` | 版本单一来源：读 `package.json`（`--version` 与 MCP clientInfo 共用） | v0.2.1 |
 | `src/dsh/index.ts` / `dsh/cordis.patch.yml` | DSH host 适配器：生命周期 wake 注入（startup；resume/clear/compact 去重保持；真实 `/compact` 经 `compaction/end` 补注） | v0.2.0 |
 | `test/*.test.ts` | 安全与往返测试 | T1/T2/T3 |
@@ -192,6 +255,7 @@ node dist/src/cli.js trust nova local           # 切换 local 的 trusted（tru
 identities/<id>/
 ├─ identity.json      # 必需：uid（UUIDv7）、id、name、description…
 ├─ persona/*.md       # 人格（预算内拼接）
+├─ persona-packs/<slug>/pack.json + *.md  # 命名人格包（v0.4.0 D2；可选，default 为老 persona 保留）
 ├─ handoff.md         # 交接
 ├─ wake.json          # wake 配置
 ├─ providers.json     # 记忆后端 + trusted

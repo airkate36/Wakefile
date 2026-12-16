@@ -8,7 +8,7 @@ import type { IdentityConfig } from "../types.js";
 import { parseArgs, opt } from "../util/args.js";
 
 const USAGE =
-  "Usage: agent-id wake <id|path> [--session <sid>] [--anchor <old-session-id>] [--dry-run] [--json] [--strict] [--expect-digest <hex>]";
+  "Usage: agent-id wake <id|path> [--session <sid>] [--anchor <old-session-id>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug>]";
 
 export async function run(argv: string[]): Promise<number | void> {
   const { positionals, options } = parseArgs(argv, [
@@ -17,6 +17,7 @@ export async function run(argv: string[]): Promise<number | void> {
     "expect-digest",
     "identities-dir",
     "state-dir",
+    "persona-pack",
   ]);
   const anchorId = opt(options, "anchor") ?? null;
   if (
@@ -32,6 +33,17 @@ export async function run(argv: string[]): Promise<number | void> {
   });
   const sessionId = opt(options, "session");
   const dryRun = options["dry-run"] === true;
+  const personaPack = opt(options, "persona-pack");
+  if (options["persona-pack"] !== undefined && personaPack === undefined) {
+    throw new AgentIdentityError("INVALID_ARGS", "--persona-pack requires a value.");
+  }
+  if (personaPack !== undefined && !dryRun) {
+    // P4-D2: choosing a pack for a real session belongs to D3 (selector + lock).
+    throw new AgentIdentityError(
+      "INVALID_ARGS",
+      "--persona-pack is preview-only and requires --dry-run; pack selection for real wake output is not implemented yet."
+    );
+  }
 
   let identityDir: string;
   let cfg: IdentityConfig;
@@ -80,6 +92,7 @@ export async function run(argv: string[]): Promise<number | void> {
     dryRun,
     strict: options["strict"] === true,
     recallFn: recallForWake,
+    ...(personaPack !== undefined ? { personaPack } : {}),
     ...(anchorNote !== undefined ? { headerNote: anchorNote } : {}),
     ...(anchorId !== null ? { lockSource: "explicit" as const, anchorId } : {}),
   });

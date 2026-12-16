@@ -14,7 +14,8 @@ const COMMANDS = [
   "trust",
   "export",
   "import",
-  "choice"
+  "choice",
+  "persona"
 ] as const;
 
 type CommandModule = {
@@ -34,11 +35,14 @@ Usage:
   agent-id define history <id|path> [--json]
   agent-id define revert <id|path> <version> --author user|agent --expect-version <n> [--reason <text>] [--json]
       identity definition (inline identity.json field; history in definition-history.jsonl; version 0 = empty)
-  agent-id wake <id|path> [--session <sid>] [--dry-run] [--json] [--strict] [--expect-digest <hex>]
+  agent-id wake <id|path> [--session <sid>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug> (with --dry-run)]
   agent-id wake --anchor <old-session-id> [--session <sid>] [--dry-run] [--json]
   agent-id recall <id|path> [--session <sid>] "query"
   agent-id remember <id|path> [--session <sid>] [--identities-dir <dir>] [--state-dir <dir>] "text"
   agent-id choice <state|identities|anchors|set|clear|pending> ...   (new-session identity selection)
+  agent-id persona list <id|path> [--json]          list persona packs (default + persona-packs/<slug>)
+  agent-id persona preview <id|path> [--pack <slug>] [--json]
+      preview an assembled persona pack with chars / max_chars / sources (read-only)
   agent-id trust <id> [provider]
   agent-id export <id> [--out <dir>]
   agent-id import <dir> [--as <id>]

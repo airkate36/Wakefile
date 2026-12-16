@@ -114,11 +114,17 @@ export function isExcludedPath(rel: string): boolean {
   return EXCLUDED_TOP.has(top) || top.startsWith(".");
 }
 
-/** Base whitelist: fixed identity files plus anything under `persona/`. */
+/**
+ * Base whitelist: fixed identity files plus anything under `persona/` (legacy
+ * persona blocks) or `persona-packs/` (v0.4.0 named persona packs: each pack's
+ * `pack.json` + `.md` blocks). Paths are still subject to `isSafeRelativePath`
+ * and the no-symlink checks on both export and import.
+ */
 export function isAllowedIdentityPath(rel: string): boolean {
   const norm = rel.replace(/\\/g, "/").replace(/^\.\/+/, "");
   if (FIXED_FILES.includes(norm)) return true;
   if (norm === "persona" || norm.startsWith("persona/")) return true;
+  if (norm === "persona-packs" || norm.startsWith("persona-packs/")) return true;
   return false;
 }
 
@@ -286,6 +292,20 @@ export function collectExportFiles(identityDir: string, id: MinimalIdentity): st
       throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `persona 不是目录: ${personaDir}`);
     }
     for (const f of walkRegularFiles(personaDir)) set.add(f);
+  }
+
+  // v0.4.0 persona packs: export every regular file under `persona-packs/`
+  // (all pack dirs, their pack.json and .md blocks), refusing symlinks.
+  const packsDir = join(identityDir, "persona-packs");
+  if (existsSync(packsDir)) {
+    const st = lstatSync(packsDir);
+    if (st.isSymbolicLink()) {
+      throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `导出拒绝符号链接: ${packsDir}`);
+    }
+    if (!st.isDirectory()) {
+      throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `persona-packs 不是目录: ${packsDir}`);
+    }
+    for (const f of walkRegularFiles(packsDir)) set.add(f);
   }
 
   for (const name of [
