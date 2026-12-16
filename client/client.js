@@ -93,6 +93,8 @@
 
         function errorTitle(err) {
           var code = err && err.code ? String(err.code) : ''
+          var msg = err && err.message ? String(err.message) : ''
+          if ((code === 'INVALID_ARGS' || code === 'SCHEMA_INVALID' || code === 'IDENTITY_INVALID') && /persona|人格包/i.test(msg)) return '人格包不可用'
           if (code === 'IDENTITY_NOT_FOUND') return '这个身份已被删除'
           if (code === 'IDENTITY_INVALID' || code === 'IDENTITY_ID_CONFLICT') return '身份记录损坏'
           if (code === 'ANCHOR_UNAVAILABLE') return '锚点不可用'
@@ -114,6 +116,12 @@
         function errorDetail(err) {
           var code = err && err.code ? String(err.code) : ''
           var field = err && err.details && err.details.field ? err.details.field : ''
+          // P4-D3b: a rejected persona pack carries the Host's specific reason
+          // (missing/invalid pack.json, bad slug); show it instead of the
+          // generic identity copy.
+          if ((code === 'IDENTITY_INVALID' || code === 'SCHEMA_INVALID' || code === 'INVALID_ARGS') && err && err.message && /persona|人格包/i.test(String(err.message))) {
+            return String(err.message)
+          }
           if (code === 'IDENTITY_NOT_FOUND') return '该身份已删除，请改选其他身份，或这次先不启用。'
           if (code === 'IDENTITY_INVALID') return '身份记录损坏，请改选其他身份，或这次先不启用。'
           if (code === 'IDENTITY_ID_CONFLICT' || code === 'IDENTITY_EXISTS') return '已有同名标识的身份，请换一个 slug 或名字。'
@@ -176,7 +184,7 @@
             }
             if (sel.mode === 'identity' && (sel.identityId || sel.identityName)) {
               out.tone = 'override'
-              out.value = (sel.identityName || sel.identityId) + (sel.anchorId ? ' · 接续…' : '')
+              out.value = (sel.identityName || sel.identityId) + (sel.anchorId ? ' · 接续…' : '') + packSuffix(state, sel, sel.identityId)
               if (state.overridesWorkspace && ws.identityName) {
                 out.note = '与工作区默认不同（默认：' + ws.identityName + '）'
               }
@@ -192,7 +200,7 @@
               out.value = '默认身份失效'
               return out
             } else if (sel.identityName) {
-              out.value = sel.identityName
+              out.value = sel.identityName + packSuffix(state, sel, sel.identityId || ws.identityId)
               return out
             }
             if (ws.slug) {
@@ -229,6 +237,73 @@
           return '工作区默认身份不可用'
         }
 
+        // P4-D3b: persona pack labels. `default` keeps the implicit legacy name.
+        function packDisplayName(pack, slug) {
+          if (slug === 'default' || (pack && pack.isDefault)) return '默认人格'
+          if (pack && pack.name) return String(pack.name)
+          return String(slug || 'default')
+        }
+
+        function findIdentityItem(state, id) {
+          if (!state || !id) return null
+          var items = (state.identities && state.identities.items) || []
+          for (var i = 0; i < items.length; i++) {
+            if (items[i] && items[i].id === id) return items[i]
+          }
+          return null
+        }
+
+        function packDisplayFor(state, identityId, slug) {
+          var it = findIdentityItem(state, identityId)
+          var packs = (it && it.persona_packs) || []
+          var found = null
+          for (var i = 0; i < packs.length; i++) {
+            if (packs[i] && packs[i].slug === slug) found = packs[i]
+          }
+          return packDisplayName(found, slug)
+        }
+
+        // Non-default pack marker appended after the identity name on the hero chip.
+        function packSuffix(state, selection, identityId) {
+          var sel = selection || {}
+          var slug = typeof sel.personaPack === 'string' && sel.personaPack ? sel.personaPack : 'default'
+          if (slug === 'default') return ''
+          return ' · 人格 ' + packDisplayFor(state, identityId || sel.identityId, slug)
+        }
+
+        function packsOfIdentity(state, identityId) {
+          var it = findIdentityItem(state, identityId)
+          var list = (it && it.persona_packs) || []
+          var out = []
+          for (var i = 0; i < list.length; i++) if (list[i] && list[i].slug) out.push(list[i])
+          out.sort(function (a, b) { return (b.slug === 'default' || b.isDefault ? 1 : 0) - (a.slug === 'default' || a.isDefault ? 1 : 0) })
+          return out
+        }
+
+        /**
+         * The effective (identity, pack) a new-session hero may change, derived
+         * only from Host state. Returns null when the session is not enabled
+         * (none), is in an error state, or the identity cannot be resolved.
+         */
+        function effectivePackChoice(state) {
+          var sel = (state && state.selection) || {}
+          var ws = (state && state.workspace) || {}
+          if (!state || sel.locked || sel.source === 'locked' || sel.error) return null
+          if (sel.mode === 'none') return null
+          if (sel.source === 'pending' && sel.mode === 'identity' && sel.identityId) {
+            return { identityId: sel.identityId, slug: sel.personaPack || 'default', anchorId: sel.anchorId || null }
+          }
+          if (sel.source === 'workspace' && ws.mapped !== false && ws.valid !== false && !ws.error && ws.identityId) {
+            return { identityId: ws.identityId, slug: sel.personaPack || 'default', anchorId: null }
+          }
+          return null
+        }
+
+        function noneSelected(state) {
+          var sel = (state && state.selection) || {}
+          return sel.mode === 'none' || sel.source === 'none'
+        }
+
         function currentChecked(state) {
           var sel = (state && state.selection) || {}
           if (sel.source === 'pending' || sel.source === 'invalid') return { kind: sel.mode === 'none' ? 'none' : (sel.anchorId ? 'anchor' : 'identity'), id: sel.identityId || null, anchorId: sel.anchorId || null }
@@ -251,6 +326,7 @@
           right: [['path', { d: 'm9 6 6 6-6 6' }]],
           info: [['circle', { cx: 12, cy: 12, r: 8.5 }], ['path', { d: 'M12 11v5M12 8h.01' }]],
           lock: [['rect', { x: 5, y: 10, width: 14, height: 10, rx: 2.5 }], ['path', { d: 'M8 10V7a4 4 0 0 1 8 0v3M12 14v2' }]],
+          persona: [['path', { d: 'M12 3 4 7l8 4 8-4-8-4Z' }], ['path', { d: 'm4 12 8 4 8-4' }], ['path', { d: 'm4 17 8 4 8-4' }]],
         }
 
         function Icon(props) {
@@ -330,6 +406,8 @@
           '.ai-idp-line{display:flex;align-items:center;gap:7px;min-width:0}',
           '.ai-idp-item-title{font-size:12px;font-weight:520;line-height:1.35;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
           '.ai-idp-desc{margin-top:3px;color:#6d8092;font-size:10px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+          '.ai-idp-pack-desc{white-space:normal;overflow:visible;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}',
+          '.ai-idp-pack-cur{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px}',
           '.ai-idp-trail{flex:0 0 auto;display:flex;align-items:center;gap:6px;color:#617589}',
           '.ai-idp-check{color:#8db8f3}',
           '.ai-idp-tag{color:#7896b5;font-size:9px;padding:2px 5px;border:1px solid rgba(126,160,195,.12);border-radius:4px;white-space:nowrap}',
@@ -508,6 +586,7 @@
           var viewRef = useRef(null)
           var openRef = useRef(false)
           var snapRef = useRef(snap)
+          var retryRef = useRef(null)
           var firstWsRef = useRef(true)
           var firstViewRef = useRef(true)
           openRef.current = ui.open
@@ -719,6 +798,7 @@
             var height = pop && pop.offsetHeight ? pop.offsetHeight : 0
             setPos(computePos(rect, height, typeof window !== 'undefined' ? window.innerWidth : 1280, typeof window !== 'undefined' ? window.innerHeight : 800))
             setUi(function (u) { return Object.assign({}, u, { open: true, view: 'main', busy: null, saveError: null, creating: false, formErr: null, notice: '', savedNotice: '' }) })
+            retryRef.current = null
             doFetch(false)
           }
 
@@ -744,6 +824,7 @@
 
           function selectChoice(choice, successText) {
             if (ui.busy || sending || !sessionId) return
+            retryRef.current = null
             seqRef.current++
             var mySeq = seqRef.current
             if (abortRef.current) {
@@ -757,11 +838,35 @@
               if (res.ok) {
                 applyNewState(res.value, successText)
               } else if (!res.aborted) {
+                // Keep the failed choice retryable and restore the picker to
+                // the pre-selection Host state (never show a fake selection).
+                retryRef.current = function () { selectChoice(choice, successText) }
                 setUi(function (u) { return Object.assign({}, u, { busy: null, saveError: res.error }) })
+                doFetch(false)
               } else {
                 setUi(function (u) { return Object.assign({}, u, { busy: null }) })
               }
             })
+          }
+
+          // P4-D3b: back to the main identity menu (stack pop inside the popover).
+          function goMainMenu() {
+            retryRef.current = null
+            setUi(function (u) { return Object.assign({}, u, { view: 'main', saveError: null, formErr: null, savedNotice: '' }) })
+          }
+
+          // P4-D3b: persona pack picker (same popover, stack view = 'persona').
+          function openPersona() {
+            if (ui.busy || sending) return
+            retryRef.current = null
+            setUi(function (u) { return Object.assign({}, u, { view: 'persona', formErr: null, saveError: null, savedNotice: '' }) })
+          }
+
+          function selectPack(choice, pack) {
+            if (ui.busy || sending) return
+            var payload = { mode: 'identity', identityId: choice.identityId, personaPack: pack.slug }
+            if (choice.anchorId) payload.anchorId = choice.anchorId
+            selectChoice(payload, '已选择人格包：' + packDisplayName(pack, pack.slug))
           }
 
           // ----------------------------------------------------------------
@@ -884,7 +989,10 @@
             if (key === 'Escape') {
               if (e.preventDefault) e.preventDefault()
               if (e.stopPropagation) e.stopPropagation()
-              closePopover(true)
+              // P4-D3b: sub-views pop one level back to the main menu first;
+              // only Escape from the main menu closes the popover (as before).
+              if (ui.view !== 'main') goMainMenu()
+              else closePopover(true)
               return
             }
             if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return
@@ -1041,6 +1149,9 @@
             var body = null
             var selectionError = data && data.selection && data.selection.error ? data.selection.error : null
             var alertErr = ui.saveError || (failed ? snap.error : null) || selectionError
+            // Only offer the retry action for errors that can be retried by an
+            // explicit user action (I/O retryable or a failed select).
+            var allowAlertRetry = !!(ui.saveError && retryRef.current)
             var header = null
             var footer = null
 
@@ -1190,6 +1301,40 @@
                   })(invalidList[j])
                 }
 
+                // P4-D3b: persona pack entry — hidden for "不启用" (never borrow
+                // the workspace default's pack in none mode).
+                if (!noneSelected(data)) {
+                  var packChoiceMain = effectivePackChoice(data)
+                  var packIdentityId = packChoiceMain ? packChoiceMain.identityId : ((data.selection && data.selection.identityId) || ws.identityId || null)
+                  var packCurrentSlug = (data.selection && typeof data.selection.personaPack === 'string' && data.selection.personaPack) || 'default'
+                  var packsMain = packsOfIdentity(data, packIdentityId)
+                  var packNameMain = packDisplayFor(data, packIdentityId, packCurrentSlug)
+                  var packRowDisabled = busy || sending || !packChoiceMain
+                  items.push(
+                    h(
+                      'button',
+                      {
+                        key: 'item-persona',
+                        type: 'button',
+                        role: 'menuitem',
+                        className: 'ai-idp-item ai-idp-persona-entry',
+                        disabled: packRowDisabled,
+                        'aria-disabled': packRowDisabled ? 'true' : undefined,
+                        'aria-haspopup': 'menu',
+                        onClick: packRowDisabled ? undefined : openPersona,
+                      },
+                      h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'persona', size: 14 })),
+                      h(
+                        'span',
+                        { className: 'ai-idp-body' },
+                        h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '人格包')),
+                        h('span', { className: 'ai-idp-desc' }, !packChoiceMain ? '当前身份不可用，无法选择人格包' : packsMain.length ? packNameMain : '此身份没有可用的人格包')
+                      ),
+                      h('span', { className: 'ai-idp-trail' }, h('span', { className: 'ai-idp-pack-cur' }, packNameMain), h(Icon, { name: 'right', size: 13 }))
+                    )
+                  )
+                }
+
                 items.push(
                   h(
                     'button',
@@ -1270,6 +1415,89 @@
                 { className: 'ai-idp-footer' },
                 h(Icon, { name: 'info', size: 12 }),
                 h('span', {}, '优先级：本次显式选择 > 工作区映射 > 不注入。改工作区不会覆盖已做的显式选择。')
+              )
+            } else if (ui.view === 'persona') {
+              // P4-D3b: pick a persona pack for the effective identity.
+              var packChoice = effectivePackChoice(data)
+              var packName = data ? ((data.selection && data.selection.identityName) || (packChoice && packChoice.identityId) || '') : ''
+              if (!packName && packChoice) {
+                var pItem = findIdentityItem(data, packChoice.identityId)
+                packName = pItem ? (pItem.name || pItem.id) : packChoice.identityId
+              }
+              var packSlug = packChoice ? packChoice.slug : ((data && data.selection && data.selection.personaPack) || 'default')
+              header = h(
+                'header',
+                { className: 'ai-idp-header' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'ai-idp-back',
+                    'aria-label': '返回身份选项',
+                    disabled: busy,
+                    onClick: goMainMenu,
+                  },
+                  h(Icon, { name: 'back', size: 14 })
+                ),
+                h(
+                  'div',
+                  { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '人格包'),
+                  h('div', { className: 'ai-idp-subtitle' }, packChoice ? packName + ' · 当前 ' + packDisplayFor(data, packChoice.identityId, packSlug) : '当前不可选择人格包')
+                )
+              )
+              if (failed || reading) {
+                body = failed
+                  ? h(AlertBlock, { error: snap.error, allowRetry: true, busy: busy, onRetry: function () { doFetch(true) } })
+                  : h('div', { className: 'ai-idp-loading' }, '正在读取人格包…')
+              } else if (data) {
+                if (!packChoice) {
+                  var whyNoPack = noneSelected(data) ? '本次对话不启用身份，不注入人格包' : '当前身份不可用或选择未生效，无法选择人格包'
+                  body = h('div', { className: 'ai-idp-empty', role: 'status' }, whyNoPack)
+                } else {
+                  var packs = packsOfIdentity(data, packChoice.identityId)
+                  if (!packs.length) {
+                    body = h('div', { className: 'ai-idp-empty', role: 'status' }, '此身份没有可用的人格包')
+                  } else {
+                    var packRows = packs.map(function (p) {
+                      var checked = p.slug === packSlug
+                      return h(
+                        'button',
+                        {
+                          key: 'pack-' + p.slug,
+                          type: 'button',
+                          role: 'menuitemradio',
+                          'aria-checked': checked ? 'true' : 'false',
+                          className: 'ai-idp-item ai-idp-pack',
+                          'data-pack': p.slug,
+                          disabled: busy || sending,
+                          'aria-disabled': busy || sending ? 'true' : undefined,
+                          onClick: function () { selectPack(packChoice, p) },
+                        },
+                        h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'persona', size: 14 })),
+                        h(
+                          'span',
+                          { className: 'ai-idp-body' },
+                          h(
+                            'span',
+                            { className: 'ai-idp-line' },
+                            h('span', { className: 'ai-idp-item-title' }, packDisplayName(p, p.slug)),
+                            (p.slug === 'default' || p.isDefault) ? h('span', { className: 'ai-idp-tag' }, '默认') : null
+                          ),
+                          p.description ? h('span', { className: 'ai-idp-desc ai-idp-pack-desc' }, p.description) : null
+                        ),
+                        h('span', { className: 'ai-idp-trail' }, checked ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
+                      )
+                    })
+                    body = h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '人格包选项' }, packRows)
+                  }
+                }
+              }
+              footer = h(
+                'footer',
+                { className: 'ai-idp-footer' },
+                h(Icon, { name: 'info', size: 12 }),
+                h('span', {}, '只改本次对话的人格包，不改身份；首条消息发送后锁定。')
               )
             } else if (ui.view === 'anchor') {
               header = h(
@@ -1567,7 +1795,15 @@
 
             var popChildren = []
             if (alertErr && !(ui.view === 'main' && failed && !data)) {
-              popChildren.push(h(AlertBlock, { key: 'alert', error: alertErr }))
+              popChildren.push(
+                h(AlertBlock, {
+                  key: 'alert',
+                  error: alertErr,
+                  allowRetry: allowAlertRetry,
+                  busy: busy,
+                  onRetry: allowAlertRetry ? retryRef.current : undefined,
+                })
+              )
             }
             if (header) popChildren.push(header)
             if (body) popChildren.push(body)
@@ -1665,6 +1901,10 @@
               workspaceBadge: workspaceBadge,
               defaultDescription: defaultDescription,
               currentChecked: currentChecked,
+              packDisplayName: packDisplayName,
+              packSuffix: packSuffix,
+              packsOfIdentity: packsOfIdentity,
+              effectivePackChoice: effectivePackChoice,
               slot: SLOT,
               slotId: SLOT_ID,
               rpcChannel: RPC_CHANNEL,
