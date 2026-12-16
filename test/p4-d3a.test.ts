@@ -1,4 +1,4 @@
-import test from "node:test";
+﻿import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -1094,4 +1094,82 @@ test("D3.1 switchPersonaPackValidated: 只改人格包字段并追加 switch 记
   );
   assert.equal(fs.readFileSync(lockPath, "utf8"), rawAfterSwitch);
   assert.notEqual(beforeRaw, rawAfterSwitch);
+});
+
+
+
+test("P0-3 RPC: deleteIdentity rejects locks even with force=true; detachSessions=true passes through and returns backupId/detachedLocks", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  // Clean broken packs left by fixture? Not needed for alpha; ensure beta is valid too.
+  fs.rmSync(path.join(fx.betaDir, "persona-packs"), { recursive: true, force: true });
+  const alphaDir = path.join(fx.identitiesDir, "alpha");
+  const uid = JSON.parse(fs.readFileSync(path.join(alphaDir, "identity.json"), "utf8")).uid as string;
+  // Lock s-rpc-del to alpha using the validated choice helper (keeps the real lock schema).
+  const validated = validateChoice({ stateDir: fx.stateDir, identitiesDir: fx.identitiesDir, choice: { mode: "identity", identityId: "alpha" } });
+  assert.equal(validated.mode, "identity");
+  if (validated.mode !== "identity") return;
+  bindValidatedChoice(fx.stateDir, "s-rpc-del", validated);
+  assert.equal(readSessionLock(fx.stateDir, "s-rpc-del")?.identity_id, "alpha");
+  assert.equal(readSessionLock(fx.stateDir, "s-rpc-del")?.identity_uid, uid);
+
+  const agents = new Map<string, unknown>([["s-rpc-del", { id: "s-rpc-del" }]]);
+  const service = new IdentityRpcService({
+    config: { identitiesDir: fx.identitiesDir, stateDir: fx.stateDir },
+    getAgent: (id) => agents.get(id),
+    resolveWorkspace: {
+      mapped: () => true,
+      match: () => null,
+      fallbackSlug: () => null,
+      ensure: async () => fx.root,
+    },
+    warn: () => {},
+  });
+  const signal = new AbortController().signal;
+
+  const preview = (await service.call(
+    "identityDeletePreview",
+    { sessionId: "s-rpc-del", identityId: "alpha" },
+    signal
+  )) as RpcResult<{ canDelete: boolean; canForce: boolean; canDetachSessions: boolean }>;
+  assert.equal(preview.ok, true, preview.ok ? "" : JSON.stringify(preview.error));
+  if (preview.ok) {
+    assert.equal(preview.value.canForce, false);
+    assert.equal(preview.value.canDetachSessions, true);
+  }
+
+  // Old semantics via RPC: force=true must NOT detach a locked session.
+  const forced = (await service.call(
+    "deleteIdentity",
+    { sessionId: "s-rpc-del", identityId: "alpha", confirm: "alpha", force: true },
+    signal
+  )) as RpcResult<unknown>;
+  assert.equal(forced.ok, false);
+  if (!forced.ok) assert.match(forced.error.message, /--detach-sessions/);
+  assert.equal(readSessionLock(fx.stateDir, "s-rpc-del")?.identity_id, "alpha");
+
+  // Non-boolean detachSessions is rejected as invalid args.
+  const bad = (await service.call(
+    "deleteIdentity",
+    { sessionId: "s-rpc-del", identityId: "alpha", confirm: "alpha", detachSessions: "yes" },
+    signal
+  )) as RpcResult<unknown>;
+  assert.equal(bad.ok, false);
+
+  // Explicit detachSessions passes through and deletes.
+  const detached = (await service.call(
+    "deleteIdentity",
+    { sessionId: "s-rpc-del", identityId: "alpha", confirm: "alpha", detachSessions: true },
+    signal
+  )) as RpcResult<{ state: ClientState; deleted: { identityId: string; backupId: string; detachedLocks: number; detachedPending: number } }>;
+  assert.equal(detached.ok, true, detached.ok ? "" : JSON.stringify(detached.error));
+  if (!detached.ok) return;
+  assert.equal(detached.value.deleted.identityId, "alpha");
+  assert.equal(detached.value.deleted.detachedLocks, 1);
+  assert.ok(detached.value.deleted.backupId.length > 0);
+  assert.equal(fs.existsSync(alphaDir), false);
+  assert.equal(readSessionLock(fx.stateDir, "s-rpc-del"), null);
+  const state = (await service.call("state", { sessionId: "s-rpc-del" }, signal)) as RpcResult<ClientState>;
+  assert.equal(state.ok, true, state.ok ? "" : JSON.stringify(state.error));
+  if (state.ok) assert.equal(state.value.selection.source, "none");
 });

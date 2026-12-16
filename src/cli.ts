@@ -51,9 +51,10 @@ Usage:
   agent-id persona list <id|path> [--json]          list persona packs (default + persona-packs/<slug>)
   agent-id persona preview <id|path> [--pack <slug>] [--json]
       preview an assembled persona pack with chars / max_chars / sources (read-only)
-  agent-id identity delete <slug> [--dry-run] [--yes] [--force] [--identities-dir <dir>] [--state-dir <dir>] [--json]
+  agent-id identity delete <slug> [--dry-run] [--yes] [--force] [--detach-sessions] [--identities-dir <dir>] [--state-dir <dir>] [--json]
   agent-id identity restore <backupDir|backupId> [--identities-dir <dir>] [--state-dir <dir>] [--json]
-      delete an identity (preview by default; --yes to delete; --force detaches locks/pending only) or restore a backup
+  agent-id identity rebind <backupId> --session <sessionId> [--identities-dir <dir>] [--state-dir <dir>] [--json]
+      delete an identity (preview by default; --yes to delete; --force detaches pending only; --detach-sessions explicitly detaches locked sessions after backup) / restore a backup / rebind one session lock from a backup
   agent-id trust <id> [provider]
   agent-id export <id> [--out <dir>]
   agent-id import <dir> [--as <id>]

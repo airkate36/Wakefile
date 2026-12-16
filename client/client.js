@@ -3136,16 +3136,18 @@
                     )
                   )
                 }
-                if (delPreview.canForce && !delPreview.canDelete) {
+                if ((delPreview.canForce || delPreview.canDetachSessions) && !delPreview.canDelete) {
                   var cf = delPreview.counts || {}
                   var nLocks = typeof cf.lockedSessions === 'number' ? cf.lockedSessions : 0
                   var nPend = typeof cf.pendingSessions === 'number' ? cf.pendingSessions : 0
                   var parts = []
                   if (nLocks > 0) parts.push(nLocks + ' 个已锁会话')
                   if (nPend > 0) parts.push(nPend + ' 个待生效选择')
+                  var hintText = nLocks > 0
+                    ? '有 ' + parts.join('、') + '引用；界面不会主动解绑已锁会话。删除前会先备份身份与会话锁，备份后可用 identity restore <备份ID> 恢复；如需在命令行解绑并删除，请显式使用 --detach-sessions，或先恢复身份'
+                    : '有 ' + parts.join('、') + '引用；删除前会先备份身份与会话锁，备份后可用 identity restore <备份ID> 恢复；待生效选择可在命令行用 --force 解除后删除，或先恢复身份'
                   delChildren.push(
-                    h('div', { key: 'forcehint', className: 'ai-idp-hint' },
-                      '有 ' + parts.join('、') + '引用；请先在命令行用 --force 解除绑定后再删，或先解除引用')
+                    h('div', { key: 'forcehint', className: 'ai-idp-hint' }, hintText)
                   )
                 }
                 if (delPreview.canDelete) {

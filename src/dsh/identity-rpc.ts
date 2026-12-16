@@ -650,6 +650,7 @@ function rpcFailure(error: unknown): RpcError {
       if (Array.isArray(d["reasons"])) details["reasons"] = d["reasons"];
       if (d["counts"] && typeof d["counts"] === "object") details["counts"] = d["counts"];
       if (typeof d["canForce"] === "boolean") details["canForce"] = d["canForce"];
+      if (typeof d["canDetachSessions"] === "boolean") details["canDetachSessions"] = d["canDetachSessions"];
     }
     return { code: error.code, message: safeRpcMessage(error.code, error.message), details };
   }
@@ -1684,7 +1685,7 @@ export class IdentityRpcService {
     payload: Record<string, unknown>,
     signal: AbortSignal
   ): Promise<RpcResult<ClientIdentityDeleteResult>> {
-    assertOnlyKeys(payload, ["sessionId", "identityId", "confirm", "force"], "deleteIdentity payload");
+    assertOnlyKeys(payload, ["sessionId", "identityId", "confirm", "force", "detachSessions"], "deleteIdentity payload");
     const sessionId = requireSessionId(payload);
     const identityId = requireSlug(payload["identityId"], "identityId");
     const confirm = payload["confirm"];
@@ -1699,6 +1700,11 @@ export class IdentityRpcService {
       if (typeof payload["force"] !== "boolean") throw invalidArgs("force must be a boolean.");
       force = payload["force"];
     }
+    let detachSessions = false;
+    if (payload["detachSessions"] !== undefined && payload["detachSessions"] !== null) {
+      if (typeof payload["detachSessions"] !== "boolean") throw invalidArgs("detachSessions must be a boolean.");
+      detachSessions = payload["detachSessions"];
+    }
     if (signal?.aborted) throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
     const { stateDir, identitiesDir } = this.dirs();
     const result = hostDeleteIdentity({
@@ -1706,6 +1712,7 @@ export class IdentityRpcService {
       stateDir,
       identityId,
       force,
+      detachSessions,
       confirm,
       now: this.now(),
     });

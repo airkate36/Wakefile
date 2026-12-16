@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { AgentIdentityError } from "./errors.js";
 import { isValidSlug } from "./identity.js";
+import { sessionLockPath } from "./session.js";
+import { writeTextFileAtomic } from "./util/fs.js";
 
 /**
- * v0.4.4 identity deletion (Host-side core).
+ * v0.4.4 / P0-2+P0-3 identity deletion (Host-side core).
  *
  * Rules (design §4):
  *  - Target = identitiesDir/<slug> with a readable identity.json; uid from it.
@@ -13,12 +15,32 @@ import { isValidSlug } from "./identity.js";
  *    pending selections (identity_id === slug), external memory providers
  *    (providers.json with at least one provider). A corrupt lock/pending file
  *    fails closed: we cannot prove there is no reference.
- *  - force only bypasses locked/pending references (never providers, never a
- *    corrupt reference file). It detaches (moves aside) the lock/pending files;
- *    DSH session records are never touched.
- *  - Delete = backup first (rename when possible, copy+rm across volumes), then
- *    move detached references into the backup, then move the identity dir into
- *    the backup. The backup dir is complete and restorable.
+ *  - `force` only detaches pending selections. Locked sessions can only be
+ *    detached with the explicit `detachSessions` opt-in. Neither can bypass an
+ *    external provider or a corrupt reference file. DSH session records are
+ *    never touched.
+ *  - Deletion is backup-first and transactional around the backup:
+ *      1. create backupDir/references, write manifest.json (atomic),
+ *         copy the references that will be detached into the backup;
+ *      2. write a detached-marker record per locked session that will be
+ *         detached (`<stateDir>/detached/sessions/<sha256(session_id)>.json`);
+ *         if that fails nothing is deleted and no lock is removed;
+ *      3. move the identity dir into backupDir/identity:
+ *           - same-volume rename; only EXDEV falls back to copy + delete-source;
+ *           - same-volume rename refused (EPERM/EACCES/...) fails directly
+ *             without falling back to a half-deleting copy+rm; source stays
+ *             intact, partial backup and marker records are cleaned up;
+ *           - EXDEV copy succeeds then deleting the source fails: the backup
+ *             is complete and kept forever ("delete incomplete"), the thrown
+ *             STATE_IO_ERROR says so and points to `identity restore`;
+ *             detached bookkeeping is rolled back because no lock was removed;
+ *      4. only after the backup is complete, remove the detached lock/pending
+ *         files (best-effort, exactly as before).
+ *  - `restoreIdentity` restores the identity and all backed-up references and
+ *    clears detached-marker records that belong to this backup for the
+ *    sessions it actually restored.
+ *  - `rebindIdentitySession` restores one session lock from a backup when the
+ *    current identity still exists with the manifest's uid.
  */
 
 export interface IdentityDeleteReason {
@@ -35,7 +57,10 @@ export interface IdentityDeletePreview {
   identityId: string;
   name: string;
   canDelete: boolean;
+  /** True only when pending selections are the (only) force-detachable blockers. */
   canForce: boolean;
+  /** True when locked sessions exist and may be detached with explicit `--detach-sessions`. */
+  canDetachSessions: boolean;
   reasons: IdentityDeleteReason[];
   counts: IdentityDeleteCounts;
   externalProvider: boolean;
@@ -65,6 +90,25 @@ export interface IdentityRestoreResult {
   uid: string;
   restoredLocks: number;
   restoredPending: number;
+  clearedDetached: number;
+}
+
+/** P0-3: trace left behind when a locked session was detached by identity deletion. */
+export interface DetachedSessionRecord {
+  schema: 1;
+  session_id: string;
+  identity_id: string;
+  identity_uid: string;
+  backup_id: string;
+  detached_at: string;
+}
+
+export interface IdentityRebindResult {
+  identityId: string;
+  uid: string;
+  sessionId: string;
+  lockFile: string;
+  detachedRecordRemoved: boolean;
 }
 
 interface RefScan {
@@ -76,6 +120,15 @@ interface RefScan {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+/** `<stateDir>/detached/sessions/<sha256(session_id)>.json` (keyed by the record's session_id). */
+export function detachedSessionRecordPath(stateDir: string, sessionId: string): string {
+  return path.join(stateDir, "detached", "sessions", `${sha256Hex(sessionId)}.json`);
 }
 
 /** List *.json regular files in a directory; missing directory -> []. */
@@ -199,6 +252,10 @@ function reasonsOf(scan: RefScan, slug: string): IdentityDeleteReason[] {
   return reasons;
 }
 
+function hasHardBlocking(scan: RefScan): boolean {
+  return scan.externalProvider || scan.corrupt.length > 0;
+}
+
 /** Validate the target identity directory; throws IDENTITY_NOT_FOUND / IDENTITY_INVALID. */
 function loadTarget(identitiesDir: string, slug: string): { dir: string; uid: string; name: string } {
   if (!isValidSlug(slug)) {
@@ -237,30 +294,22 @@ export function previewIdentityDelete(input: { identitiesDir: string; stateDir: 
   const scan = scanReferences(stateDir, target.dir, identityId, target.uid);
   const reasons = reasonsOf(scan, identityId);
   const counts: IdentityDeleteCounts = { lockedSessions: scan.lockedFiles.length, pendingSessions: scan.pendingFiles.length };
-  const hasBlocking = scan.externalProvider || scan.corrupt.length > 0;
+  const blocking = hasHardBlocking(scan);
   return {
     identityId,
     name: target.name,
     canDelete: reasons.length === 0,
-    canForce: reasons.length > 0 && !hasBlocking,
+    // `force` now only ever means "detach pending selections"; it can finish a
+    // delete only when no locked session stands in the way.
+    canForce: !blocking && scan.pendingFiles.length > 0 && scan.lockedFiles.length === 0,
+    // Explicit `--detach-sessions` is the only way to detach locked sessions
+    // (and, being a superset of the old override, pending selections too).
+    canDetachSessions: !blocking && scan.lockedFiles.length > 0,
     reasons,
     counts,
     externalProvider: scan.externalProvider,
     hasLocalMemory: detectLocalMemory(target.dir),
   };
-}
-
-/** Rename or copy+rm a directory. Source disappears on success. */
-function moveDir(src: string, dest: string): void {
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  try {
-    fs.renameSync(src, dest);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== "EXDEV" && code !== "EPERM" && code !== "EACCES") throw err;
-    fs.cpSync(src, dest, { recursive: true, errorOnExist: true, force: false });
-    fs.rmSync(src, { recursive: true, force: true });
-  }
 }
 
 function backupStamp(now: Date): string {
@@ -270,11 +319,30 @@ function backupStamp(now: Date): string {
   return `${y}${mo}${d}T${h}${mi}${s}${ms}Z`;
 }
 
+interface WrittenRecord {
+  file: string;
+  previous: string | null;
+}
+
+/** Restore previously-written detached records to their prior state (rollback only). */
+function rollbackRecords(written: WrittenRecord[]): void {
+  for (let i = written.length - 1; i >= 0; i--) {
+    const entry = written[i]!;
+    try {
+      if (entry.previous === null) fs.rmSync(entry.file, { force: true });
+      else writeTextFileAtomic(entry.file, entry.previous);
+    } catch { /* best effort rollback of bookkeeping */ }
+  }
+}
+
 export function deleteIdentity(input: {
   identitiesDir: string;
   stateDir: string;
   identityId: string;
+  /** Only detaches pending selections. Never detaches locked sessions. */
   force?: boolean;
+  /** Explicitly allows detaching locked sessions (and pending selections). */
+  detachSessions?: boolean;
   confirm?: string;
   now?: Date;
 }): IdentityDeleteResult {
@@ -286,16 +354,44 @@ export function deleteIdentity(input: {
   const scan = scanReferences(stateDir, target.dir, identityId, target.uid);
   const reasons = reasonsOf(scan, identityId);
   const counts: IdentityDeleteCounts = { lockedSessions: scan.lockedFiles.length, pendingSessions: scan.pendingFiles.length };
-  const hasBlocking = scan.externalProvider || scan.corrupt.length > 0;
-  if (reasons.length > 0 && !input.force) {
-    throw new AgentIdentityError("IDENTITY_IN_USE", "该身份仍被引用，不能删除。", { reasons, counts, canForce: !hasBlocking });
+  const blocking = hasHardBlocking(scan);
+  const allowLockedDetach = !!input.detachSessions;
+  const allowPendingDetach = !!input.force || allowLockedDetach;
+  const canDetachSessions = !blocking && scan.lockedFiles.length > 0;
+
+  if (blocking) {
+    throw new AgentIdentityError(
+      "IDENTITY_IN_USE",
+      "该身份存在不可用 --force/--detach-sessions 越过的引用（外部 provider 或损坏的引用文件），拒绝删除。",
+      { reasons, counts, canForce: false, canDetachSessions: false }
+    );
   }
-  if (input.force && hasBlocking) {
-    throw new AgentIdentityError("IDENTITY_IN_USE", "该身份存在不可用 --force 越过的引用（外部 provider 或损坏的引用文件），拒绝删除。", { reasons, counts, canForce: false });
+  if (scan.lockedFiles.length > 0 && !allowLockedDetach) {
+    const message = input.force
+      ? `该身份仍被 ${scan.lockedFiles.length} 个已锁会话引用；--force 只能解除待生效选择，不能解绑已锁会话。请显式使用 --detach-sessions（会备份身份与会话锁，之后可用 identity restore/rebind 恢复），或先恢复身份。`
+      : `该身份仍被 ${scan.lockedFiles.length} 个已锁会话引用，不能删除。如确需解绑并删除，请在命令行显式使用 --detach-sessions（会备份身份与会话锁，之后可用 identity restore/rebind 恢复），或先恢复身份。`;
+    throw new AgentIdentityError("IDENTITY_IN_USE", message, {
+      reasons,
+      counts,
+      canForce: false,
+      canDetachSessions,
+    });
   }
-  const forced = !!input.force;
+  if (scan.pendingFiles.length > 0 && !allowPendingDetach) {
+    throw new AgentIdentityError(
+      "IDENTITY_IN_USE",
+      "该身份仍被待生效选择引用，不能删除。可用 --force 仅解除待生效选择，或直接 --detach-sessions 解绑后删除。",
+      { reasons, counts, canForce: scan.lockedFiles.length === 0, canDetachSessions }
+    );
+  }
+
+  const lockFilesToDetach = allowLockedDetach ? scan.lockedFiles : [];
+  const pendingFilesToDetach = allowPendingDetach ? scan.pendingFiles : [];
+  const detachedSessions = lockFilesToDetach.map((f) => path.basename(f));
+  const detachedPending = pendingFilesToDetach.map((f) => path.basename(f));
   const now = input.now ?? new Date();
   const stamp = backupStamp(now);
+  const deletedAt = now.toISOString();
   const trashRoot = path.join(stateDir, "trash", "identities");
   let backupId = "";
   let backupDir = "";
@@ -306,61 +402,132 @@ export function deleteIdentity(input: {
     backupDir = "";
   }
   if (!backupDir) throw new AgentIdentityError("STATE_IO_ERROR", "无法分配备份目录，请重试。");
-  const detachedSessions: string[] = [];
-  const detachedPending: string[] = [];
-  let identityMoved = false;
+
+  const manifest: IdentityDeleteManifest = {
+    schema: 1,
+    slug: identityId,
+    uid: target.uid,
+    deletedAt,
+    // `forced` records that a reference override actually detached something.
+    forced: detachedSessions.length > 0 || detachedPending.length > 0,
+    detachedSessions,
+    detachedPending,
+  };
+
+  const writtenRecords: WrittenRecord[] = [];
+  // True once the backup is complete enough to restore (manifest + identity
+  // copy, or a same-volume rename that moved the identity). From then on the
+  // backup must never be deleted on failure.
+  let backupComplete = false;
   try {
     fs.mkdirSync(path.join(backupDir, "references", "sessions"), { recursive: true });
     fs.mkdirSync(path.join(backupDir, "references", "pending"), { recursive: true });
-    // 1. Copy references that will be detached into the backup first.
-    if (forced) {
-      for (const file of scan.lockedFiles) {
-        const name = path.basename(file);
-        fs.copyFileSync(file, path.join(backupDir, "references", "sessions", name));
-        detachedSessions.push(name);
+
+    // 1. Manifest first (atomic temp+rename), so any later backup is restorable.
+    writeTextFileAtomic(path.join(backupDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+
+    // 2. Copy references that will be detached into the backup first.
+    for (const file of lockFilesToDetach) {
+      fs.copyFileSync(file, path.join(backupDir, "references", "sessions", path.basename(file)));
+    }
+    for (const file of pendingFilesToDetach) {
+      fs.copyFileSync(file, path.join(backupDir, "references", "pending", path.basename(file)));
+    }
+
+    // 3. Detached-session trace records (locked sessions only; pending are
+    // optional). Written after the lock is backed up and before the source is
+    // touched. A failure here aborts with nothing deleted and no lock removed.
+    for (const file of lockFilesToDetach) {
+      const rec = readJsonRecord(file);
+      const sessionId = rec?.["session_id"];
+      if (!rec || typeof sessionId !== "string" || sessionId.trim() === "") {
+        throw new AgentIdentityError("STATE_IO_ERROR", "无法从会话锁记录读取 session_id，拒绝写入解绑记录并删除身份。");
       }
-      for (const file of scan.pendingFiles) {
-        const name = path.basename(file);
-        fs.copyFileSync(file, path.join(backupDir, "references", "pending", name));
-        detachedPending.push(name);
+      const record: DetachedSessionRecord = {
+        schema: 1,
+        session_id: sessionId,
+        identity_id: identityId,
+        identity_uid: target.uid,
+        backup_id: backupId,
+        detached_at: deletedAt,
+      };
+      const recPath = detachedSessionRecordPath(stateDir, sessionId);
+      let previous: string | null = null;
+      try {
+        previous = fs.readFileSync(recPath, "utf8");
+      } catch (readErr) {
+        if ((readErr as NodeJS.ErrnoException).code !== "ENOENT") throw readErr;
+        previous = null;
+      }
+      writeTextFileAtomic(recPath, JSON.stringify(record, null, 2) + "\n");
+      writtenRecords.push({ file: recPath, previous });
+    }
+
+    // 4. Backup the whole identity directory. Same-volume rename only; only
+    // EXDEV may fall back to copy+delete-source.
+    const backupIdentity = path.join(backupDir, "identity");
+    try {
+      fs.renameSync(target.dir, backupIdentity);
+      // renamed: source is already gone and the backup is complete.
+    } catch (renameErr) {
+      const code = (renameErr as NodeJS.ErrnoException).code;
+      if (code !== "EXDEV") {
+        // Same-volume rename refused: never fall back to a half-deleting
+        // copy+rm. Source stays intact; the catch below cleans the backup.
+        throw new AgentIdentityError(
+          "STATE_IO_ERROR",
+          `删除身份失败：无法移走身份目录，源身份保持完整（${errorText(renameErr)}）`,
+          { cause: code }
+        );
+      }
+      // Cross-volume: copy into the backup, verify basic completeness.
+      fs.cpSync(target.dir, backupIdentity, { recursive: true, errorOnExist: true, force: false });
+      if (!fs.existsSync(path.join(backupIdentity, "identity.json"))) {
+        throw new AgentIdentityError("STATE_IO_ERROR", "备份校验失败：复制后的身份备份缺少 identity.json，源身份保持完整。");
+      }
+      // The backup is now complete. From here on it must be preserved.
+      backupComplete = true;
+      try {
+        fs.rmSync(target.dir, { recursive: true, force: true });
+      } catch (rmErr) {
+        // Mark the backup as a "delete incomplete" backup so `restoreIdentity`
+        // may replace the leftover source directory with the complete backup.
+        try {
+          writeTextFileAtomic(
+            path.join(backupDir, "delete-incomplete.json"),
+            JSON.stringify({ schema: 1, slug: identityId, uid: target.uid, backup_id: backupId, at: deletedAt, reason: errorText(rmErr) }, null, 2) + "\n"
+          );
+        } catch { /* best effort marker; the backup itself is intact */ }
+        // No lock was removed yet, so its detached record must not linger.
+        rollbackRecords(writtenRecords);
+        writtenRecords.length = 0;
+        throw new AgentIdentityError(
+          "STATE_IO_ERROR",
+          `删除未完成：备份已保留，可用 identity restore ${backupId} 恢复；请关闭占用后重试（${errorText(rmErr)}）`,
+          { backupId, backupDir, cause: (rmErr as NodeJS.ErrnoException).code }
+        );
       }
     }
-    // 2. Backup the whole identity directory (rename preferred, copy+rm cross-volume).
-    moveDir(target.dir, path.join(backupDir, "identity"));
-    identityMoved = true;
-    // 3. Manifest.
-    const manifest: IdentityDeleteManifest = {
-      schema: 1,
-      slug: identityId,
-      uid: target.uid,
-      deletedAt: now.toISOString(),
-      forced,
-      detachedSessions,
-      detachedPending,
-    };
-    fs.writeFileSync(path.join(backupDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
-    // 4. Remove the detached reference files (already backed up above).
-    if (forced) {
-      for (const file of scan.lockedFiles) {
-        try { fs.rmSync(file, { force: true }); } catch { /* the lock is already backed up; a stale lock would keep referencing a deleted identity */ }
-      }
-      for (const file of scan.pendingFiles) {
-        try { fs.rmSync(file, { force: true }); } catch { /* same */ }
-      }
+    backupComplete = true;
+
+    // 5. Only after the backup is complete: remove detached lock/pending files
+    // (already backed up above). Best-effort, same as before.
+    for (const file of lockFilesToDetach) {
+      try { fs.rmSync(file, { force: true }); } catch { /* backed up; a stale lock would reference a deleted identity */ }
+    }
+    for (const file of pendingFilesToDetach) {
+      try { fs.rmSync(file, { force: true }); } catch { /* same */ }
     }
     return { identityId, backupId, detachedLocks: detachedSessions.length, detachedPending: detachedPending.length, manifest };
   } catch (err) {
-    // Roll back what we can: restore the identity dir if it was moved and the
-    // backup is incomplete; never leave a half-deleted identity.
-    try {
-      if (identityMoved && !fs.existsSync(target.dir)) {
-        const backed = path.join(backupDir, "identity");
-        if (fs.existsSync(backed)) moveDir(backed, target.dir);
-      }
-      fs.rmSync(backupDir, { recursive: true, force: true });
-    } catch { /* best-effort rollback */ }
+    if (!backupComplete) {
+      // Backup/copy/rename failed before the source was safely backed up: the
+      // source is untouched, clean the partial backup and marker records.
+      rollbackRecords(writtenRecords);
+      try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch { /* best effort cleanup */ }
+    }
     if (err instanceof AgentIdentityError) throw err;
-    throw new AgentIdentityError("STATE_IO_ERROR", `删除身份失败，已回滚：${errorText(err)}`);
+    throw new AgentIdentityError("STATE_IO_ERROR", `删除身份失败，源身份保持不变：${errorText(err)}`);
   }
 }
 
@@ -382,17 +549,18 @@ export function resolveBackupDir(input: { backup: string; stateDir: string }): s
   throw new AgentIdentityError("IDENTITY_RESTORE_NOT_FOUND", `找不到备份：${raw}`);
 }
 
-export function restoreIdentity(input: { backup: string; identitiesDir: string; stateDir: string }): IdentityRestoreResult {
-  const backupDir = resolveBackupDir({ backup: input.backup, stateDir: input.stateDir });
+function readBackupManifest(backupDir: string): IdentityDeleteManifest {
   const manifestPath = path.join(backupDir, "manifest.json");
-  let manifest: IdentityDeleteManifest;
   try {
     const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as IdentityDeleteManifest;
     if (!parsed || parsed.schema !== 1 || !isValidSlug(parsed.slug) || typeof parsed.uid !== "string") throw new Error("bad manifest");
-    manifest = parsed;
+    return parsed;
   } catch (err) {
     throw new AgentIdentityError("IDENTITY_RESTORE_INVALID", `备份 manifest 无法读取或格式不合法：${errorText(err)}`);
   }
+}
+
+function verifyBackedIdentity(backupDir: string, manifest: IdentityDeleteManifest): string {
   const backedIdentity = path.join(backupDir, "identity");
   if (!fs.existsSync(backedIdentity) || !fs.statSync(backedIdentity).isDirectory()) {
     throw new AgentIdentityError("IDENTITY_RESTORE_INVALID", "备份中缺少 identity/ 目录。");
@@ -404,16 +572,77 @@ export function restoreIdentity(input: { backup: string; identitiesDir: string; 
   } catch (err) {
     throw new AgentIdentityError("IDENTITY_RESTORE_INVALID", `备份中的 identity.json 与 manifest 不一致：${errorText(err)}`);
   }
+  return backedIdentity;
+}
+
+/**
+ * Remove the detached record of `sessionId` when (and only when) it belongs to
+ * `backupId`. Returns true when a record was removed. Missing record -> false.
+ */
+function clearDetachedSessionRecord(stateDir: string, sessionId: string, backupId: string): boolean {
+  const file = detachedSessionRecordPath(stateDir, sessionId);
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw new AgentIdentityError("STATE_IO_ERROR", `无法读取会话解绑记录：${errorText(err)}`);
+  }
+  let record: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) record = parsed as Record<string, unknown>;
+  } catch {
+    record = null;
+  }
+  if (!record || record["backup_id"] !== backupId) return false;
+  try {
+    fs.rmSync(file, { force: true });
+  } catch (err) {
+    throw new AgentIdentityError("STATE_IO_ERROR", `无法清除会话解绑记录：${errorText(err)}`);
+  }
+  return true;
+}
+
+export function restoreIdentity(input: { backup: string; identitiesDir: string; stateDir: string }): IdentityRestoreResult {
+  const backupDir = resolveBackupDir({ backup: input.backup, stateDir: input.stateDir });
+  const backupId = path.basename(backupDir);
+  const manifest = readBackupManifest(backupDir);
+  const backedIdentity = verifyBackedIdentity(backupDir, manifest);
   const dest = path.join(input.identitiesDir, manifest.slug);
+  let leftoverDir: string | null = null;
   if (fs.existsSync(dest)) {
-    throw new AgentIdentityError("IDENTITY_RESTORE_CONFLICT", `目标身份已存在，拒绝覆盖：${manifest.slug}`);
+    // A backup left behind by "delete incomplete" (copy backup succeeded, then
+    // deleting the source failed) may replace the leftover source directory
+    // when it is the same identity (or an unreadable partial leftover).
+    let markerExists = false;
+    try { markerExists = fs.existsSync(path.join(backupDir, "delete-incomplete.json")); } catch { markerExists = false; }
+    if (!markerExists) {
+      throw new AgentIdentityError("IDENTITY_RESTORE_CONFLICT", `目标身份已存在，拒绝覆盖：${manifest.slug}`);
+    }
+    let existingUid: string | null = null;
+    try {
+      const cfg = JSON.parse(fs.readFileSync(path.join(dest, "identity.json"), "utf8")) as { uid?: unknown };
+      if (typeof cfg.uid === "string") existingUid = cfg.uid;
+    } catch { existingUid = null; }
+    if (existingUid !== null && existingUid !== manifest.uid) {
+      throw new AgentIdentityError("IDENTITY_RESTORE_CONFLICT", `目标身份已存在且并非该备份的残留，拒绝覆盖：${manifest.slug}`);
+    }
+    const aside = path.join(input.identitiesDir, `.restore-leftover-${manifest.slug}-${randomBytes(4).toString("hex")}`);
+    try {
+      fs.renameSync(dest, aside);
+      leftoverDir = aside;
+    } catch (err) {
+      throw new AgentIdentityError("STATE_IO_ERROR", `恢复身份失败：目标位置有上次删除未完成的残留目录且无法移走（${errorText(err)}）；请关闭占用后重试，备份仍保留。`);
+    }
   }
   let restoredLocks = 0;
   let restoredPending = 0;
-  // 1. Copy identity into place (copy, keep backup intact).
-  fs.mkdirSync(input.identitiesDir, { recursive: true });
-  fs.cpSync(backedIdentity, dest, { recursive: true, errorOnExist: true, force: false });
+  let clearedDetached = 0;
   try {
+    // 1. Copy identity into place (copy, keep backup intact).
+    fs.mkdirSync(input.identitiesDir, { recursive: true });
+    fs.cpSync(backedIdentity, dest, { recursive: true, errorOnExist: true, force: false });
     // 2. Restore detached references (skip if the target file already exists).
     const restoreRefs = (sub: "sessions" | "pending"): number => {
       const srcDir = path.join(backupDir, "references", sub);
@@ -423,19 +652,115 @@ export function restoreIdentity(input: { backup: string; identitiesDir: string; 
       fs.mkdirSync(destDir, { recursive: true });
       for (const name of fs.readdirSync(srcDir)) {
         if (!name.endsWith(".json")) continue;
+        const src = path.join(srcDir, name);
         const target = path.join(destDir, name);
         if (fs.existsSync(target)) continue;
-        fs.copyFileSync(path.join(srcDir, name), target);
+        fs.copyFileSync(src, target);
         count += 1;
+        if (sub === "sessions") {
+          // Clear the detached trace for each restored session, scoped to this backup.
+          let sessionId: string | null = null;
+          try {
+            const parsed: unknown = JSON.parse(fs.readFileSync(src, "utf8"));
+            const sid = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+              ? (parsed as Record<string, unknown>)["session_id"]
+              : undefined;
+            if (typeof sid === "string" && sid.trim() !== "") sessionId = sid;
+          } catch { sessionId = null; }
+          if (sessionId !== null && clearDetachedSessionRecord(input.stateDir, sessionId, backupId)) clearedDetached += 1;
+        }
       }
       return count;
     };
     restoredLocks = restoreRefs("sessions");
     restoredPending = restoreRefs("pending");
   } catch (err) {
-    // Roll back the identity copy if reference restoration failed midway.
+    // Roll back the identity copy if identity/reference restoration failed midway.
     try { fs.rmSync(dest, { recursive: true, force: true }); } catch { /* best effort */ }
+    if (leftoverDir !== null) {
+      try { fs.renameSync(leftoverDir, dest); } catch { /* best effort */ }
+    }
+    if (err instanceof AgentIdentityError) throw err;
     throw new AgentIdentityError("STATE_IO_ERROR", `恢复身份失败：${errorText(err)}`);
   }
-  return { identityId: manifest.slug, uid: manifest.uid, restoredLocks, restoredPending };
+  // Restore succeeded: drop the leftover of the failed delete and the marker.
+  if (leftoverDir !== null) {
+    try { fs.rmSync(leftoverDir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+  try { fs.rmSync(path.join(backupDir, "delete-incomplete.json"), { force: true }); } catch { /* best effort */ }
+  return { identityId: manifest.slug, uid: manifest.uid, restoredLocks, restoredPending, clearedDetached };
+}
+
+/**
+ * P0-3: restore one session lock from a backup into the active sessions dir.
+ * Requires the current identity to exist with the manifest's uid; refuses to
+ * overwrite an existing lock; clears the detached record for this backup.
+ */
+export function rebindIdentitySession(input: {
+  backup: string;
+  sessionId: string;
+  identitiesDir: string;
+  stateDir: string;
+}): IdentityRebindResult {
+  const { identitiesDir, stateDir, sessionId } = input;
+  if (typeof sessionId !== "string" || sessionId.trim() === "") {
+    throw new AgentIdentityError("INVALID_ARGS", "rebind 需要非空的 session id（--session <sessionId>）。");
+  }
+  const backupDir = resolveBackupDir({ backup: input.backup, stateDir });
+  const backupId = path.basename(backupDir);
+  const manifest = readBackupManifest(backupDir);
+  // The current identity must exist and still be the same identity (uid).
+  const current = loadTarget(identitiesDir, manifest.slug);
+  if (current.uid !== manifest.uid) {
+    throw new AgentIdentityError(
+      "IDENTITY_RESTORE_INVALID",
+      `当前身份 ${manifest.slug} 的 uid 与备份 manifest 不一致，拒绝恢复会话锁。`
+    );
+  }
+  // Locate the lock in the backup by its record's session_id (not only filename).
+  const refsDir = path.join(backupDir, "references", "sessions");
+  let srcFile: string | null = null;
+  let lockRec: Record<string, unknown> | null = null;
+  if (fs.existsSync(refsDir)) {
+    for (const name of fs.readdirSync(refsDir).sort()) {
+      if (!name.endsWith(".json")) continue;
+      const file = path.join(refsDir, name);
+      let rec: Record<string, unknown> | null = null;
+      try {
+        const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) rec = parsed as Record<string, unknown>;
+      } catch { rec = null; }
+      if (rec && rec["session_id"] === sessionId) {
+        srcFile = file;
+        lockRec = rec;
+        break;
+      }
+    }
+  }
+  if (srcFile === null || lockRec === null) {
+    throw new AgentIdentityError("IDENTITY_RESTORE_NOT_FOUND", `备份 ${backupId} 中没有会话 ${sessionId} 的锁记录。`);
+  }
+  if (lockRec["identity_uid"] !== manifest.uid) {
+    throw new AgentIdentityError("IDENTITY_RESTORE_INVALID", "备份中的会话锁与身份 manifest 的 uid 不一致，拒绝恢复。");
+  }
+  const destFile = sessionLockPath(stateDir, sessionId);
+  if (fs.existsSync(destFile)) {
+    throw new AgentIdentityError("IDENTITY_RESTORE_CONFLICT", `目标会话锁已存在，拒绝覆盖：${sessionId}`);
+  }
+  try {
+    fs.mkdirSync(path.dirname(destFile), { recursive: true });
+    fs.copyFileSync(srcFile, destFile, fs.constants.COPYFILE_EXCL);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new AgentIdentityError("IDENTITY_RESTORE_CONFLICT", `目标会话锁已存在，拒绝覆盖：${sessionId}`);
+    }
+    throw new AgentIdentityError("STATE_IO_ERROR", `恢复会话锁失败：${errorText(err)}`);
+  }
+  let detachedRecordRemoved = false;
+  try {
+    detachedRecordRemoved = clearDetachedSessionRecord(stateDir, sessionId, backupId);
+  } catch (err) {
+    throw new AgentIdentityError("STATE_IO_ERROR", `会话锁已恢复，但清除解绑记录失败：${errorText(err)}`);
+  }
+  return { identityId: manifest.slug, uid: manifest.uid, sessionId, lockFile: path.basename(destFile), detachedRecordRemoved };
 }
