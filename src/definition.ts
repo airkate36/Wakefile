@@ -6,6 +6,7 @@ import type { IdentityConfig } from "./types.js";
 import { codePointLength, truncateCodePoints } from "./util/text.js";
 import { pathExists, stageTextFileAtomic, writeTextFileAtomic } from "./util/fs.js";
 import { parseJsonText, stripBom } from "./util/fs.js";
+import { acquireAsyncLock } from "./util/async-lock.js";
 
 /** Soft cap (Unicode code points) after which definition writes/injection warn. */
 export const DEFINITION_SOFT_LIMIT = 800;
@@ -220,59 +221,25 @@ export function describeDefinition(
 
 // Single-writer serialization within one identity directory. The lock file is
 // an implementation detail: created with O_EXCL, removed in `finally`, and
-// ignored if it is older than LOCK_STALE_MS (crashed writer).
+// ignored if it is older than LOCK_STALE_MS (crashed writer). Acquisition is
+// async (timers, no Atomics.wait) so waiting for another writer never blocks
+// the event loop or the HTTP/RPC server that called it.
 const LOCK_FILENAME = ".definition.lock";
 const LOCK_TIMEOUT_MS = 5000;
 const LOCK_STALE_MS = 15000;
 
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-function acquireDefinitionLock(identityDir: string): () => void {
+async function acquireDefinitionLock(identityDir: string): Promise<() => void> {
   const lockPath = path.join(identityDir, LOCK_FILENAME);
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  for (;;) {
-    try {
-      const fd = fs.openSync(lockPath, "wx");
-      try {
-        fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      let stale = false;
-      try {
-        stale = Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS;
-      } catch {
-        continue; // lock vanished between attempts
-      }
-      if (stale) {
-        try {
-          fs.unlinkSync(lockPath);
-        } catch {
-          // another writer removed it first
-        }
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new AgentIdentityError(
-          "DEFINITION_VERSION_CONFLICT",
-          "Timed out waiting for the definition write lock; another writer is still active."
-        );
-      }
-      sleepSync(10 + Math.floor(Math.random() * 15));
-    }
-  }
-  return () => {
-    try {
-      fs.unlinkSync(lockPath);
-    } catch {
-      // already removed
-    }
-  };
+  const handle = await acquireAsyncLock(lockPath, {
+    timeoutMs: LOCK_TIMEOUT_MS,
+    staleMs: LOCK_STALE_MS,
+    onTimeout: () =>
+      new AgentIdentityError(
+        "DEFINITION_VERSION_CONFLICT",
+        `Timed out waiting for the definition write lock ${lockPath}; another writer is still active. Nothing was written.`
+      )
+  });
+  return handle.release;
 }
 
 /**
@@ -349,10 +316,10 @@ function conflictMessage(expected: number, actual: number): AgentIdentityError {
  * Re-reads identity.json and history under the write lock; a mismatched
  * `expectVersion` throws DEFINITION_VERSION_CONFLICT without touching disk.
  */
-export function setDefinition(
+export async function setDefinition(
   identityDir: string,
   opts: SetDefinitionOptions
-): DefinitionVersion {
+): Promise<DefinitionVersion> {
   const author = normalizeAuthor(opts.author);
   const reason = normalizeReason(opts.reason);
   assertExpectVersion(opts.expectVersion);
@@ -362,7 +329,7 @@ export function setDefinition(
   const dir = path.resolve(identityDir);
   // Fail fast with IDENTITY_MISSING before creating any lock or temp file.
   loadIdentity(dir);
-  const release = acquireDefinitionLock(dir);
+  const release = await acquireDefinitionLock(dir);
   try {
     const cfg = loadIdentity(dir);
     const rawHistory = readRawHistory(dir);
@@ -389,11 +356,11 @@ export function setDefinition(
  * Append a new version whose text equals an earlier version (0 = empty).
  * History is never deleted; the latest version is always the new one.
  */
-export function revertDefinition(
+export async function revertDefinition(
   identityDir: string,
   targetVersion: number,
   opts: RevertDefinitionOptions
-): DefinitionVersion {
+): Promise<DefinitionVersion> {
   const author = normalizeAuthor(opts.author);
   const reason = normalizeReason(opts.reason);
   assertExpectVersion(opts.expectVersion);
@@ -405,7 +372,7 @@ export function revertDefinition(
   }
   const dir = path.resolve(identityDir);
   loadIdentity(dir);
-  const release = acquireDefinitionLock(dir);
+  const release = await acquireDefinitionLock(dir);
   try {
     const cfg = loadIdentity(dir);
     const rawHistory = readRawHistory(dir);

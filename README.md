@@ -132,7 +132,7 @@ node dist/src/cli.js define revert nova 0 --author user --expect-version 4   # �
 - `set`: 必须给 `--author user|agent`、`--expect-version <n>` 和唯一的来源（`--text` / `--file` / `--stdin`；`--file -` 等同 `--stdin` 从 stdin 读）。空白定义允许，等同清空（版本仍 +1，wake 不再注入该节）。
 - `--json` 成功回执：`{identity_id, version, at, author, reason, definition}`（`reason` 无故为 `""`）；`revert` 另带 `restored_from`。文本模式 stdout 一行回执含 `version N`。
 - `history --json`：`[{version, at, author, reason, text}]`，`reason` 无故为 `""`，`text` 为全文。
-- `--expect-version` 必填：首次写当前版本为 0；写前在锁内重读 `identity.json` 与历史，不符报 `DEFINITION_VERSION_CONFLICT`，不写任何文件、exit 非 0。相同 expect 的并发写只允许一个成功（目录内 `.definition.lock` 单写者串行 + 重读比对；超时同样报 conflict）。
+- `--expect-version` 必填：首次写当前版本为 0；写前在锁内重读 `identity.json` 与历史，不符报 `DEFINITION_VERSION_CONFLICT`，不写任何文件、exit 非 0。相同 expect 的并发写只允许一个成功（目录内 `.definition.lock` 单写者串行 + 重读比对；超时同样报 conflict）。定义锁与提案锁（`.definition-proposals.lock`）均由 `src/util/async-lock.ts` 异步获取：`setDefinition` / `revertDefinition` / `suggestDefinitionProposal` / `acceptDefinitionProposal` / `rejectDefinitionProposal` 返回 Promise，等待其它写者时用 `setTimeout` 退避、不阻塞事件循环（不再用 `Atomics.wait`）；陈旧锁（mtime 超过 15 秒）照旧回收。超时报错会带上锁文件绝对路径，便于定位是谁占着锁。
 - `revert <version>`：取该版本 `text`（`0` = 空）**追加一条新版本**（`author` = 本次操作者、`version` = 当前 +1），不删历史、不改旧记录；版本不存在报 `DEFINITION_VERSION_NOT_FOUND`，不改文件。
 - 写盘：两个文件先分别在同目录写临时文件 `.<name>.<pid>.<rand>.tmp` 并 fsync，再 rename 替换；历史写成功而 `identity.json` 替换失败时回滚历史到旧内容，不留半行/半份。
 - `init` 可选 `--definition <text>` / `--definition-file <path>`（二选一）：非空则写入 `identity.json.definition`，并在 `definition-history.jsonl` 记版本 1（`author: "user"`、`at` 同 `created_at`）；不加或空白时与 v0.3.1 一样（无 `definition` 键、无历史文件）。

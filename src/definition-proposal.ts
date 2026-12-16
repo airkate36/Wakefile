@@ -18,6 +18,7 @@ import {
 import { codePointLength } from "./util/text.js";
 import { pathExists, stageTextFileAtomic } from "./util/fs.js";
 import { isUuid, uuidv7 } from "./util/uuid.js";
+import { acquireAsyncLock } from "./util/async-lock.js";
 import { parseJsonText, stripBom } from "./util/fs.js";
 
 /**
@@ -492,59 +493,22 @@ function writeProposalsAtomic(
 }
 
 // Single-writer serialization for the proposals file, independent of the
-// definition write lock. Same O_EXCL + stale-lock scheme as definition.ts.
+// definition write lock. Same O_EXCL + stale-lock scheme as definition.ts;
+// acquisition is async so waiting for another writer never blocks the loop.
 const PROPOSALS_LOCK_TIMEOUT_MS = 5000;
 const PROPOSALS_LOCK_STALE_MS = 15000;
 
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-function acquireProposalsLock(identityDir: string): () => void {
+async function acquireProposalsLock(identityDir: string): Promise<() => void> {
   const lockPath = path.join(identityDir, DEFINITION_PROPOSALS_LOCK_FILENAME);
-  const deadline = Date.now() + PROPOSALS_LOCK_TIMEOUT_MS;
-  for (;;) {
-    try {
-      const fd = fs.openSync(lockPath, "wx");
-      try {
-        fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      let stale = false;
-      try {
-        stale =
-          Date.now() - fs.statSync(lockPath).mtimeMs >
-          PROPOSALS_LOCK_STALE_MS;
-      } catch {
-        continue; // lock vanished between attempts
-      }
-      if (stale) {
-        try {
-          fs.unlinkSync(lockPath);
-        } catch {
-          // another writer removed it first
-        }
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw proposalInvalid(
-          "Timed out waiting for the definition proposals write lock; another writer is still active."
-        );
-      }
-      sleepSync(10 + Math.floor(Math.random() * 15));
-    }
-  }
-  return () => {
-    try {
-      fs.unlinkSync(lockPath);
-    } catch {
-      // already removed
-    }
-  };
+  const handle = await acquireAsyncLock(lockPath, {
+    timeoutMs: PROPOSALS_LOCK_TIMEOUT_MS,
+    staleMs: PROPOSALS_LOCK_STALE_MS,
+    onTimeout: (lockPath) =>
+      proposalInvalid(
+        `Timed out waiting for the definition proposals write lock ${lockPath}; another writer is still active.`
+      )
+  });
+  return handle.release;
 }
 
 // ---------------------------------------------------------------------------
@@ -781,10 +745,10 @@ function verifyEvidence(
  * identical to another open proposal → DEFINITION_PROPOSAL_DUPLICATE (names the
  * existing pid); identical to a rejected proposal → allowed with a warning.
  */
-export function suggestDefinitionProposal(
+export async function suggestDefinitionProposal(
   identityDir: string,
   input: SuggestProposalInput
-): SuggestProposalResult {
+): Promise<SuggestProposalResult> {
   const dir = path.resolve(identityDir);
   const author = input.author;
   if (author !== "user" && author !== "agent") {
@@ -814,7 +778,7 @@ export function suggestDefinitionProposal(
   // Fail fast with IDENTITY_MISSING before reading provider data or locking.
   loadIdentity(dir);
   const verifiedEvidence = verifyEvidence(dir, evidence);
-  const release = acquireProposalsLock(dir);
+  const release = await acquireProposalsLock(dir);
   try {
     const proposals = loadDefinitionProposals(dir);
     const cfg = loadIdentity(dir);
@@ -874,15 +838,15 @@ export function suggestDefinitionProposal(
  * this proposal id and carries the same text) but the proposal record still
  * says open, only the proposal record is updated — setDefinition is not called.
  */
-export function acceptDefinitionProposal(
+export async function acceptDefinitionProposal(
   identityDir: string,
   pid: string,
   opts: DecideProposalOptions = {}
-): AcceptProposalResult {
+): Promise<AcceptProposalResult> {
   const dir = path.resolve(identityDir);
   loadIdentity(dir);
   const note = normalizeNote(opts.note);
-  const release = acquireProposalsLock(dir);
+  const release = await acquireProposalsLock(dir);
   try {
     const cfg = loadIdentity(dir);
     const current = describeDefinition(dir, cfg);
@@ -931,7 +895,7 @@ export function acceptDefinitionProposal(
     const reason = note !== undefined ? `${marker}: ${note}` : marker;
     let record: DefinitionVersion;
     try {
-      record = setDefinition(dir, {
+      record = await setDefinition(dir, {
         author: target.author,
         expectVersion: target.base_version,
         reason,
@@ -974,15 +938,15 @@ export function acceptDefinitionProposal(
  * Reject an open proposal (expired ones may be rejected too). Never touches
  * identity.json / definition-history.jsonl.
  */
-export function rejectDefinitionProposal(
+export async function rejectDefinitionProposal(
   identityDir: string,
   pid: string,
   opts: DecideProposalOptions = {}
-): RejectProposalResult {
+): Promise<RejectProposalResult> {
   const dir = path.resolve(identityDir);
   loadIdentity(dir);
   const note = normalizeNote(opts.note);
-  const release = acquireProposalsLock(dir);
+  const release = await acquireProposalsLock(dir);
   try {
     const cfg = loadIdentity(dir);
     const current = describeDefinition(dir, cfg);

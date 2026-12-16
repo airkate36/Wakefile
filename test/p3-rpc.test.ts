@@ -911,8 +911,8 @@ test("p3 rpc: state reports an identity's definition and version; legacy identit
   }
   // Advance an existing identity through the shared D1a service twice.
   const betaDir = path.join(fx.identitiesDir, "beta");
-  setDefinition(betaDir, { author: "agent", expectVersion: 0, text: "第一版定义", reason: "seed" });
-  setDefinition(betaDir, { author: "agent", expectVersion: 1, text: "第二版\n多行定义" });
+  await setDefinition(betaDir, { author: "agent", expectVersion: 0, text: "第一版定义", reason: "seed" });
+  await setDefinition(betaDir, { author: "agent", expectVersion: 1, text: "第二版\n多行定义" });
   const after = mustOk(await call(fx, "state", { sessionId: "s1" }));
   const beta = after.identities.items.find((i) => i.id === "beta")!;
   assert.equal(beta.definition, "第二版\n多行定义");

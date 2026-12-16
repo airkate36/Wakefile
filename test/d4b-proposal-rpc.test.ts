@@ -79,8 +79,8 @@ function mustFail(res: RpcResult): { code: string; message: string; details: Rec
   return (res as { ok: false; error: { code: string; message: string; details: Record<string, unknown> } }).error;
 }
 
-function suggest(fx: Fx, id: string, text: string, extra: { author?: "user" | "agent"; reason?: string } = {}): string {
-  const r = suggestDefinitionProposal(fx.dirOf(id), {
+async function suggest(fx: Fx, id: string, text: string, extra: { author?: "user" | "agent"; reason?: string } = {}): Promise<string> {
+  const r = await suggestDefinitionProposal(fx.dirOf(id), {
     author: extra.author ?? "agent",
     text,
     evidence: EVIDENCE,
@@ -108,8 +108,8 @@ test("d4b rpc: list returns open proposals with derived expired/openCount; all:t
     openCount: 0,
     proposals: [],
   });
-  const p1 = suggest(fx, "alpha", "定义 A", { reason: "理由 A" });
-  const p2 = suggest(fx, "alpha", "定义 B");
+  const p1 = await suggest(fx, "alpha", "定义 A", { reason: "理由 A" });
+  const p2 = await suggest(fx, "alpha", "定义 B");
   mustOk(await call(fx, "decideDefinitionProposal", { ...BASE, proposalId: p2, action: "reject", note: "不要" }));
   const open = mustOk(await call(fx, "listDefinitionProposals", BASE));
   assert.equal(open.openCount, 1);
@@ -139,7 +139,7 @@ test("d4b rpc: list returns open proposals with derived expired/openCount; all:t
   // another identity is untouched
   assert.equal(mustOk(await call(fx, "listDefinitionProposals", { ...BASE, identityId: "beta" })).openCount, 0);
   // a definition change expires the open proposal but keeps it listed
-  setDefinition(fx.dirOf("alpha"), { author: "user", expectVersion: 0, text: "手改" });
+  await setDefinition(fx.dirOf("alpha"), { author: "user", expectVersion: 0, text: "手改" });
   const expired = mustOk(await call(fx, "listDefinitionProposals", BASE));
   assert.equal(expired.currentVersion, 1);
   assert.equal(expired.openCount, 1);
@@ -149,8 +149,8 @@ test("d4b rpc: list returns open proposals with derived expired/openCount; all:t
 test("d4b rpc: get returns current definition, proposal, evidence and decidability", async (t) => {
   const fx = fixture();
   t.after(() => rmrf(fx.root));
-  setDefinition(fx.dirOf("alpha"), { author: "user", expectVersion: 0, text: "当前定义" });
-  const pid = suggestDefinitionProposal(fx.dirOf("alpha"), { author: "agent", text: "提议定义", evidence: EVIDENCE }).proposal.id;
+  await setDefinition(fx.dirOf("alpha"), { author: "user", expectVersion: 0, text: "当前定义" });
+  const pid = (await suggestDefinitionProposal(fx.dirOf("alpha"), { author: "agent", text: "提议定义", evidence: EVIDENCE })).proposal.id;
   const d = mustOk(await call(fx, "getDefinitionProposal", { ...BASE, proposalId: pid }));
   assert.equal(d.identityId, "alpha");
   assert.equal(d.currentVersion, 1);
@@ -166,7 +166,7 @@ test("d4b rpc: get returns current definition, proposal, evidence and decidabili
   const byPrefix = mustOk(await call(fx, "getDefinitionProposal", { ...BASE, proposalId: pid.slice(0, 20) }));
   assert.equal(byPrefix.proposal.id, pid);
   // expire it
-  setDefinition(fx.dirOf("alpha"), { author: "user", expectVersion: 1, text: "又改了" });
+  await setDefinition(fx.dirOf("alpha"), { author: "user", expectVersion: 1, text: "又改了" });
   const e = mustOk(await call(fx, "getDefinitionProposal", { ...BASE, proposalId: pid }));
   assert.equal(e.proposal.expired, true);
   assert.equal(e.canAccept, false);
@@ -179,8 +179,8 @@ test("d4b rpc: accept applies the proposal text as version+1 with the proposal i
   const fx = fixture();
   t.after(() => rmrf(fx.root));
   const dir = fx.dirOf("alpha");
-  setDefinition(dir, { author: "user", expectVersion: 0, text: "v1" });
-  const pid = suggest(fx, "alpha", "v2 来自提议");
+  await setDefinition(dir, { author: "user", expectVersion: 0, text: "v1" });
+  const pid = await suggest(fx, "alpha", "v2 来自提议");
   const res = mustOk(await call(fx, "decideDefinitionProposal", { ...BASE, proposalId: pid, action: "accept", note: "好" }));
   assert.equal(res.action, "accept");
   assert.equal(res.reconciled, false);
@@ -210,7 +210,7 @@ test("d4b rpc: reject marks the proposal rejected and never touches identity.jso
   const fx = fixture();
   t.after(() => rmrf(fx.root));
   const dir = fx.dirOf("alpha");
-  const pid = suggest(fx, "alpha", "不会生效");
+  const pid = await suggest(fx, "alpha", "不会生效");
   const before = fs.readFileSync(path.join(dir, "identity.json"), "utf8");
   const res = mustOk(await call(fx, "decideDefinitionProposal", { ...BASE, proposalId: pid, action: "reject" }));
   assert.equal(res.action, "reject");
@@ -230,8 +230,8 @@ test("d4b rpc: accept of an expired proposal is refused with DEFINITION_VERSION_
   const fx = fixture();
   t.after(() => rmrf(fx.root));
   const dir = fx.dirOf("alpha");
-  const pid = suggest(fx, "alpha", "旧基线提议");
-  setDefinition(dir, { author: "user", expectVersion: 0, text: "用户先改了" });
+  const pid = await suggest(fx, "alpha", "旧基线提议");
+  await setDefinition(dir, { author: "user", expectVersion: 0, text: "用户先改了" });
   const proposalsBefore = fs.readFileSync(path.join(dir, DEFINITION_PROPOSALS_FILENAME), "utf8");
   const err = mustFail(await call(fx, "decideDefinitionProposal", { ...BASE, proposalId: pid, action: "accept" }));
   assert.equal(err.code, "DEFINITION_VERSION_CONFLICT");
@@ -248,9 +248,9 @@ test("d4b rpc: accept reconciles a crash-interrupted apply without calling setDe
   const fx = fixture();
   t.after(() => rmrf(fx.root));
   const dir = fx.dirOf("alpha");
-  const pid = suggest(fx, "alpha", "崩溃前已写入");
+  const pid = await suggest(fx, "alpha", "崩溃前已写入");
   // Simulate: definition applied (reason carries the marker) but proposal still open.
-  setDefinition(dir, { author: "agent", expectVersion: 0, text: "崩溃前已写入", reason: `accepted proposal ${pid}` });
+  await setDefinition(dir, { author: "agent", expectVersion: 0, text: "崩溃前已写入", reason: `accepted proposal ${pid}` });
   const res = mustOk(await call(fx, "decideDefinitionProposal", { ...BASE, proposalId: pid, action: "accept" }));
   assert.equal(res.reconciled, true);
   assert.equal(res.proposal.status, "accepted");
@@ -261,7 +261,7 @@ test("d4b rpc: accept reconciles a crash-interrupted apply without calling setDe
 test("d4b rpc: malformed payloads, unknown ids/sessions and path-like values are rejected without writing", async (t) => {
   const fx = fixture();
   t.after(() => rmrf(fx.root));
-  const pid = suggest(fx, "alpha", "x");
+  const pid = await suggest(fx, "alpha", "x");
   const fileBefore = fs.readFileSync(path.join(fx.dirOf("alpha"), DEFINITION_PROPOSALS_FILENAME), "utf8");
   const good = { ...BASE, proposalId: pid };
   const bad: Array<[string, unknown, string]> = [
@@ -308,7 +308,7 @@ test("d4b rpc: corrupt proposals file fails safely (DEFINITION_INVALID, no path)
   const fx = fixture();
   t.after(() => rmrf(fx.root));
   const dir = fx.dirOf("alpha");
-  setDefinition(dir, { author: "user", expectVersion: 0, text: "完好定义" });
+  await setDefinition(dir, { author: "user", expectVersion: 0, text: "完好定义" });
   fs.writeFileSync(path.join(dir, DEFINITION_PROPOSALS_FILENAME), "{not json\n", "utf8");
   const calls: Array<[string, unknown]> = [
     ["listDefinitionProposals", BASE],
@@ -335,7 +335,7 @@ test("d4b rpc: a corrupt definition history is reported as DEFINITION_INVALID wi
   const fx = fixture();
   t.after(() => rmrf(fx.root));
   const dir = fx.dirOf("alpha");
-  const pid = suggest(fx, "alpha", "x");
+  const pid = await suggest(fx, "alpha", "x");
   fs.writeFileSync(path.join(dir, DEFINITION_HISTORY_FILENAME), "{broken\n", "utf8");
   for (const [endpoint, payload] of [
     ["listDefinitionProposals", BASE],

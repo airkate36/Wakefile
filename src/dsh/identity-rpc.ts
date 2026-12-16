@@ -1993,7 +1993,7 @@ export class IdentityRpcService {
     }
 
     const { identitiesDir } = this.dirs();
-    const record = setDefinition(path.join(identitiesDir, identityId), {
+    const record = await setDefinition(path.join(identitiesDir, identityId), {
       author: "user",
       expectVersion,
       text: definition,
@@ -2095,11 +2095,11 @@ export class IdentityRpcService {
     let view: ProposalView;
     let reconciled = false;
     if (action === "accept") {
-      const res = acceptDefinitionProposal(dir, proposalId, opts);
+      const res = await acceptDefinitionProposal(dir, proposalId, opts);
       view = res.proposal;
       reconciled = res.reconciled;
     } else {
-      view = rejectDefinitionProposal(dir, proposalId, opts).proposal;
+      view = (await rejectDefinitionProposal(dir, proposalId, opts)).proposal;
     }
     const info = describeDefinition(dir, loadIdentity(dir));
     const warning = action === "accept" ? definitionSoftLimitWarning(info.definition) : null;

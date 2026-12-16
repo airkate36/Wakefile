@@ -263,7 +263,7 @@ test("loadDefinitionProposals: unreadable/broken file surfaces DEFINITION_INVALI
   // writeProposalsAtomic must also fail closed when reading an existing broken file
   const { suggestDefinitionProposal } = await import("../src/definition-proposal.js");
   writeIdentity(dir, { id: "test" });
-  assert.throws(
+  await assert.rejects(
     () =>
       suggestDefinitionProposal(dir, {
         author: "user",
@@ -328,7 +328,7 @@ test("unit helper: local verified true only when ref/quote hit the same record; 
       JSON.stringify({ id: "mem-3", text: "" }),
     ].join("\n") + "\n"
   );
-  const ok = suggestDefinitionProposal(dir, {
+  const ok = await suggestDefinitionProposal(dir, {
     author: "agent",
     text: "先查证，再回答。",
     reason: "归纳两条记忆",
@@ -350,8 +350,8 @@ test("unit helper: local verified true only when ref/quote hit the same record; 
   assert.equal(ok.warnings.length, 0);
   assert.equal(loadDefinitionProposals(dir).length, 1);
 
-  const fail = (evidence: unknown, re: RegExp, label: string) =>
-    assert.throws(
+  const fail = async (evidence: unknown, re: RegExp, label: string) =>
+    await assert.rejects(
       () =>
         suggestDefinitionProposal(dir, {
           author: "agent",
@@ -362,13 +362,13 @@ test("unit helper: local verified true only when ref/quote hit the same record; 
       label
     );
   // ref in mem-1, quote only in mem-2 → cross-record mismatch
-  fail([{ quote: "直接给证据", ref: "mem-1" }, { quote: "先查证，再下结论。" }], /same record/, "cross record");
+  await fail([{ quote: "直接给证据", ref: "mem-1" }, { quote: "先查证，再下结论。" }], /same record/, "cross record");
   // ref not found
-  fail([{ quote: "先查证", ref: "mem-404" }, { quote: "直接给证据" }], /does not match any local memory record id/, "missing ref");
+  await fail([{ quote: "先查证", ref: "mem-404" }, { quote: "直接给证据" }], /does not match any local memory record id/, "missing ref");
   // quote not verbatim (local matching is substring; paraphrase fails)
-  fail([{ quote: "先调查再下结论" }, { quote: "直接给证据" }], /does not occur in any local memory record/, "paraphrase");
+  await fail([{ quote: "先调查再下结论" }, { quote: "直接给证据" }], /does not occur in any local memory record/, "paraphrase");
   // second evidence fails → whole proposal rejected
-  fail([{ quote: "先查证", ref: "mem-1" }, { quote: "直接给证据", ref: "mem-1" }], /same record/, "one bad entry");
+  await fail([{ quote: "先查证", ref: "mem-1" }, { quote: "直接给证据", ref: "mem-1" }], /same record/, "one bad entry");
   assert.equal(loadDefinitionProposals(dir).length, 1, "failed suggestions write nothing");
 });
 
@@ -378,7 +378,7 @@ test("unit helper: missing local data_dir or no provider => verified:false (neve
   writeIdentity(dir, { id: "test" });
   writeFile(path.join(dir, "providers.json"), LOCAL_PROVIDERS);
   // local provider configured but memory dir absent → quote cannot be verified
-  assert.throws(
+  await assert.rejects(
     () =>
       suggestDefinitionProposal(dir, {
         author: "user",
@@ -390,7 +390,7 @@ test("unit helper: missing local data_dir or no provider => verified:false (neve
 
   // MCP provider: command points at a nonexistent binary — must not be spawned/validated
   writeFile(path.join(dir, "providers.json"), MCP_PROVIDERS);
-  const mcp = suggestDefinitionProposal(dir, {
+  const mcp = await suggestDefinitionProposal(dir, {
     author: "agent",
     text: "定义MCP",
     evidence: [{ quote: "来自 MCP 的检索片段", source: "mcp:memory_search" }, { quote: "第二条片段" }],
@@ -400,7 +400,7 @@ test("unit helper: missing local data_dir or no provider => verified:false (neve
 
   // no providers.json at all → verified:false recorded
   fs.unlinkSync(path.join(dir, "providers.json"));
-  const none = suggestDefinitionProposal(dir, {
+  const none = await suggestDefinitionProposal(dir, {
     author: "user",
     text: "定义无provider",
     evidence: [{ quote: "片段一" }, { quote: "片段二" }],
@@ -423,21 +423,21 @@ test("dedupe: identical to current definition rejected; identical to open reject
   const ev = () => [{ quote: "q1" }, { quote: "q2" }]; // MCP => recorded unverified
 
   // current definition: v1 = "当前定义"
-  setDefinition(dir, { author: "user", expectVersion: 0, text: "当前定义" });
-  assert.throws(
+  await setDefinition(dir, { author: "user", expectVersion: 0, text: "当前定义" });
+  await assert.rejects(
     () => suggestDefinitionProposal(dir, { author: "agent", text: "当前定义", evidence: ev() }),
     (err: any) => err.code === "DEFINITION_PROPOSAL_DUPLICATE" && /current definition \(version 1\)/.test(err.message)
   );
 
-  const a = suggestDefinitionProposal(dir, { author: "agent", text: "提议甲", evidence: ev() });
-  assert.throws(
+  const a = await suggestDefinitionProposal(dir, { author: "agent", text: "提议甲", evidence: ev() });
+  await assert.rejects(
     () => suggestDefinitionProposal(dir, { author: "agent", text: "提议甲", evidence: ev() }),
     (err: any) => err.code === "DEFINITION_PROPOSAL_DUPLICATE" && err.message.includes(a.proposal.id)
   );
 
   // rejected then re-suggested → allowed + warning
-  rejectDefinitionProposal(dir, a.proposal.id, { note: "不要" });
-  const again = suggestDefinitionProposal(dir, { author: "user", text: "提议甲", evidence: ev() });
+  await rejectDefinitionProposal(dir, a.proposal.id, { note: "不要" });
+  const again = await suggestDefinitionProposal(dir, { author: "user", text: "提议甲", evidence: ev() });
   assert.equal(again.proposal.status, "open");
   assert.notEqual(again.proposal.id, a.proposal.id);
   assert.equal(again.warnings.length, 1);
@@ -445,8 +445,8 @@ test("dedupe: identical to current definition rejected; identical to open reject
   assert.ok(again.warnings[0]!.includes(a.proposal.id));
 
   // accepted then proposed identical to new current → rejected (current definition wins)
-  acceptDefinitionProposal(dir, again.proposal.id);
-  assert.throws(
+  await acceptDefinitionProposal(dir, again.proposal.id);
+  await assert.rejects(
     () => suggestDefinitionProposal(dir, { author: "agent", text: "提议甲", evidence: ev() }),
     (err: any) => err.code === "DEFINITION_PROPOSAL_DUPLICATE" && /current definition/.test(err.message)
   );
@@ -465,14 +465,14 @@ test("MAX_OPEN=20: 21st open proposal is refused; QA an expired open one still c
   writeFile(path.join(dir, "providers.json"), MCP_PROVIDERS);
   const ids: string[] = [];
   for (let i = 0; i < 20; i++) {
-    const r = suggestDefinitionProposal(dir, {
+    const r = await suggestDefinitionProposal(dir, {
       author: "user",
       text: `定义 ${i}`,
       evidence: [{ quote: `q1-${i}` }, { quote: `q2-${i}` }],
     });
     ids.push(r.proposal.id);
   }
-  assert.throws(
+  await assert.rejects(
     () =>
       suggestDefinitionProposal(dir, {
         author: "user",
@@ -482,8 +482,8 @@ test("MAX_OPEN=20: 21st open proposal is refused; QA an expired open one still c
     (err: any) => err.code === "DEFINITION_PROPOSAL_INVALID" && /Too many open proposals \(20\/20\)/.test(err.message)
   );
   assert.equal(loadDefinitionProposals(dir).length, 20);
-  rejectDefinitionProposal(dir, ids[0]!);
-  const ok = suggestDefinitionProposal(dir, {
+  await rejectDefinitionProposal(dir, ids[0]!);
+  const ok = await suggestDefinitionProposal(dir, {
     author: "user",
     text: "定义 20",
     evidence: [{ quote: "q1-20" }, { quote: "q2-20" }],
@@ -509,11 +509,11 @@ test("lifecycle: suggest/proposals/proposal/reject leave identity.json and defin
   const dir = makeTmp(test);
   writeIdentity(dir, { id: "test" });
   writeFile(path.join(dir, "providers.json"), MCP_PROVIDERS);
-  setDefinition(dir, { author: "user", expectVersion: 0, reason: "初版", text: "第一版定义" });
+  await setDefinition(dir, { author: "user", expectVersion: 0, reason: "初版", text: "第一版定义" });
   const before = snapshot(dir);
   const infoBefore = describeDefinition(dir, loadIdentity(dir));
 
-  const s = suggestDefinitionProposal(dir, {
+  const s = await suggestDefinitionProposal(dir, {
     author: "agent",
     text: "第二版（提议）",
     reason: "归纳",
@@ -533,7 +533,7 @@ test("lifecycle: suggest/proposals/proposal/reject leave identity.json and defin
   assert.equal(got.id, s.proposal.id);
   assert.deepEqual(snapshot(dir), before);
 
-  const rej = rejectDefinitionProposal(dir, s.proposal.id.slice(0, 8), { note: "暂不需要" });
+  const rej = await rejectDefinitionProposal(dir, s.proposal.id.slice(0, 8), { note: "暂不需要" });
   assert.equal(rej.proposal.status, "rejected");
   assert.equal(rej.proposal.decided_by, "user");
   assert.equal(rej.proposal.note, "暂不需要");
@@ -548,13 +548,13 @@ test("lifecycle: suggest/proposals/proposal/reject leave identity.json and defin
   assert.equal(stored.status, "rejected");
   assert.equal(stored.applied_version, undefined);
   // already rejected → INVALID
-  assert.throws(
+  await assert.rejects(
     () => rejectDefinitionProposal(dir, s.proposal.id),
     (err: any) => err.code === "DEFINITION_PROPOSAL_INVALID" && /already rejected/.test(err.message)
   );
   // rejected cannot be accepted
   const { acceptDefinitionProposal } = await import("../src/definition-proposal.js");
-  assert.throws(
+  await assert.rejects(
     () => acceptDefinitionProposal(dir, s.proposal.id),
     (err: any) => err.code === "DEFINITION_PROPOSAL_INVALID" && /was rejected/.test(err.message)
   );
@@ -572,13 +572,13 @@ test("accept: the ONLY write point — calls setDefinition with author=proposal 
   const dir = makeTmp(test);
   writeIdentity(dir, { id: "test" });
   writeFile(path.join(dir, "providers.json"), MCP_PROVIDERS);
-  const s = suggestDefinitionProposal(dir, {
+  const s = await suggestDefinitionProposal(dir, {
     author: "agent",
     text: "新的身份定义\n第二行",
     reason: "归纳",
     evidence: [{ quote: "q1" }, { quote: "q2" }],
   });
-  const res = acceptDefinitionProposal(dir, s.proposal.id, { note: "审阅通过" });
+  const res = await acceptDefinitionProposal(dir, s.proposal.id, { note: "审阅通过" });
   assert.equal(res.reconciled, false);
   assert.equal(res.definition.version, 1);
   assert.equal(res.definition.author, "agent");
@@ -598,7 +598,7 @@ test("accept: the ONLY write point — calls setDefinition with author=proposal 
   assert.equal(listDefinitionProposals(dir).proposals.length, 0);
   assert.equal(listDefinitionProposals(dir, { all: true }).proposals[0]!.status, "accepted");
   // already accepted → INVALID
-  assert.throws(
+  await assert.rejects(
     () => acceptDefinitionProposal(dir, s.proposal.id),
     (err: any) => err.code === "DEFINITION_PROPOSAL_INVALID" && /already accepted/.test(err.message)
   );
@@ -611,12 +611,12 @@ test("accept without note: reason is exactly 'accepted proposal <pid>'", async (
   const dir = makeTmp(test);
   writeIdentity(dir, { id: "test" });
   writeFile(path.join(dir, "providers.json"), MCP_PROVIDERS);
-  const s = suggestDefinitionProposal(dir, {
+  const s = await suggestDefinitionProposal(dir, {
     author: "user",
     text: "U 定义",
     evidence: [{ quote: "q1" }, { quote: "q2" }],
   });
-  const res = acceptDefinitionProposal(dir, s.proposal.id);
+  const res = await acceptDefinitionProposal(dir, s.proposal.id);
   assert.equal(res.definition.author, "user");
   assert.equal(res.definition.reason, `accepted proposal ${s.proposal.id}`);
   assert.equal(res.proposal.note, undefined);
@@ -630,14 +630,14 @@ test("expired: open proposal whose base_version != current is derived as expired
   const dir = makeTmp(test);
   writeIdentity(dir, { id: "test" });
   writeFile(path.join(dir, "providers.json"), MCP_PROVIDERS);
-  const s = suggestDefinitionProposal(dir, {
+  const s = await suggestDefinitionProposal(dir, {
     author: "agent",
     text: "基于 v0 的提议",
     evidence: [{ quote: "q1" }, { quote: "q2" }],
   });
   assert.equal(s.proposal.base_version, 0);
   // definition moves forward while the proposal is still open
-  setDefinition(dir, { author: "user", expectVersion: 0, reason: "用户直接改", text: "用户 v1" });
+  await setDefinition(dir, { author: "user", expectVersion: 0, reason: "用户直接改", text: "用户 v1" });
   const before = snapshot(dir);
   const viewed = getDefinitionProposal(dir, s.proposal.id);
   assert.equal(viewed.status, "open");
@@ -647,7 +647,7 @@ test("expired: open proposal whose base_version != current is derived as expired
   assert.equal(listed.current_version, 1);
   assert.equal(listed.proposals[0]!.expired, true);
 
-  assert.throws(
+  await assert.rejects(
     () => acceptDefinitionProposal(dir, s.proposal.id),
     (err: any) =>
       err.code === "DEFINITION_VERSION_CONFLICT" &&
@@ -661,7 +661,7 @@ test("expired: open proposal whose base_version != current is derived as expired
 
   // rejecting an expired proposal is allowed and still leaves identity/history untouched
   const { rejectDefinitionProposal } = await import("../src/definition-proposal.js");
-  const rej = rejectDefinitionProposal(dir, s.proposal.id, { note: "定义已前进" });
+  const rej = await rejectDefinitionProposal(dir, s.proposal.id, { note: "定义已前进" });
   assert.equal(rej.proposal.status, "rejected");
   assert.equal(rej.proposal.expired, false);
   assert.deepEqual(snapshot(dir), before);
@@ -679,14 +679,14 @@ test("crash reconciliation: definition already written (current == base+1, last 
   const dir = makeTmp(test);
   writeIdentity(dir, { id: "test" });
   writeFile(path.join(dir, "providers.json"), MCP_PROVIDERS);
-  const s = suggestDefinitionProposal(dir, {
+  const s = await suggestDefinitionProposal(dir, {
     author: "agent",
     text: "将被应用的定义",
     evidence: [{ quote: "q1" }, { quote: "q2" }],
   });
   // Simulate the crash window: setDefinition succeeded, then the process died
   // before rewriting definition-proposals.jsonl (record still open on disk).
-  setDefinition(dir, {
+  await setDefinition(dir, {
     author: "agent",
     expectVersion: 0,
     reason: `accepted proposal ${s.proposal.id}`,
@@ -695,7 +695,7 @@ test("crash reconciliation: definition already written (current == base+1, last 
   assert.equal(loadDefinitionProposals(dir)[0]!.status, "open");
   const histBefore = fs.readFileSync(path.join(dir, "definition-history.jsonl"), "utf8");
   const stateBefore = snapshot(dir);
-  const res = acceptDefinitionProposal(dir, s.proposal.id, { note: "补记" });
+  const res = await acceptDefinitionProposal(dir, s.proposal.id, { note: "补记" });
   assert.equal(res.reconciled, true);
   assert.equal(res.definition.version, 1);
   assert.equal(res.proposal.status, "accepted");
@@ -711,7 +711,7 @@ test("crash reconciliation: definition already written (current == base+1, last 
   assert.equal(stored.status, "accepted");
   assert.equal(stored.applied_version, 1);
   // retrying again reports already accepted, still no writes to definition
-  assert.throws(
+  await assert.rejects(
     () => acceptDefinitionProposal(dir, s.proposal.id),
     (err: any) => err.code === "DEFINITION_PROPOSAL_INVALID" && /already accepted/.test(err.message)
   );
@@ -729,18 +729,18 @@ test("crash reconciliation is NOT triggered when the last history record is unre
   writeIdentity(dir, { id: "test" });
   writeFile(path.join(dir, "providers.json"), MCP_PROVIDERS);
   // Case A: text differs from proposal → not already applied, current==1 != base 0 → conflict
-  const a = suggestDefinitionProposal(dir, {
+  const a = await suggestDefinitionProposal(dir, {
     author: "agent",
     text: "提议A 文本",
     evidence: [{ quote: "q1" }, { quote: "q2" }],
   });
-  setDefinition(dir, {
+  await setDefinition(dir, {
     author: "agent",
     expectVersion: 0,
     reason: `accepted proposal ${a.proposal.id}`,
     text: "别的内容",
   });
-  assert.throws(
+  await assert.rejects(
     () => acceptDefinitionProposal(dir, a.proposal.id),
     (err: any) => err.code === "DEFINITION_VERSION_CONFLICT" && /expired/.test(err.message)
   );
@@ -748,36 +748,36 @@ test("crash reconciliation is NOT triggered when the last history record is unre
   // Case B: correct text but last history record reason does not mention the pid → conflict
   writeIdentity(dir, { id: "test" });
   fs.rmSync(path.join(dir, "definition-history.jsonl"));
-  const b = suggestDefinitionProposal(dir, {
+  const b = await suggestDefinitionProposal(dir, {
     author: "agent",
     text: "提议B 文本",
     evidence: [{ quote: "q1" }, { quote: "q2" }],
   });
-  setDefinition(dir, {
+  await setDefinition(dir, {
     author: "agent",
     expectVersion: 0,
     reason: "手动写的无关理由",
     text: "提议B 文本",
   });
-  assert.throws(
+  await assert.rejects(
     () => acceptDefinitionProposal(dir, b.proposal.id),
     (err: any) => err.code === "DEFINITION_VERSION_CONFLICT" && /expired/.test(err.message)
   );
   // Case C: reason mentions the pid only in the note area (not the prefix) → not reconciled
   writeIdentity(dir, { id: "test" });
   fs.rmSync(path.join(dir, "definition-history.jsonl"));
-  const c = suggestDefinitionProposal(dir, {
+  const c = await suggestDefinitionProposal(dir, {
     author: "agent",
     text: "提议C 文本",
     evidence: [{ quote: "q1" }, { quote: "q2" }],
   });
-  setDefinition(dir, {
+  await setDefinition(dir, {
     author: "agent",
     expectVersion: 0,
     reason: `something else accepted proposal ${c.proposal.id}`,
     text: "提议C 文本",
   });
-  assert.throws(
+  await assert.rejects(
     () => acceptDefinitionProposal(dir, c.proposal.id),
     (err: any) => err.code === "DEFINITION_VERSION_CONFLICT"
   );
@@ -790,15 +790,18 @@ test("not found / unknown pid / ambiguous prefix / unknown subcommand / malforme
   const dir = makeTmp(test);
   writeIdentity(dir, { id: "test" });
   writeFile(path.join(dir, "providers.json"), MCP_PROVIDERS);
-  for (const fn of [
+  assert.throws(
     () => getDefinitionProposal(dir, "0195d0e0-7a5a-7b40-9f42-3e9b0a3c8d99"),
+    (err: any) => err.code === "DEFINITION_PROPOSAL_NOT_FOUND"
+  );
+  for (const fn of [
     () => acceptDefinitionProposal(dir, "nope"),
     () => rejectDefinitionProposal(dir, "nope"),
   ]) {
-    assert.throws(fn, (err: any) => err.code === "DEFINITION_PROPOSAL_NOT_FOUND");
+    await assert.rejects(fn, (err: any) => err.code === "DEFINITION_PROPOSAL_NOT_FOUND");
   }
-  const a = suggestDefinitionProposal(dir, { author: "user", text: "A 文本", evidence: [{ quote: "q1" }, { quote: "q2" }] });
-  const b = suggestDefinitionProposal(dir, { author: "user", text: "B 文本", evidence: [{ quote: "q1" }, { quote: "q2" }] });
+  const a = await suggestDefinitionProposal(dir, { author: "user", text: "A 文本", evidence: [{ quote: "q1" }, { quote: "q2" }] });
+  const b = await suggestDefinitionProposal(dir, { author: "user", text: "B 文本", evidence: [{ quote: "q1" }, { quote: "q2" }] });
   // Two UUIDv7 ids generated in the same millisecond: prefix up to the differing char
   // is ambiguous only if they share a prefix; otherwise just check full id works.
   assert.equal(getDefinitionProposal(dir, a.proposal.id).text, "A 文本");
@@ -806,23 +809,23 @@ test("not found / unknown pid / ambiguous prefix / unknown subcommand / malforme
 
   // input validation
   const isInvalid = (fn: () => unknown, re?: RegExp) =>
-    assert.throws(
-      fn,
+    assert.rejects(
+      async () => { await fn(); },
       (err: any) => err.code === "DEFINITION_PROPOSAL_INVALID" && (re === undefined || re.test(err.message))
     );
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  isInvalid(() => suggestDefinitionProposal(dir, { author: "bot" as any, text: "x", evidence: [{ quote: "a" }, { quote: "b" }] }), /author must be/);
-  isInvalid(() => suggestDefinitionProposal(dir, { author: "user", text: "  \n ", evidence: [{ quote: "a" }, { quote: "b" }] }), /must not be empty/);
-  isInvalid(() => suggestDefinitionProposal(dir, { author: "user", text: "x", evidence: [{ quote: "a" }, { quote: "b" }], reason: 5 as any }), /reason must be a string/);
-  isInvalid(() => suggestDefinitionProposal(dir, { author: "user", text: "x", evidence: [{ quote: "a" }, { quote: "b" }], session: 5 as any }), /session must be a string/);
-  isInvalid(() => acceptDefinitionProposal(dir, a.proposal.id, { note: 5 as any }), /note must be a string/);
-  isInvalid(() => rejectDefinitionProposal(dir, a.proposal.id, { note: 5 as any }), /note must be a string/);
+  await isInvalid(async () => suggestDefinitionProposal(dir, { author: "bot" as any, text: "x", evidence: [{ quote: "a" }, { quote: "b" }] }), /author must be/);
+  await isInvalid(async () => suggestDefinitionProposal(dir, { author: "user", text: "  \n ", evidence: [{ quote: "a" }, { quote: "b" }] }), /must not be empty/);
+  await isInvalid(async () => suggestDefinitionProposal(dir, { author: "user", text: "x", evidence: [{ quote: "a" }, { quote: "b" }], reason: 5 as any }), /reason must be a string/);
+  await isInvalid(async () => suggestDefinitionProposal(dir, { author: "user", text: "x", evidence: [{ quote: "a" }, { quote: "b" }], session: 5 as any }), /session must be a string/);
+  await isInvalid(async () => acceptDefinitionProposal(dir, a.proposal.id, { note: 5 as any }), /note must be a string/);
+  await isInvalid(async () => rejectDefinitionProposal(dir, a.proposal.id, { note: 5 as any }), /note must be a string/);
 });
 
 test("missing identity surfaces IDENTITY_MISSING and creates nothing", async () => {
   const { suggestDefinitionProposal, listDefinitionProposals } = await import("../src/definition-proposal.js");
   const dir = makeTmp(test);
-  assert.throws(
+  await assert.rejects(
     () => suggestDefinitionProposal(dir, { author: "user", text: "x", evidence: [{ quote: "a" }, { quote: "b" }] }),
     (err: any) => err.code === "IDENTITY_MISSING" || err.code === "IDENTITY_NOT_FOUND" || err.code === "SCHEMA_INVALID"
   );

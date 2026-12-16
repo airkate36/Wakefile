@@ -202,7 +202,7 @@ function writeProposalDetail(
   process.stdout.write(lines.join("\n") + "\n");
 }
 
-function cmdSuggest(argv: string[]): number {
+async function cmdSuggest(argv: string[]): Promise<number> {
   const { positionals, options } = parseArgs(argv, [
     "author",
     "text",
@@ -246,7 +246,7 @@ function cmdSuggest(argv: string[]): number {
   const evidence = readEvidenceSource(options);
   const reason = opt(options, "reason");
   const session = opt(options, "session");
-  const result = suggestDefinitionProposal(dir, {
+  const result = await suggestDefinitionProposal(dir, {
     author,
     text,
     evidence,
@@ -340,7 +340,7 @@ function cmdProposal(argv: string[]): number {
   return 0;
 }
 
-function cmdAccept(argv: string[]): number {
+async function cmdAccept(argv: string[]): Promise<number> {
   const { positionals, options } = parseArgs(argv, ["note"]);
   assertKnownOptions(options, ["note", "json"]);
   if (positionals.length !== 2) {
@@ -351,7 +351,7 @@ function cmdAccept(argv: string[]): number {
   }
   const dir = resolveDir(positionals[0]!);
   const note = opt(options, "note");
-  const res = acceptDefinitionProposal(dir, positionals[1]!, {
+  const res = await acceptDefinitionProposal(dir, positionals[1]!, {
     ...(note !== undefined ? { note } : {}),
   });
   warnSoftLimit(res.definition.text);
@@ -381,7 +381,7 @@ function cmdAccept(argv: string[]): number {
   return 0;
 }
 
-function cmdReject(argv: string[]): number {
+async function cmdReject(argv: string[]): Promise<number> {
   const { positionals, options } = parseArgs(argv, ["note"]);
   assertKnownOptions(options, ["note", "json"]);
   if (positionals.length !== 2) {
@@ -392,7 +392,7 @@ function cmdReject(argv: string[]): number {
   }
   const dir = resolveDir(positionals[0]!);
   const note = opt(options, "note");
-  const res = rejectDefinitionProposal(dir, positionals[1]!, {
+  const res = await rejectDefinitionProposal(dir, positionals[1]!, {
     ...(note !== undefined ? { note } : {}),
   });
   if (options["json"] === true) {
@@ -436,7 +436,7 @@ function cmdShow(argv: string[]): number {
   return 0;
 }
 
-function cmdSet(argv: string[]): number {
+async function cmdSet(argv: string[]): Promise<number> {
   const { positionals, options } = parseArgs(argv, [
     "author",
     "expect-version",
@@ -464,7 +464,7 @@ function cmdSet(argv: string[]): number {
   const expectVersion = parseExpectVersion(options);
   const text = readDefinitionSource(options);
   const reason = opt(options, "reason");
-  const record = setDefinition(dir, {
+  const record = await setDefinition(dir, {
     author,
     expectVersion,
     text,
@@ -545,7 +545,7 @@ function cmdHistory(argv: string[]): number {
   return 0;
 }
 
-function cmdRevert(argv: string[]): number {
+async function cmdRevert(argv: string[]): Promise<number> {
   const { positionals, options } = parseArgs(argv, [
     "author",
     "expect-version",
@@ -576,7 +576,7 @@ function cmdRevert(argv: string[]): number {
   const author = parseAuthor(options);
   const expectVersion = parseExpectVersion(options);
   const reason = opt(options, "reason");
-  const record: DefinitionVersion = revertDefinition(dir, targetVersion, {
+  const record: DefinitionVersion = await revertDefinition(dir, targetVersion, {
     author,
     expectVersion,
     ...(reason !== undefined ? { reason } : {}),
