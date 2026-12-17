@@ -1,6 +1,6 @@
 # COMPATIBILITY — DSH 版本适配台账
 
-agent-identity 依赖 DSH 的宿主接口（bundle patch、client slot、Host RPC、`agent/created`、`agent/pre-step`、sessionQuery 等）。DSH 更新频繁，本文件按「只记实测组合、未测不沿用旧结论」维护。
+Wakefile（曾用名 agent-identity；包名/插件 id/状态目录暂沿用旧名）依赖 DSH 的宿主接口（bundle patch、client slot、Host RPC、`agent/created`、`agent/pre-step`、sessionQuery 等）。DSH 更新频繁，本文件按「只记实测组合、未测不沿用旧结论」维护。
 
 ## 当前兼容声明（v1.1.0）
 

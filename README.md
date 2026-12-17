@@ -1,19 +1,21 @@
-# agent-identity
+# Wakefile
 
-[GitHub](https://github.com/airkate36/agent-identity) · [CHANGELOG](https://github.com/airkate36/agent-identity/blob/main/CHANGELOG.md) · [COMPATIBILITY](https://github.com/airkate36/agent-identity/blob/main/COMPATIBILITY.md)
+> 对外名称与 GitHub 仓库已改为 **Wakefile**（曾用名 agent-identity）。为兼容已有数据和脚本，包名、CLI `agent-id`、插件 id、状态目录 `~/.agent-identity` 暂保留。
+
+[GitHub](https://github.com/airkate36/Wakefile) · [CHANGELOG](https://github.com/airkate36/Wakefile/blob/main/CHANGELOG.md) · [COMPATIBILITY](https://github.com/airkate36/Wakefile/blob/main/COMPATIBILITY.md)
 
 > 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
 
-`agent-identity` 是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，原生压缩（含 `/compact`）把 wake 压掉则重建并重注同一身份；v0.2.1 补上记忆写入闭环：内置 `local` provider 可写（`remember` 追加 JSONL、幂等），MCP provider 支持 `tools.remember` 绑定（真实 `agent-memory-mcp` 的 `memory_remember`），新增 CLI `agent-id remember <id|path> "内容"` 只写当前唯一生效的 provider；`--version` 与 MCP clientInfo 统一读 `package.json` 版本；v0.3.1 增加新会话身份选择界面（P3-beta Client）：DSH web 插件通过 Host RPC `/agent-identity` 读写待生效选择，首条消息前可在会话头部选择身份 / 不启用 / 接续旧对话，并新建身份。
+`Wakefile`（包名仍为 `agent-identity`，CLI 为 `agent-id`）是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，原生压缩（含 `/compact`）把 wake 压掉则重建并重注同一身份；v0.2.1 补上记忆写入闭环：内置 `local` provider 可写（`remember` 追加 JSONL、幂等），MCP provider 支持 `tools.remember` 绑定（真实 `agent-memory-mcp` 的 `memory_remember`），新增 CLI `agent-id remember <id|path> "内容"` 只写当前唯一生效的 provider；`--version` 与 MCP clientInfo 统一读 `package.json` 版本；v0.3.1 增加新会话身份选择界面（P3-beta Client）：DSH web 插件通过 Host RPC `/agent-identity` 读写待生效选择，首条消息前可在会话头部选择身份 / 不启用 / 接续旧对话，并新建身份。
 
 ---
 
 ## Quick start（v1.1.0）
 
-需要 **Node >= 22**（已测 DSH `0.3.0-rc.2`，兼容声明与升级回归见 [COMPATIBILITY.md](https://github.com/airkate36/agent-identity/blob/main/COMPATIBILITY.md)）。
+需要 **Node >= 22**（已测 DSH `0.3.0-rc.2`，兼容声明与升级回归见 [COMPATIBILITY.md](https://github.com/airkate36/Wakefile/blob/main/COMPATIBILITY.md)）。
 
 ```bash
-git clone https://github.com/airkate36/agent-identity.git
+git clone https://github.com/airkate36/Wakefile.git
 cd agent-identity
 npm ci
 npm test                     # tsc 编译 + 全量测试
@@ -33,7 +35,7 @@ node dist/src/cli.js wake ./.demo --dry-run
 - D4 身份定义提议与待审提议（证据校验、人显式接受）；
 - D4b 候选回路 Phase A（`agent-id candidates ...`）与 L1 身份一致性评测（`npm run eval:l1`）。
 
-完整汇总、实测环境与尚未完成项（候选回路 Phase B 等）见 [CHANGELOG.md](https://github.com/airkate36/agent-identity/blob/main/CHANGELOG.md)。
+完整汇总、实测环境与尚未完成项（候选回路 Phase B 等）见 [CHANGELOG.md](https://github.com/airkate36/Wakefile/blob/main/CHANGELOG.md)。
 
 ---
 

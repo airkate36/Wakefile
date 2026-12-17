@@ -2,6 +2,8 @@
 
 本文件只记录对外可感知的能力变化；完整历史见 git log 与各版本 tag。
 
+> 2026-12-17：对外名称与 GitHub 仓库由 agent-identity 改为 Wakefile（旧链接自动跳转）。包名、CLI `agent-id`、插件 id 与 `~/.agent-identity` 路径暂不变。
+
 ## v1.1.0（2026-12-17）
 
 自动候选回路补全（Phase B）。新增默认关闭的 DSH 空闲蒸馏：会话空闲后经用户配置的 `ctx.llm` 路由从可见对话提炼 memory / definition / soul 候选，逐字核对引文后只写入待审收件箱；`running` 即中止、限额/游标/审计日志、RPC 与 Client「记忆 / 灵魂候选」审阅页签齐全。不会自动接受或自动改记忆、人格、定义。

@@ -5,11 +5,11 @@
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "https://github.com/airkate36/agent-identity.git"
+    "url": "https://github.com/airkate36/Wakefile.git"
   },
-  "homepage": "https://github.com/airkate36/agent-identity#readme",
+  "homepage": "https://github.com/airkate36/Wakefile#readme",
   "bugs": {
-    "url": "https://github.com/airkate36/agent-identity/issues"
+    "url": "https://github.com/airkate36/Wakefile/issues"
   },
   "bin": {
     "agent-id": "dist/src/cli.js"
