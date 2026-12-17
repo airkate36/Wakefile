@@ -26,6 +26,7 @@ import { recallForWake } from "../provider/index.js";
 import type { WakeResult } from "../types.js";
 import { IdentityRpcService, mountIdentityRpc } from "./identity-rpc.js";
 import { HostSessionsAdapter, type HostSessionServices } from "./host-sessions.js";
+import { ensureBiliProtection } from "./bili-adapter.js";
 import {
   DEFAULT_DISTILL_CONFIG,
   normalizeDistillConfig,
@@ -628,6 +629,26 @@ export function apply(
   rawConfig?: AgentIdentityPluginConfig
 ): void {
   const config = normalizeConfig(rawConfig);
+  // Optional bili coexistence: when bili has a config, merge our protected
+  // prefixes and ask it to reload. No bili config → no-op; never blocks boot.
+  // Disable with WAKEFILE_BILI_ADAPTER=off. Unit tests import the pure adapter
+  // directly and must not touch a developer machine's real bili config.
+  if (!process.env.NODE_TEST_CONTEXT && process.env.WAKEFILE_BILI_ADAPTER !== "off") {
+    void ensureBiliProtection()
+      .then((result) => {
+        if (result.changed) {
+          console.warn(
+            `${LOG_PREFIX} bili adapter: added wake marker protection` +
+              ` (backup=${result.backupPath ?? "none"}, reloaded=${result.reloaded})`
+          );
+        } else if (result.detected && result.reason && !result.reason.startsWith("already")) {
+          console.warn(`${LOG_PREFIX} bili adapter skipped: ${result.reason}`);
+        }
+      })
+      .catch((error: unknown) => {
+        console.warn(`${LOG_PREFIX} bili adapter failed: ${errorMessage(error)}`);
+      });
+  }
   const liveAgents = new Map<string, LiveAgentEntry>();
   const disposedAgents = new WeakSet<object>();
   const disposedSessions = new WeakSet<object>();

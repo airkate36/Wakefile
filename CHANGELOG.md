@@ -2,6 +2,10 @@
 
 本文件只记录对外可感知的能力变化；完整历史见 git log 与各版本 tag。
 
+## v1.2.1（2026-12-17）
+
+**可选 bili 共存适配器。** 新增 `src/dsh/bili-adapter.ts`：DSH 适配器启动时若发现 `~/.config/billion-context/billion-context.json`，把 `<!-- wakefile:` 与 `<!-- agent-identity:` 合并进 `compress.protectedUserPatterns`（保留其余设置，原文件备份 `.bak-wakefile-*`），然后按 `port-zone.json` 的 `lanes.dsh`（缺省 18787）POST `/__bili/config/reload`；没有 bili 配置时直接跳过，不创建文件，不阻塞启动。`WAKEFILE_BILI_ADAPTER=off` 可关闭自动适配。测试 624 = 620 通过 / 4 跳过 / 0 失败。
+
 ## v1.2.0（2026-12-17）
 
 **Wakefile 统一与协议收口。** npm 包名改为 `wakefile-core`（`wakefile` 已被 npm 上其它项目占用）；DSH 插件 id 保持 `wakefile`。内部协议标识从 `agent-identity` 迁到 `wakefile`：wake 标记 `<!-- wakefile: <uid> -->`、switch 标记 `<!-- wakefile-switch: N -->`、`source.kind="wakefile"`、RPC 通道 `/wakefile`、Client 命名空间/slot/storage（旧 `agent-identity.catalog.v1` 自动迁移）、MCP `clientInfo.name`。旧 wake / 旧 kind / 旧目录 / 旧环境变量保留只读兼容；bili `protectedUserPatterns` 增加 `<!-- wakefile:` 并保留旧标记。历史文档与 v1.1.0 tag 不动。

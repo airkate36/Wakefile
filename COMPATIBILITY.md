@@ -2,13 +2,13 @@
 
 Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch、client slot、Host RPC、`agent/created`、`agent/pre-step`、sessionQuery 等）。DSH 更新频繁，本文件按「只记实测组合、未测不沿用旧结论」维护。
 
-## 当前兼容声明（v1.2.0）
+## 当前兼容声明（v1.2.1）
 
 | 项 | 实测 / 声明 |
 |---|---|
 | DSH | 仅 `0.3.0-rc.2` 为已适配并真机验证的宿主版本；其他版本（含更新 rc/正式版）**未测**。`engines.dsh` 声明 `^0.3.0-rc.2` 只是范围，不等于已验证。 |
 | Node | 引擎 `>=22`；发布门实测 Windows + Node `24.22.1` + npm `11.19.1`。v1.0.0 干净目录 571 tests = 567 pass / 4 skip / 0 fail；v1.1.0 改名后 620 tests = 616 pass / 4 skip / 0 fail（4 skip 为既有 Windows 符号链接权限用例）。 |
-| billion-context（bili） | `0.1.219`：配置已加入新标记 `<!-- wakefile:` 并保留旧 `<!-- agent-identity:`，POST /__bili/config/reload 返回 200（2026-12-17 22:20 核对）。旧标记的折叠保护于 2026-12-16 实测；新标记的折叠压缩未单独真机复测。该配置属于 bili 侧，本包不会自动修改。 |
+| billion-context（bili） | `0.1.219` 共存适配：v1.2.1 起启动时自动把 `<!-- wakefile:` 与 `<!-- agent-identity:` 合并进 bili `compress.protectedUserPatterns` 并请求热重载；无 bili 跳过。旧标记的折叠保护于 2026-12-16 实测；v1.2.1 单测覆盖合并/幂等/坏 JSON 不写；新 `<!-- wakefile:` 的真实压缩端到端未单独重跑。 |
 | 运行时依赖 | 零运行时依赖；仅 devDependencies `typescript`、`@types/node`。 |
 | v1.0.0 真机状态 | 发布门已过：编译、全部单测、干净目录、`npm pack` 安装冒烟。**尚未针对 v1.0.0 再跑一遍 DSH 完全重启后的 4 项真机冒烟**；发布后按下方回归清单复验并在此补记。 |
 
@@ -22,6 +22,7 @@ Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch�
 | **v1.0.0** | **0.3.0-rc.2（声明/历史实测）** | **24.22.1（本次实测）** | **571 / 567 / 4 / 0（本次实测）** | 干净目录 + pack 冒烟通过；DSH 真机 4 项冒烟待发布后补记 | 无新增已知差异 |
 | v1.1.0 | 0.3.0-rc.2 | 24.x | 612 / 608 / 4 / 0 | 发布 tag 保持原样；自动候选 Phase B 初版；发布后真机修复未移动此 tag | Phase B 实机有 client id、reasoningEffort、prepared config 三处问题，均在 v1.2.0 修复 |
 | **v1.2.0** | **0.3.0-rc.2** | **24.22.1** | **620 / 616 / 4 / 0（本次实测）** | **2026-12-17 22:21:53 完全重启通过：wakefile-core 载入、新会话入口/菜单、显式选青岚首问直接答青岚、日志新 wake 标记与 source.kind=wakefile（新会话仅 1 条新 wake）**；自动蒸馏 R-1/R-2/R-3(隔离 CLI accept+recall、UI reject)/R-7 已验，R-4~R-6 未逐条真机（单测覆盖）；旧会话 read-only 去重兼容由单测覆盖 | 新标记 bili 折叠未单独复测；旧目录/旧会话只读兼容保留；npm 尚未 publish；7 个测试会话已归档 |
+| **v1.2.1** | **0.3.0-rc.2** | **24.22.1** | **624 / 620 / 4 / 0（本次实测）** | 单测全过（新增 4 条 bili adapter）；真实 profile 与 bili 配置已恢复默认蒸馏关闭；本版本未再请用户重启真机 | 新 `<!-- wakefile:` 的真实 bili 压缩端到端未单独复测；npm 未 publish、未建 GitHub Release |
 
 > 表中「—」表示该次发布准备未重新量测，不沿用旧数字。4 条 skip 为 Windows 符号链接权限受限的既有用例，非新增跳过。
 
