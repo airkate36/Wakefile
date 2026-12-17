@@ -236,6 +236,17 @@ test("A-2 quote comparison folds whitespace only (multi-line quote matches acros
   assert.equal(miss.dropped[0]?.reason, "EVIDENCE_MISMATCH");
 });
 
+test("A-2 duplicate quotes cannot count as two pieces of evidence", async (t) => {
+  const dir = makeIdentity(t);
+  const result = await ingest(dir, [
+    { kind: "memory", text: "用户住在杭州", evidence: [{ quote: Q_CITY, ref: "m5" }, { quote: "  我住在杭州  ", ref: "m5" }] },
+    { kind: "memory", text: "用户用 VS Code", evidence: [{ quote: Q_EDITOR, ref: "m1" }, { quote: Q_EDITOR, ref: "m1" }] },
+  ]);
+  assert.equal(result.added, 0);
+  assert.deepEqual(result.dropped.map((d) => d.reason), ["EVIDENCE_DUPLICATE", "EVIDENCE_DUPLICATE"]);
+  assert.equal(readStore(dir).length, 0);
+});
+
 /* ------------------------------------------------------------------ */
 /* A-3 上限                                                            */
 /* ------------------------------------------------------------------ */

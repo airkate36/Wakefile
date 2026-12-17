@@ -174,6 +174,8 @@ export type CandidateDropReason =
   | "INVALID_ITEM"
   /** A quote is not in the transcript (or not in the segment its ref names). */
   | "EVIDENCE_MISMATCH"
+  /** The same quote (after whitespace normalisation) is repeated in one candidate. */
+  | "EVIDENCE_DUPLICATE"
   /** Text / reason / quote matches a credential-shaped pattern. */
   | "SECRET_LIKE"
   /** An open candidate with the same kind + normalized text already exists. */
@@ -606,6 +608,7 @@ function prepareItem(
     return bad(`a "${kind}" candidate needs at least ${minQuotes} evidence quote(s) (got ${ev.length}).`);
   }
   const evidence: Array<{ quote: string; ref?: string }> = [];
+  const seenQuotes = new Set<string>();
   for (let i = 0; i < ev.length; i += 1) {
     const e = ev[i];
     const ew = `evidence[${i}]`;
@@ -631,6 +634,14 @@ function prepareItem(
     if (ref !== undefined && (typeof ref !== "string" || !/^m\d+$/.test(ref))) {
       return bad(`${ew}.ref must look like "m12" (got ${describe(ref)}).`);
     }
+    const normalizedQuote = normalizeTranscriptText(quote);
+    if (seenQuotes.has(normalizedQuote)) {
+      return {
+        ok: false,
+        drop: drop(index, "EVIDENCE_DUPLICATE", `${ew}.quote repeats an earlier quote in this candidate.`),
+      };
+    }
+    seenQuotes.add(normalizedQuote);
     evidence.push({ quote, ...(ref !== undefined ? { ref } : {}) });
   }
   return { ok: true, item: { index, kind, text, ...(reason !== undefined ? { reason } : {}), evidence } };
