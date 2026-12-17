@@ -37,6 +37,13 @@ export interface ProviderRememberInput {
   text: string;
   /** P3-gamma: write meta.session_id for this conversation (optional). */
   sessionId?: string;
+  /**
+   * Optional caller-supplied idempotency key. Providers that dedupe by key
+   * (the local provider) return the existing record instead of writing a
+   * second one, so a retry after a crash cannot double-write. Omitting it
+   * keeps today's behaviour: a fresh random key per call.
+   */
+  idempotencyKey?: string;
   timeoutMs?: number;
 }
 
@@ -219,7 +226,7 @@ export async function rememberWithProvider(
     const result = await provider.remember(
       { identity_uid: input.uid, scope: "private" },
       item,
-      { idempotencyKey: randomUUID(), signal: controller.signal }
+      { idempotencyKey: input.idempotencyKey ?? randomUUID(), signal: controller.signal }
     );
     const out: ProviderRememberOutput = { providerName: name };
     if (result && typeof result.id === "string") {

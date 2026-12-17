@@ -412,6 +412,7 @@ export async function buildWakeForChoice(
     sessionId,
     recallFn: recallForWake,
     headerNote,
+    anchorId,
     deferLock: true,
     personaPack: validated.personaPack,
   });

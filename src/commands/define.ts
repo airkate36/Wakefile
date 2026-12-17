@@ -33,7 +33,7 @@ const USAGE = `Usage:
   agent-id define set <id|path> --author user|agent --expect-version <n> [--reason <text>] (--text <text> | --file <path> | --stdin) [--json]
   agent-id define history <id|path> [--json]
   agent-id define revert <id|path> <version> --author user|agent --expect-version <n> [--reason <text>] [--json]
-  agent-id define suggest <id|path> --author user|agent (--text <text> | --file <path> | --stdin) (--evidence <json> | --evidence-file <path>) [--reason <text>] [--session <sid>] [--json]
+  agent-id define suggest <id|path> --author user|agent (--text <text> | --file <path> | --stdin) (--evidence <json> | --evidence-file <path>) [--reason <text>] [--session <sid>] [--transcript <text> | --transcript-file <path>] [--json]
   agent-id define proposals <id|path> [--all] [--json]
   agent-id define proposal <id|path> <pid> [--json]
   agent-id define accept <id|path> <pid> [--note <text>] [--json]
@@ -47,6 +47,7 @@ Notes:
   propose flow: proposals live in identityDir/definition-proposals.jsonl (max ${MAX_OPEN_PROPOSALS} open). suggest/proposals/proposal/reject never touch identity.json or definition-history.jsonl.
   accept is the ONLY write point: it requires an open proposal whose base_version equals the current version and applies it via define set semantics.
   --evidence / --evidence-file take a JSON array of {quote, ref?, source?, at?} (at least 2 different quotes, each <= ${MAX_EVIDENCE_QUOTE_CODE_POINTS} code points).
+  evidence entries with source "transcript" are verified against --transcript / --transcript-file (lines like "[m12 user] text"); the transcript itself is never stored.
   With the local provider every entry is verified against the identity's local memory (verified:true); with MCP (or no provider) evidence is only recorded (verified:false).`;
 
 function assertKnownOptions(
@@ -211,6 +212,8 @@ async function cmdSuggest(argv: string[]): Promise<number> {
     "evidence-file",
     "reason",
     "session",
+    "transcript",
+    "transcript-file",
   ]);
   assertKnownOptions(options, [
     "author",
@@ -221,12 +224,14 @@ async function cmdSuggest(argv: string[]): Promise<number> {
     "evidence-file",
     "reason",
     "session",
+    "transcript",
+    "transcript-file",
     "json",
   ]);
   if (positionals.length !== 1) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      `Usage: agent-id define suggest <id|path> --author user|agent (--text <text> | --file <path> | --stdin) (--evidence <json> | --evidence-file <path>) [--reason <text>] [--session <sid>] [--json]\n${USAGE}`
+      `Usage: agent-id define suggest <id|path> --author user|agent (--text <text> | --file <path> | --stdin) (--evidence <json> | --evidence-file <path>) [--reason <text>] [--session <sid>] [--transcript <text> | --transcript-file <path>] [--json]\n${USAGE}`
     );
   }
   const dir = resolveDir(positionals[0]!);
@@ -246,12 +251,14 @@ async function cmdSuggest(argv: string[]): Promise<number> {
   const evidence = readEvidenceSource(options);
   const reason = opt(options, "reason");
   const session = opt(options, "session");
+  const transcript = readTranscriptSource(options);
   const result = await suggestDefinitionProposal(dir, {
     author,
     text,
     evidence,
     ...(reason !== undefined ? { reason } : {}),
     ...(session !== undefined ? { session } : {}),
+    ...(transcript !== undefined ? { transcript } : {}),
   });
   warnSoftLimit(result.proposal.text);
   for (const w of result.warnings) process.stderr.write(`${w}\n`);
@@ -270,6 +277,26 @@ async function cmdSuggest(argv: string[]): Promise<number> {
     );
   }
   return 0;
+}
+
+/** --transcript <text> | --transcript-file <path> | --transcript-file - (stdin). */
+function readTranscriptSource(options: Record<string, string | true>): string | undefined {
+  const inline = opt(options, "transcript");
+  const file = opt(options, "transcript-file");
+  if (inline !== undefined && file !== undefined) {
+    throw new AgentIdentityError(
+      "INVALID_ARGS",
+      "Pass either --transcript <text> or --transcript-file <path>, not both."
+    );
+  }
+  if (inline !== undefined) return inline;
+  if (file === undefined) return undefined;
+  try {
+    return file === "-" ? readStdin() : fs.readFileSync(file, "utf8");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new AgentIdentityError("INVALID_ARGS", `Cannot read transcript file ${file}: ${msg}`);
+  }
 }
 
 function cmdProposals(argv: string[]): number {

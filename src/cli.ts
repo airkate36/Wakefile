@@ -8,6 +8,8 @@ const COMMANDS = [
   "list",
   "show",
   "define",
+  "candidates",
+  "candidate",
   "wake",
   "recall",
   "remember",
@@ -43,6 +45,12 @@ Usage:
   agent-id define accept <id|path> <pid> [--note <text>] [--json]
   agent-id define reject <id|path> <pid> [--note <text>] [--json]
       review proposals; accept (the ONLY write point) applies via setDefinition; reject only records the decision
+  agent-id candidates list <id|path> [--kind memory|soul] [--all] [--json]
+  agent-id candidates show <id|path> <cid> [--json]
+  agent-id candidates accept <id|path> <cid> [--note <text>] [--json]
+  agent-id candidates reject <id|path> <cid> [--note <text>] [--json]
+  agent-id candidates ingest <id|path> (--items <json> | --items-file <path>) (--transcript <text> | --transcript-file <path>) [--session <sid>] [--origin distill|manual] [--kind memory|soul] [--window <from>-<to>] [--max-items <n>] [--json]
+      candidate inbox (identityDir/candidates.jsonl): distilled memories / soul traits with transcript-verified quotes; accept is the ONLY write point
   agent-id wake <id|path> [--session <sid>] [--anchor <old-session-id>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug>]
   agent-id wake --anchor <old-session-id> [--session <sid>] [--dry-run] [--json]
   agent-id recall <id|path> [--session <sid>] [--anchor <sid>] "query"

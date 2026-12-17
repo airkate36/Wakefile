@@ -34,7 +34,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node scripts/run-tests.mjs"
+    "test": "npm run build && node scripts/run-tests.mjs",
+    "eval:l1": "npm run build && node scripts/eval-identity.mjs"
   },
   "engines": {
     "node": ">=22",

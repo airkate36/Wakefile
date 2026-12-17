@@ -32,6 +32,13 @@ export const MAX_OPEN_PROPOSALS = 20;
 export const MAX_EVIDENCE_QUOTE_CODE_POINTS = 400;
 export const MIN_EVIDENCE_QUOTES = 2;
 
+/**
+ * Evidence `source` value meaning "verified against the supplied conversation
+ * transcript" (`SuggestProposalInput.transcript`). Any other source keeps the
+ * historical local-memory / MCP semantics.
+ */
+export const TRANSCRIPT_EVIDENCE_SOURCE = "transcript";
+
 export type ProposalStatus = "open" | "accepted" | "rejected";
 
 /** Evidence as supplied by the proposer (CLI `--evidence` / `--evidence-file`). */
@@ -79,6 +86,11 @@ export interface SuggestProposalInput {
   evidence: unknown;
   reason?: string;
   session?: string;
+  /**
+   * Conversation transcript used to verify evidence entries whose
+   * `source` is "transcript". Lines look like `[m12 user] text`. Never stored.
+   */
+  transcript?: string;
 }
 
 export interface SuggestProposalResult {
@@ -708,31 +720,111 @@ function localEvidenceFailure(
 }
 
 /**
+ * Whitespace-folded comparison: models routinely alter spaces / newlines when
+ * copying a quote, so runs of whitespace are collapsed and the ends trimmed.
+ * Nothing else may differ — the quote must otherwise be verbatim.
+ */
+export function normalizeTranscriptText(s: string): string {
+  return s.replace(/\s+/gu, " ").trim();
+}
+
+const TRANSCRIPT_SEGMENT_RE = /^\[m(\d+)\s+[^\]\n]*\](.*)$/;
+
+/**
+ * Split a transcript into its `[mN role] text` segments. A segment runs from
+ * its header line to the next header; continuation lines belong to the
+ * current segment. Returns null when no segment header exists at all.
+ */
+function transcriptSegments(transcript: string): Map<number, string> | null {
+  const segments = new Map<number, string>();
+  let current: { n: number; parts: string[] } | null = null;
+  for (const line of transcript.split(/\r?\n/)) {
+    const m = TRANSCRIPT_SEGMENT_RE.exec(line);
+    if (m !== null) {
+      if (current !== null) segments.set(current.n, current.parts.join("\n"));
+      current = { n: Number(m[1]), parts: [m[2] ?? ""] };
+    } else if (current !== null) {
+      current.parts.push(line);
+    }
+  }
+  if (current !== null) segments.set(current.n, current.parts.join("\n"));
+  return segments.size === 0 ? null : segments;
+}
+
+/**
+ * Check one quote against a transcript. Without `ref` the normalized quote
+ * must be a substring of the normalized transcript; with `ref` ("mN") it
+ * must also occur inside segment N. Returns a failure message or null.
+ */
+export function transcriptEvidenceFailure(
+  transcript: string,
+  quote: string,
+  ref?: string
+): string | null {
+  if (ref !== undefined) {
+    const m = /^m(\d+)$/.exec(ref);
+    const n = m === null ? NaN : Number(m[1]);
+    const segments = transcriptSegments(transcript);
+    const segment = segments?.get(n);
+    if (segment === undefined) {
+      return `ref ${JSON.stringify(ref)} does not match any transcript segment.`;
+    }
+    if (!normalizeTranscriptText(segment).includes(normalizeTranscriptText(quote))) {
+      return `quote does not occur in transcript segment ${ref} (ref and quote must hit the same segment).`;
+    }
+    return null;
+  }
+  if (!normalizeTranscriptText(transcript).includes(normalizeTranscriptText(quote))) {
+    return "quote does not occur in the transcript (give a verbatim substring, optionally with a ref like m12).";
+  }
+  return null;
+}
+
+/**
  * Local provider: verify every evidence entry against the identity's local
  * *.jsonl store (read-only); any miss rejects the whole proposal.
  * MCP provider (or no provider configured): existence cannot be checked, so
  * every entry is honestly recorded as verified:false — never as verified:true.
+ * Entries with `source === "transcript"` are verified against the supplied
+ * transcript regardless of provider; a missing transcript is an error because
+ * such an entry could never be marked verified.
  */
 function verifyEvidence(
   identityDir: string,
-  evidence: ProposalEvidenceInput[]
+  evidence: ProposalEvidenceInput[],
+  transcript?: string
 ): ProposalEvidence[] {
   const provider = activeProvider(identityDir);
-  if (provider.kind === "local") {
-    const records = readLocalMemoryRecords(
-      localDataDirAbs(identityDir, provider.dataDir!)
-    );
-    return evidence.map((ev, i) => {
-      const failure = localEvidenceFailure(records, ev);
+  const localRecords =
+    provider.kind === "local"
+      ? readLocalMemoryRecords(localDataDirAbs(identityDir, provider.dataDir!))
+      : null;
+  return evidence.map((ev, i) => {
+    if (ev.source === TRANSCRIPT_EVIDENCE_SOURCE) {
+      if (transcript === undefined) {
+        throw proposalInvalid(
+          `evidence[${i}] has source "${TRANSCRIPT_EVIDENCE_SOURCE}" but no transcript was supplied; it cannot be verified. No proposal was created.`
+        );
+      }
+      const failure = transcriptEvidenceFailure(transcript, ev.quote, ev.ref);
+      if (failure !== null) {
+        throw proposalInvalid(
+          `evidence[${i}] could not be verified against the transcript: ${failure} No proposal was created.`
+        );
+      }
+      return finalizeEvidence(ev, true);
+    }
+    if (localRecords !== null) {
+      const failure = localEvidenceFailure(localRecords, ev);
       if (failure !== null) {
         throw proposalInvalid(
           `evidence[${i}] could not be verified against local memory: ${failure} No proposal was created.`
         );
       }
       return finalizeEvidence(ev, true);
-    });
-  }
-  return evidence.map((ev) => finalizeEvidence(ev, false));
+    }
+    return finalizeEvidence(ev, false);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -777,7 +869,7 @@ export async function suggestDefinitionProposal(
   }
   // Fail fast with IDENTITY_MISSING before reading provider data or locking.
   loadIdentity(dir);
-  const verifiedEvidence = verifyEvidence(dir, evidence);
+  const verifiedEvidence = verifyEvidence(dir, evidence, input.transcript);
   const release = await acquireProposalsLock(dir);
   try {
     const proposals = loadDefinitionProposals(dir);
