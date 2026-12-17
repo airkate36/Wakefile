@@ -1,8 +1,16 @@
 {
   "name": "agent-identity",
-  "version": "0.6.1",
+  "version": "1.0.0",
   "description": "File-first identity layer for AI agents: identity card, persona blocks, wake and pluggable memory providers.",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/airkate36/agent-identity.git"
+  },
+  "homepage": "https://github.com/airkate36/agent-identity#readme",
+  "bugs": {
+    "url": "https://github.com/airkate36/agent-identity/issues"
+  },
   "bin": {
     "agent-id": "dist/src/cli.js"
   },
@@ -17,6 +25,8 @@
     "client",
     "dsh",
     "README.md",
+    "CHANGELOG.md",
+    "COMPATIBILITY.md",
     "LICENSE"
   ],
   "dsh": {

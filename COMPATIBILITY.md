@@ -1,0 +1,52 @@
+# COMPATIBILITY — DSH 版本适配台账
+
+agent-identity 依赖 DSH 的宿主接口（bundle patch、client slot、Host RPC、`agent/created`、`agent/pre-step`、sessionQuery 等）。DSH 更新频繁，本文件按「只记实测组合、未测不沿用旧结论」维护。
+
+## 当前兼容声明（v1.0.0）
+
+| 项 | 实测 / 声明 |
+|---|---|
+| DSH | 仅 `0.3.0-rc.2` 为已适配并真机验证的宿主版本；其他版本（含更新 rc/正式版）**未测**。`engines.dsh` 声明 `^0.3.0-rc.2` 只是范围，不等于已验证。 |
+| Node | 引擎 `>=22`；本次发布门实测 Windows + Node `24.22.1` + npm `11.19.1`（干净目录 `npm ci && npm test` 571 tests = 567 pass / 4 skip / 0 fail）。 |
+| billion-context（bili） | `0.1.219` 共存已验：wake 头部 `<!-- agent-identity: <uid> -->` 加入 bili `compress.protectedUserPatterns` 后，折叠不会压掉 wake（2026-12-16 实测，回答仍保持注入身份）。该配置属于 bili 侧，本包不会自动修改。 |
+| 运行时依赖 | 零运行时依赖；仅 devDependencies `typescript`、`@types/node`。 |
+| v1.0.0 真机状态 | 发布门已过：编译、全部单测、干净目录、`npm pack` 安装冒烟。**尚未针对 v1.0.0 再跑一遍 DSH 完全重启后的 4 项真机冒烟**；发布后按下方回归清单复验并在此补记。 |
+
+### 版本台账
+
+| agent-identity | DSH | Node | 单测（总/通过/跳过/失败） | 真机验收 | 未解决接口差异 |
+|---|---|---|---|---|---|
+| v0.4.2 | 0.3.0-rc.2 | 24.x | 391 / 387 / 4 / 0 | 2026-12-17 完全重启后手工验证通过 | 无记录 |
+| v0.4.3 | 0.3.0-rc.2 | 24.x | 422 / 418 / 4 / 0（tag 重打后记录） | 2026-12-17 02:27 完全重启后通过（新会话即时候选/入口、5s+ 无新 crash） | 5 条 S3 记 backlog（删除保护依赖 stateDir 完整、rmSync 非原子、gist reason 透传、anchorDetail 双读无缓存、归档后行标题暂回落） |
+| v0.6.1 | 0.3.0-rc.2 | 24.x | —（以各提交记录为准） | 沿用 0.3.0-rc.2 真机环境；无独立升级记录 | — |
+| **v1.0.0** | **0.3.0-rc.2（声明/历史实测）** | **24.22.1（本次实测）** | **571 / 567 / 4 / 0（本次实测）** | 干净目录 + pack 冒烟通过；DSH 真机 4 项冒烟待发布后补记 | 无新增已知差异 |
+
+> 表中「—」表示该次发布准备未重新量测，不沿用旧数字。4 条 skip 为 Windows 符号链接权限受限的既有用例，非新增跳过。
+
+## 升级检查点（DSH 升级时按顺序过 7 处）
+
+1. **`engines.dsh` 与 Node**：核对新 DSH 版本与 `package.json` 的 `engines`（Node `>=22`、`dsh` 范围），不匹配先记录再决定是否放宽/收紧。
+2. **`dsh.client` 注入名、exports 根、bundle patch**：`dsh/client`（`platform: web`、`immediately`、`inject` 列表）、`exports` 根与 `./client`、`dsh/cordis.patch.yml` 的 bundle 装载结构是否仍被接受。
+3. **Client slot id 与参数**：`conversation.hero.options` 等 slot 的名称、注册方式与入参是否变化。
+4. **`ctx.inject` 必需的 Host 服务名**：`connection` / `webserver` / `agents` / `workingDirectory` / `sessionQuery` / `workspaceController` 是否仍存在、是否仍需显式声明。
+5. **`connection.rpc.handle` 返回形状与 `/agent-identity` 通道**：RPC 注册/响应封装、错误形状与 channel 路由是否变化。
+6. **`agent/created` 的 source 集合与 `agent/pre-step` 决策形状**：`startup` / `resume` / `clear` / `compact` 的实际发射情况，pre-step 决策与注入接口形状。
+7. **读侧接口**：`sessionQuery`、`workspaceController`、`workingDirectory`、`session/event`（`compaction/end` 等）与 compaction 相关读取/事件形状。
+
+## 每次升级后的最低回归
+
+- `npm test` 全绿且**无新增跳过**（记录总数与通过/跳过/失败数字）；必要时另跑干净目录 `npm ci && npm test`。
+- 完全退出并重启 DSH 后做 4 个冒烟：
+  1. 新会话的身份 / 人格入口可选；
+  2. 锁定后切人格包不换身份；
+  3. 接续旧对话列表：摘要（gist）与详情可用；
+  4. 非映射工作区仍可显式选身份（不选直接发送则不注入）。
+- 检查 `agent-identity` 日志无报错 / 无新增 crash。
+- 若外部压缩器（bili）接管上下文：确认 wake 的 `<!-- agent-identity:` 标记仍在保护列表，折叠后身份仍生效。
+- 将结果补记入上方版本台账（版本、日期、结果、未解决差异）。
+
+## 不兼容时怎么办
+
+- 在台账标「**未适配 DSH x.y.z**」，把失败测试名或报错原文写入，再决定补丁或回退到已测 DSH；**不静默降级、不假称兼容**。
+- `engines.dsh` 未覆盖或检查点未过的版本，不得在 CHANGELOG / README 中写成「已验证」。
+- 回退路径：保留上一版已测组合的 tag 与安装包，先恢复到已测 DSH 版本再排查。
