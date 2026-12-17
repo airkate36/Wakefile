@@ -540,7 +540,7 @@ config:
 2. 去抖后仍 idle 且该 agent 没有在途蒸馏：会话非空、会话绑定身份、`ctx.llm` 可取，才进入运行；每个 agent 同时最多 1 个在途。
 3. 游标在 `stateDir` 下 `distill-cursors.json`，记每会话 `{ seenUserMessages, at }`；本次取材统计「人发的 user 消息数」（剔除 wake / 系统提醒），需 `>= 已见 + minNewUserMessages`，否则 `skipped(no_new_input)` 且不动游标；没跑到模型的一次 skip 也不消耗限额。游标只在运行结束（ok / failed）时推进。
 4. 全局限额按 `stateDir` 下 `distill-log.jsonl` 的最近记录计数：`maxRunsPerHour`（默认 4）、`maxRunsPerDay`（默认 20），超限 `skipped(rate_limited)`。默认不重试；`maxRetries:1` 只对 `RATE_LIMIT` 退避重试一次。
-5. 模型调用：`prepareCall({provider, model, maxTokens}, signal, c => ({...c, reasoningEffort: "least"}))` → `stream({ system: 固定提示词, messages: [user], maxTokens, signal })`；按 `index` 拼 `text-delta`，`finish` 后才解析、校验、入箱，所以中止不会留下半成品。不传 `purpose` / `sessionId`。
+5. 模型调用：`prepareCall({provider, model, maxTokens}, signal)` → `stream({ system: 固定提示词, messages: [user], maxTokens, signal })`；按 `index` 拼 `text-delta`，`finish` 后才解析、校验、入箱，所以中止不会留下半成品。不传 `purpose` / `sessionId`，也不强制 `reasoningEffort`（DSH 按模型校验 effort；`deepseek-account` 只接受 off/low/high/max，硬编码 `least` 会直接 `UNSUPPORTED_REASONING_EFFORT`）。
 6. 成本上界（可算）：单次输入 ≤ `maxInputChars`（默认 12000 码点，中文约 8–12k token）+ 固定 prompt ≈ 400 token；输出 ≤ `maxOutputTokens`（1500）→ 单次 ≤ ~14k token。默认限额下 ≤ 4 次/小时 ≈ 56k token/小时；≤ 20 次/天 ≈ **≤ 280k token/天**（最坏情况，多数轮次取材远小于上限）。每次运行把 `usage`（input / output token）写进审计，可据实核算。
 
 ### 安全边界
@@ -560,7 +560,7 @@ config:
 
 - **MCP provider 不支持幂等键**：memory 接受的幂等键 `candidate:<cid>` 由本地 provider 去重（`idempotency_key`）；MCP 协议不支持幂等，MCP provider 忽略该键——若 MCP 写入成功但收件箱回写前崩溃，重试可能重复写入。
 - definition 候选不新开 RPC，审阅/接受/拒绝仍走现有 `listProposals` / `decideProposal` 与「待审提议」页签。
-- Phase B 单测全用假 `ctx.llm` 与临时目录；真实 DSH 的 `agent/status → idle` 触发、RATE_LIMIT 让路等真机验证由维护者单独做。
+- Phase B 单测全用假 `ctx.llm` 与临时目录；2026-12-17 真机只验了 idle→候选、不自动写入、UI 拒绝与隔离 CLI accept→recall、关闭热重载；RATE_LIMIT 让路、坏 provider、10 轮限额未逐条真机验证。
 
 ## 安装 / 构建
 

@@ -11,7 +11,7 @@
 - 新增 `src/dsh/distill.ts`、RPC `listCandidates` / `decideCandidate`、Client 审阅页签与 locale 键。
 - 配置 `distill.mode: "idle"` + 成对 `provider/model` 才启用；默认 `off`。
 - `npm test` 612 tests = 608 pass / 4 skip / 0 fail；随后 Wakefile 统一改名并补 7 个 config 用例后为 619 / 615 / 4 / 0。
-- DSH 真机 R-1~R-7 尚未补验（需完全重启配置好 distill 的 profile）。
+- 2026-12-17 真机补丁（main，未另打 tag）：`client/client.js` 的模块 Factory id 随包名改为 `wakefile`；`src/dsh/distill.ts` 不再强制 `reasoningEffort: "least"`（DSH 按模型校验，`deepseek-account/deepseek-flash` 只接受 off/low/high/max），并把 `prepareCall` 返回的 `config` 展开进 `stream()` 选项（否则 `INVALID_PREPARED_CALL`）。真机已验 R-1（idle→候选）、R-2（不自动写入）、R-3（隔离 CLI accept→recall；UI reject）、R-7 热重载关闭后不新增日志；R-4~R-6 未逐条验。测试 619 = 615 pass / 4 skip / 0 fail。
 
 ## v1.0.0（2026-12-17）
 

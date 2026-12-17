@@ -182,13 +182,28 @@ function makeFakeLlm(turns: FakeTurn[] = []): FakeLlm {
         entry.configured.push(configure({ temperature: 0.7 }));
       }
       state.prepareCalls.push(entry);
+      const preparedConfig: Record<string, unknown> = {
+        ...route,
+        ...(entry.configured[0] ?? {}),
+      };
       const turn: FakeTurn = turns[callIndex] ?? turns[turns.length - 1] ?? {};
       if (turn.prepareError !== undefined) throw turn.prepareError;
       if (turn.call === null) return undefined;
       const prepared: DistillLlmPreparedCall = {
+        config: preparedConfig,
         stream(options: Record<string, unknown>): unknown {
           state.streams += 1;
           state.streamOptions.push(options);
+          if (
+            options["provider"] !== preparedConfig["provider"]
+            || options["model"] !== preparedConfig["model"]
+            || options["maxTokens"] !== preparedConfig["maxTokens"]
+            || options["reasoningEffort"] !== preparedConfig["reasoningEffort"]
+          ) {
+            const err = new Error("prepared LLM call config changed before adapter dispatch") as Error & { code: string };
+            err.code = "INVALID_PREPARED_CALL";
+            throw err;
+          }
           const sig = options["signal"] as AbortSignal;
           state.signals.push(sig);
           return (async function* (): AsyncGenerator<DistillLlmStreamChunk, void, unknown> {
@@ -573,12 +588,15 @@ test("B-2/B-5: runDistill calls the model once, ingests open candidates, advance
   assert.deepEqual(call.route, { provider: "fake", model: "fake-model", maxTokens: 1500 });
   assert.equal("purpose" in call.route, false);
   assert.equal("sessionId" in call.route, false);
-  assert.equal(call.configured[0]!["reasoningEffort"], "least");
-  assert.equal(call.configured[0]!["temperature"], 0.7);
+  // Do not force a reasoning effort: adapters validate it per model, and
+  // providers such as deepseek-account reject "least".
+  assert.equal(call.configured.length, 0);
 
   const streamOptions = fake.state.streamOptions[0]!;
   assert.equal(streamOptions["system"], DISTILL_SYSTEM_PROMPT);
   assert.equal(streamOptions["maxTokens"], 1500);
+  assert.equal(streamOptions["provider"], "fake");
+  assert.equal(streamOptions["model"], "fake-model");
   assert.ok(streamOptions["signal"] instanceof AbortSignal);
   const transcript = ["[m0 user] " + HUMAN_A, "[m1 assistant] " + ASSISTANT_A, "[m2 user] " + HUMAN_B].join("\n");
   assert.deepEqual(streamOptions["messages"], [{ role: "user", content: [{ type: "text", text: transcript }] }]);

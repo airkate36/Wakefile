@@ -749,8 +749,7 @@ export async function runDistill(options: RunDistillOptions): Promise<RunDistill
         try {
           call = await llm.prepareCall!(
             { provider: config.provider, model: config.model, maxTokens: config.maxOutputTokens },
-            callAbort.signal,
-            (controls) => ({ ...controls, reasoningEffort: "least" })
+            callAbort.signal
           );
         } catch (error) {
           if (callAbort.signal.aborted) {
@@ -778,7 +777,11 @@ export async function runDistill(options: RunDistillOptions): Promise<RunDistill
         const deltas = new Map<number, string>();
         let streamFailure: unknown;
         try {
+          // Prepared calls compare the dispatch options against the resolved
+          // config (provider/model/controls). Carry that config through rather
+          // than sending only the prompt fields.
           const streamOptions: ChatLikeOptions = {
+            ...(call.config ?? {}),
             system: DISTILL_SYSTEM_PROMPT,
             messages: [
               { role: "user", content: [{ type: "text", text: material.transcript }] },
