@@ -224,7 +224,7 @@ test("p3 adapter: startup no longer injects eagerly; the first step resolves pen
   assert.equal(decision!.messages.length, 2);
   const wake = decision!.messages[0]!;
   assert.equal(wake.role, "user");
-  assert.equal(wake.source.kind, "agent-identity");
+  assert.equal(wake.source.kind, "wakefile");
   assert.match(wake.content[0]!.text!, /^# Wake — 青岚/);
   assert.equal(decision!.messages[1]!.id, claimed[0]!.id, "the user message stays after the wake");
 
@@ -315,7 +315,7 @@ test("p3 adapter: workspace default is used when there is no pending; the map is
   assert.equal(decision!.kind, "enter");
   if (decision!.kind !== "enter") return;
   assert.equal(decision!.messages.length, 2);
-  assert.equal(decision!.messages[0]!.source.kind, "agent-identity");
+  assert.equal(decision!.messages[0]!.source.kind, "wakefile");
   assert.match(decision!.messages[0]!.content[0]!.text!, /^# Wake — 远/);
   const lock = readSessionLock(fx.stateDir, "session-ws");
   assert.equal(lock?.identity_id, "alpha");
@@ -576,7 +576,7 @@ test("p3 adapter: a rejection by an outer listener in turn 1 is rebuilt in the r
   assert.equal(second!.kind, "enter");
   if (second!.kind !== "enter") return;
   assert.equal(second!.messages.length, 2);
-  assert.equal(second!.messages[0]!.source.kind, "agent-identity");
+  assert.equal(second!.messages[0]!.source.kind, "wakefile");
   assert.match(second!.messages[0]!.content[0]!.text!, /^# Wake — 远/);
   const lockAfterSecond = readSessionLock(fx.stateDir, "session-retry");
   assert.deepEqual(lockAfterSecond, lockAfterFirst, "the retry must not rewrite the lock");
@@ -714,7 +714,7 @@ test("p3 adapter: step !== 1 is never touched; busy guard prevents re-entrancy",
   ]);
   const wakeCounts = [d1, d2].map((d) =>
     d && d.kind === "enter"
-      ? d.messages.filter((m) => m.source.kind === "agent-identity").length
+      ? d.messages.filter((m) => m.source.kind === "wakefile").length
       : -1
   );
   assert.equal(Math.max(...wakeCounts), 1);
@@ -762,7 +762,7 @@ test("p3 adapter: registration is plain — an earlier listener calling next() f
   host.ctx.on("agent/pre-step", async (_payload, next) => {
     const decision = await next();
     if (decision.kind === "enter") {
-      sawWakeFirst = decision.messages[0]!.source.kind === "agent-identity";
+      sawWakeFirst = decision.messages[0]!.source.kind === "wakefile";
       sawUser = decision.messages.some((m: DshUserMessage) => m.source.kind === "user");
     }
     return decision;
@@ -847,7 +847,7 @@ test("p3 adapter: resume of an explicit-none session never wakes; resume of an i
   await host.ctx.emit("agent/created", { agent: resumedAlpha, source: "resume" });
   assert.equal(resumedAlpha.injected.length, 1);
   assert.match(resumedAlpha.injected[0]!.content[0]!.text!, /^# Wake — 远/);
-  assert.equal(resumedAlpha.injected[0]!.source.kind, "agent-identity");
+  assert.equal(resumedAlpha.injected[0]!.source.kind, "wakefile");
 });
 
 test("p3 adapter: no-identity workspace (no identityDir, no map, two identities) still accepts an explicit pending choice", async (t) => {
@@ -929,7 +929,7 @@ test("p3 adapter: blank draft restored with source resume joins the selector pat
   assert.equal(decision!.kind, "enter");
   if (decision!.kind !== "enter") return;
   assert.equal(decision!.messages.length, 2);
-  assert.equal(decision!.messages[0]!.source.kind, "agent-identity");
+  assert.equal(decision!.messages[0]!.source.kind, "wakefile");
   assert.match(decision!.messages[0]!.content[0]!.text!, /^# Wake — 远/);
   assert.equal(decision!.messages[1]!.id, claimed[0]!.id);
 

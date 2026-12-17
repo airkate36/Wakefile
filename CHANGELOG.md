@@ -2,7 +2,15 @@
 
 本文件只记录对外可感知的能力变化；完整历史见 git log 与各版本 tag。
 
-> 2026-12-17：对外名称与 GitHub 仓库由 agent-identity 改为 Wakefile（旧链接自动跳转）。随后包名、CLI（`wakefile`，旧 `agent-id` 别名保留）、插件 id 与状态目录（`~/.wakefile`，旧 `~/.agent-identity` / `AGENT_IDENTITY_HOME` 兼容回退）统一为 Wakefile；内部协议标识（RPC `/agent-identity`、wake 标记 `<!-- agent-identity: -->` 等）保留不变。
+## v1.2.0（2026-12-17）
+
+**Wakefile 统一与协议收口。** npm 包名改为 `wakefile-core`（`wakefile` 已被 npm 上其它项目占用）；DSH 插件 id 保持 `wakefile`。内部协议标识从 `agent-identity` 迁到 `wakefile`：wake 标记 `<!-- wakefile: <uid> -->`、switch 标记 `<!-- wakefile-switch: N -->`、`source.kind="wakefile"`、RPC 通道 `/wakefile`、Client 命名空间/slot/storage（旧 `agent-identity.catalog.v1` 自动迁移）、MCP `clientInfo.name`。旧 wake / 旧 kind / 旧目录 / 旧环境变量保留只读兼容；bili `protectedUserPatterns` 增加 `<!-- wakefile:` 并保留旧标记。历史文档与 v1.1.0 tag 不动。
+
+**身份权威段。** DSH 适配器通过 `ctx.systemPrompt.section` 在 order 10300 动态读取当前会话锁并注入「本会话生效身份（最高优先）」声明，修复显式选青岚时首问被长期记忆带成远的问题（重启后实测首问直接答青岚）。
+
+**自动蒸馏真机修复。** 不再强制 `reasoningEffort:"least"`；把 `prepareCall` 返回的 config 展开到 `stream()`，修复 `INVALID_PREPARED_CALL`。测试 620 = 616 过 / 4 跳过 / 0 失败；DSH 0.3.0-rc.2 完全重启验收通过。
+
+> 2026-12-17：对外名称与 GitHub 仓库由 agent-identity 改为 Wakefile（旧链接自动跳转）。随后包名、CLI（`wakefile`，旧 `agent-id` 别名保留）、插件 id 与状态目录（`~/.wakefile`，旧 `~/.agent-identity` / `AGENT_IDENTITY_HOME` 兼容回退）统一为 Wakefile；内部协议标识也由 `agent-identity` 迁到 `wakefile`（RPC `/wakefile`、wake 标记 `<!-- wakefile: -->`、`source.kind` / Client slot id 同步），旧标识保留只读兼容（旧 wake 仍识别去重、旧目录/旧 env/旧存储键自动迁移）。注意 bili `protectedUserPatterns` 需把旧标记 `["<!-- agent-identity:"]` 改为 `["<!-- wakefile:"]`。
 
 ## v1.1.0（2026-12-17）
 

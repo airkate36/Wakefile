@@ -229,7 +229,7 @@ function classesOf(tree: unknown, cls: string): AnyEl[] {
 }
 
 function popover(tree: unknown): AnyEl | null {
-  const list = all(tree, (el) => el.props["id"] === "agent-identity-popover");
+  const list = all(tree, (el) => el.props["id"] === "wakefile-popover");
   return list[0] ?? null;
 }
 

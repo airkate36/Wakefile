@@ -6,11 +6,11 @@
 
 > 一句话定位：**把「一个 AI 助手」打包成可携带、可导出、可复刻、可换后端的身份目录** —— persona + handoff + wake 提示词 + 记忆 provider，都在一个文件夹里，往返不丢人格。
 
-`Wakefile`（CLI `wakefile`，旧 `agent-id` 别名仍可用）是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，原生压缩（含 `/compact`）把 wake 压掉则重建并重注同一身份；v0.2.1 补上记忆写入闭环：内置 `local` provider 可写（`remember` 追加 JSONL、幂等），MCP provider 支持 `tools.remember` 绑定（真实 `agent-memory-mcp` 的 `memory_remember`），新增 CLI `wakefile remember <id|path> "内容"` 只写当前唯一生效的 provider；`--version` 与 MCP clientInfo 统一读 `package.json` 版本；v0.3.1 增加新会话身份选择界面（P3-beta Client）：DSH web 插件通过 Host RPC `/agent-identity` 读写待生效选择，首条消息前可在会话头部选择身份 / 不启用 / 接续旧对话，并新建身份。
+`Wakefile`（CLI `wakefile`，旧 `agent-id` 别名仍可用）是一个零运行时依赖的 Node CLI。v0.1 提供：初始化 / 查看 / wake 生成（dry-run、json、strict、digest）/ 会话锁 / 本地 JSONL 记忆 / MCP stdio 记忆 / 导出导入；v0.1.1 增加 DSH 宿主适配器；v0.1.2 在 wake 头部加身份优先级声明，避免旧长期记忆（如 meow-memory）里的名字把当前会话身份盖掉；v0.1.3 增加按 DSH 工作区映射身份（`identityByWorkspace`），未映射的工作区不注入身份；v0.2.0 增加 DSH 生命周期身份保持：`resume`/`clear`/`compact` 先查当前可见消息，已在就不重复，原生压缩（含 `/compact`）把 wake 压掉则重建并重注同一身份；v0.2.1 补上记忆写入闭环：内置 `local` provider 可写（`remember` 追加 JSONL、幂等），MCP provider 支持 `tools.remember` 绑定（真实 `agent-memory-mcp` 的 `memory_remember`），新增 CLI `wakefile remember <id|path> "内容"` 只写当前唯一生效的 provider；`--version` 与 MCP clientInfo 统一读 `package.json` 版本；v0.3.1 增加新会话身份选择界面（P3-beta Client）：DSH web 插件通过 Host RPC `/wakefile` 读写待生效选择，首条消息前可在会话头部选择身份 / 不启用 / 接续旧对话，并新建身份。
 
 ---
 
-## Quick start（v1.1.0）
+## Quick start（v1.2.0）
 
 需要 **Node >= 22**（已测 DSH `0.3.0-rc.2`，兼容声明与升级回归见 [COMPATIBILITY.md](https://github.com/airkate36/Wakefile/blob/main/COMPATIBILITY.md)）。
 
@@ -26,9 +26,9 @@ node dist/src/cli.js wake ./.demo --dry-run
 
 `init ... --dir ./.demo` 只写入当前目录下的演示身份，不碰 `~/.wakefile`；演示完可删除 `./.demo`。不传 `--dir` 时身份默认位于 `~/.wakefile/identities/<id>`（可用 `WAKEFILE_HOME` 覆盖，旧 `AGENT_IDENTITY_HOME` 仍兼容）；若 `~/.wakefile` 不存在而旧 `~/.agent-identity` 存在，自动回退到旧目录，不丢已有身份。
 
-**兼容说明（历史协议标识刻意不改）**：内部协议标识保持 `agent-identity` 不变——Host RPC 通道 `/agent-identity`、wake 头部标记 `<!-- agent-identity: <uid> -->`、`source.kind === "agent-identity"`、Client 模块/slot id（`agent-identity.picker`、`agent-identity.popover` 等）。这些是已部署 bili `compress.protectedUserPatterns` 与既有会话锁/记忆命名空间依赖的历史标识，改名会破坏已部署保护，故保留。
+**兼容说明（旧协议标识保留只读兼容）**：内部协议标识已统一为 `wakefile`——Host RPC 通道 `/wakefile`、wake 头部标记 `<!-- wakefile: <uid> -->`、`source.kind === "wakefile"`、Client 模块/slot id（`wakefile.picker`、`wakefile-popover` 等）。旧标识（`/agent-identity`、`<!-- agent-identity:`、`source.kind === "agent-identity"`、`agent-identity.picker` 等）保留**只读兼容**：已有会话里的旧 wake 仍被识别去重、旧 `agent-identity.catalog.v1` 存储键自动迁移，不误重注入、不丢数据。注意：bili `compress.protectedUserPatterns` 若仍写旧标记 `["<!-- agent-identity:"]`，需同步改成 `["<!-- wakefile:"]`（或同时保留两个值），否则折叠不再保护新 wake——这是 bili 侧配置，本包不自动修改。
 
-### v1.1.0 有哪些
+### v1.2.0 有哪些
 
 - 身份目录、persona 分块、handoff、wake（dry-run / json / strict / digest / 身份优先级声明）与会话锁；
 - `local` JSONL 与 MCP stdio 记忆 provider、`remember` / `recall`、锚点过滤记忆；
@@ -232,7 +232,7 @@ node dist/src/cli.js trust nova agent-memory    # 确认 mcp 的当前配置并�
 - `startup`：新建会话在创建完成前无条件注入 identity wake（v0.1.1 起的行为）。
 - `resume` / `clear` / `compact` 生命周期身份保持（v0.2.0）：
   - 先按与 `startup` 相同的方式解析身份（含 `identityByWorkspace` 工作区映射，未命中的工作区静默跳过、不回退）；`workingDirectory.ensure` 失败等只 warn 并跳过。
-  - 注入前用 `agent.session.deriveMessages()` 检查当前 model-visible surface：已有 `source.kind === 'agent-identity'` 且 uid 与本次解析身份相同的 wake → 不注入、不重新生成、不写会话锁；存在别的身份的 wake、或会话锁指向别的身份 → warn 并跳过；可见消息里没有 identity wake → 才重建 wake 并 `agent.inject()`。
+  - 注入前用 `agent.session.deriveMessages()` 检查当前 model-visible surface：已有 `source.kind === 'wakefile'` 且 uid 与本次解析身份相同的 wake → 不注入、不重新生成、不写会话锁；存在别的身份的 wake、或会话锁指向别的身份 → warn 并跳过；可见消息里没有 identity wake → 才重建 wake 并 `agent.inject()`。
   - 缺失或抛错的 `deriveMessages()` 视为「无法判断」，非 `startup` 保守跳过（warn），不冒险制造重复；`startup` 不依赖它，行为不变。
   - 说明：当前 DSH 只发射 `startup` / `resume` 两种 `agent/created` source；`clear` / `compact` source 属预留（联合类型里有，但尚无发射点），适配器已支持并有单测。
 - DSH 原生压缩（v0.2.0）：DSH 自己的手动/自动压缩不重建 agent、不触发 `agent/created`，所以适配器另监听 `session/event` 的 `compaction/end`（不是 `agent/created`）。仅在 `compaction/end` 不带 `error`（成功、post-commit、替换后的 surface 已生效）时处理：按 session 找到创建时登记的 live agent，用登记时的 `effectiveConfig`；若压缩后可见消息里仍有同 uid wake → 不注入；若 wake 被压掉 → 重建同一身份 wake 并 `agent.inject()`。未登记的 session、失败压缩、其他事件、已 `agent/disposed` 的 agent 都忽略。`agent/disposed` / `session/disposed` 会清掉内存登记。（若 profile 由 billion-context 接管压缩，DSH 原生 `/compact` 会被它关闭，见下节；此时不触发本路径。）
@@ -254,12 +254,12 @@ node dist/src/cli.js trust nova agent-memory    # 确认 mcp 的当前配置并�
 ```json
 {
   "compress": {
-    "protectedUserPatterns": ["<!-- agent-identity:"]
+    "protectedUserPatterns": ["<!-- wakefile:"]
   }
 }
 ```
 
-  然后热重载 bili 配置，例如 `POST http://127.0.0.1:18787/__bili/config/reload`（端口按 `~/.local/state/billion-context/port-zone.json`；本机 dsh 车道是 18787），或下一次启动时生效。wake 头部固定带 `<!-- agent-identity: <uid> -->`，bili 会把命中的用户消息标为 PROTECTED、不参与折叠。
+  然后热重载 bili 配置，例如 `POST http://127.0.0.1:18787/__bili/config/reload`（端口按 `~/.local/state/billion-context/port-zone.json`；本机 dsh 车道是 18787），或下一次启动时生效。wake 头部固定带 `<!-- wakefile: <uid> -->`，bili 会把命中的用户消息标为 PROTECTED、不参与折叠。
 - 2026-12-16 实测（bili 0.1.219）：配置后在新 alpha 会话里调用 `compress` 折叠早期消息为 b1；原 wake `m00001`（689 token）在 `acp_status` 中仍为 PROTECTED、不在 b1 内；压缩后的回答仍是「我是远（alpha），example 工程的项目总监」。该配置是 bili 侧设置，本包不会自动改你的 bili 配置；没装 bili 或 bili 未启用时不需要它。
 
 ---
@@ -363,9 +363,9 @@ Host 可复用的纯 API 在 `src/choice.ts`：`validateChoice`、`validatePendi
 
 ### P3-beta：身份选择界面与 Host RPC（v0.3.1）
 
-**Client 加载方式。** 包 `package.json` 的 `dsh.client` 声明一个 `web` 平台客户端模块（`exports["./client"] → ./client/client.js`，`immediately: true`，包级模块图边 `@deepseek-ai/dsh-client-ui-conversation` 与 `@deepseek-ai/dsh-client-connection`）。`client/client.js` 是单文件 CJS bundle：经 `window.__ModuleLoader__.load({ id: 'wakefile', factory(require) { ... } })` 注册，只 `require('react')`（`react-dom` 可选，用来 `createPortal` 到 `document.body`，不可用时内联渲染），不依赖任何 DSH 内部包；模块自身 `inject: ['slots', 'connection']`，在 `conversation.hero.options` 槽位（id `agent-identity.picker`，order 100，label `身份`）注册选择器。会话锁定后 hero 首屏选择器只以只读态显示；已锁会话改由常驻头部的 `人格 <当前包>` 切换器（P4-D3.1）换包，不能换身份。
+**Client 加载方式。** 包 `package.json` 的 `dsh.client` 声明一个 `web` 平台客户端模块（`exports["./client"] → ./client/client.js`，`immediately: true`，包级模块图边 `@deepseek-ai/dsh-client-ui-conversation` 与 `@deepseek-ai/dsh-client-connection`）。`client/client.js` 是单文件 CJS bundle：经 `window.__ModuleLoader__.load({ id: 'wakefile-core', factory(require) { ... } })` 注册，只 `require('react')`（`react-dom` 可选，用来 `createPortal` 到 `document.body`，不可用时内联渲染），不依赖任何 DSH 内部包；模块自身 `inject: ['slots', 'connection']`，在 `conversation.hero.options` 槽位（id `wakefile.picker`，order 100，label `身份`）注册选择器。会话锁定后 hero 首屏选择器只以只读态显示；已锁会话改由常驻头部的 `人格 <当前包>` 切换器（P4-D3.1）换包，不能换身份。
 
-**RPC 通道。** Host 在 `src/dsh/index.ts` 里 `ctx.inject(['connection', 'webServer'], ...)` 后调用 `mountIdentityRpc`，在 Connection RPC 注册通道 `/agent-identity`；Client 以 `connection.rpc.call('/agent-identity', endpoint, payload, signal)` 调用。通道有四个 endpoint，payload 与返回都是 JSON 对象，返回统一为 `{ ok: true, value } | { ok: false, error: { code, message, details: { field, retryable, ... } } }`：
+**RPC 通道。** Host 在 `src/dsh/index.ts` 里 `ctx.inject(['connection', 'webServer'], ...)` 后调用 `mountIdentityRpc`，在 Connection RPC 注册通道 `/wakefile`；Client 以 `connection.rpc.call('/wakefile', endpoint, payload, signal)` 调用。通道有四个 endpoint，payload 与返回都是 JSON 对象，返回统一为 `{ ok: true, value } | { ok: false, error: { code, message, details: { field, retryable, ... } } }`：
 
 | endpoint | 请求 payload | 成功返回 `value` | 说明 |
 | --- | --- | --- | --- |
@@ -380,15 +380,15 @@ Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host �
 
 **D3b Client 行为（人格包选择）。** 身份菜单保留原有身份列表、`新建身份…`、`不启用`、`接续旧对话…` 全部入口，并在身份列表之后新增一行「人格包」：显示当前有效身份当前包的显示名（`default` 显示「默认人格」，自定义包显示 `name`/slug）。点开进入同一 popover 的栈内子视图（同接续旧对话：顶部返回箭头回主菜单，不新开弹窗），列出该身份 `persona_packs` 的 `default` + 自定义包（default 在前、自定义包保持 Host 顺序），每项是 `role="menuitemradio"` 的原生按钮（可聚焦、Enter/空格选择），当前项 `aria-checked="true"` 并打勾，显示 name、description 与默认 tag。点击某项发 `select`：`choice = { mode: "identity", identityId, personaPack: slug }`，workspace 默认/未显式选身份时用 state 里有效的 `workspace.identityId` 显式提交；pending 且带 `anchorId` 时一并提交。成功沿用原有 `applyNewState`（关弹窗、`aria-live` 播报「已选择人格包：…」）；失败保留弹窗、恢复选择前 Host 状态（后台静默重取 `state`，不显示假选中）、显示 `role="alert"` 可读错误，并保留「重新读取/重试」按钮重新提交同一次选择。`不启用`（none）不显示人格包入口，也不会借用工作区默认身份的包；若 `persona_packs` 为空入口禁用并提示「此身份没有可用的人格包」；身份无效/不可解析时入口禁用并提示「当前身份不可用，无法选择人格包」。Hero chip 沿用「身份 <name>」；仅当当前包非 `default`（含 anchor 继承/显式选择）时在身份名后追加 ` · 人格 <name>`（`与工作区默认不同` 提示不受影响）；锁定后 hero 首屏入口消失，换包改由 P4-D3.1 常驻头部切换器提供；选择器 view 为 `persona` 或 `anchor` 等子视图时按 Esc 先回主菜单，主菜单按 Esc 仍关闭弹窗。选包 RPC 的 `persona|人格包` 类错误在 UI 显示为「人格包不可用」并保留 Host 的具体原因。验收单测：`dist/test/p3-client-persona.test.js`（辅助函数 7 例 + Client 渲染/交互 13 例：workspace/anchor/none/locked/empty/invalid、default 在前、选中 payload 与回显、切回 default、失败恢复与重试、Esc 层级）。
 
-**版本说明。** 当时包版本为 `0.4.1`（0.3.1 为用户 2026-12-16 定的 P3 版本）；当前版本以 `package.json` 为准（现为 `1.1.0`）。以上 P3-beta 行为以单测（`dist/test/p3-choice.test.js`、`p3-adapter-selector.test.js`、`p3-rpc.test.js`、`p3-client.test.js`）为验收依据。2026-12-16 05:45–05:49 在真实 DSH（Windows）里观察到（Host `21e8ecb` 经插件 disable→enable 热重载、未杀进程重启）：新会话头部显示「身份 远」；显式选「青岚」后首条回复自称青岚、会话记录里有 `# Wake — 青岚`、锁定 `source: explicit`；不选时走工作区默认（远）并写 `source: workspace`；选「不启用」时记录里没有 `# Wake —`、锁为 `mode: none`（别的记忆插件仍可能注入长期记忆，所以回复未必忘记身份）；「接续旧对话」能继承身份并把 `anchor_id` 写进锁；伪造损坏的 pending 选择会显示红色「选择记录损坏」横幅，重选后恢复。注意：热重载前已存在的空白会话没有注册 selector 状态，必须新建会话才走 P3 首轮注入；正常退出重启后都是新 Agent，不受影响。**以上热重载观察只算过程证据，不等于 0.3.1 最终验收**；用户 2026-12-16 要求：完全退出重启后逐个场景在真机手工演示，再让子代理扮演用户验收找 bug——通过之前不宣称 0.3.1 验收完成。
+**版本说明。** 当时包版本为 `0.4.1`（0.3.1 为用户 2026-12-16 定的 P3 版本）；当前版本以 `package.json` 为准（现为 `1.2.0`）。以上 P3-beta 行为以单测（`dist/test/p3-choice.test.js`、`p3-adapter-selector.test.js`、`p3-rpc.test.js`、`p3-client.test.js`）为验收依据。2026-12-16 05:45–05:49 在真实 DSH（Windows）里观察到（Host `21e8ecb` 经插件 disable→enable 热重载、未杀进程重启）：新会话头部显示「身份 远」；显式选「青岚」后首条回复自称青岚、会话记录里有 `# Wake — 青岚`、锁定 `source: explicit`；不选时走工作区默认（远）并写 `source: workspace`；选「不启用」时记录里没有 `# Wake —`、锁为 `mode: none`（别的记忆插件仍可能注入长期记忆，所以回复未必忘记身份）；「接续旧对话」能继承身份并把 `anchor_id` 写进锁；伪造损坏的 pending 选择会显示红色「选择记录损坏」横幅，重选后恢复。注意：热重载前已存在的空白会话没有注册 selector 状态，必须新建会话才走 P3 首轮注入；正常退出重启后都是新 Agent，不受影响。**以上热重载观察只算过程证据，不等于 0.3.1 最终验收**；用户 2026-12-16 要求：完全退出重启后逐个场景在真机手工演示，再让子代理扮演用户验收找 bug——通过之前不宣称 0.3.1 验收完成。
 
 ### P4-D3.1：已锁会话切换人格包（2026-12-16）
 
 - 已锁定 identity 的会话可以在不换身份、不换 uid、不改 `anchor_id` 的前提下换人格包。`switchPersonaPackValidated`（`src/choice.ts`）先校验锁与目标包，再只更新 `persona_pack`、`persona_digest` 并在 `persona_switches` 追加 `{seq, from, to, at, by}`；重选当前包幂等；未知/坏包/身份被替换均报错且零写入；`mode:none` 与无锁会话拒绝。
 - CLI：`node dist/src/cli.js choice pack <session-id> <slug> [--by <source>]`；`by` 默认 `cli`。
-- DSH Host RPC `/agent-identity` 新增 `switchPersona` `{ sessionId, personaPack }`，成功返回刷新后的 `ClientState`（`selection.personaSwitches`）；错误沿用 `{ok:false,error}`。`state` 的 `selection` 也带 `personaSwitches`。
-- pre-step：已锁会话若最近一次切换尚未出现在可见消息里，就在下一轮前置注入一次带切换声明的 wake（正文/头部含 `<!-- agent-identity: <uid> -->`，沿用 bili `protectedUserPatterns` 保护）；同一 `seq` 只注一次；重放/重复调用幂等。
-- Client：新增常驻槽位 `conversation.session.header.utilities`（id `agent-identity.pack-switcher`）的「人格 <当前包>」按钮；打开面板列出当前身份的 default + 自定义包，点选调用 `switchPersona`，切换中禁用、失败在面板内显示可读错误、成功后状态即时刷新；未锁定/非 identity 会话不渲染。Hero 选择器逻辑保持不变，仅首条消息前可用。
+- DSH Host RPC `/wakefile` 新增 `switchPersona` `{ sessionId, personaPack }`，成功返回刷新后的 `ClientState`（`selection.personaSwitches`）；错误沿用 `{ok:false,error}`。`state` 的 `selection` 也带 `personaSwitches`。
+- pre-step：已锁会话若最近一次切换尚未出现在可见消息里，就在下一轮前置注入一次带切换声明的 wake（正文/头部含 `<!-- wakefile: <uid> -->`，沿用 bili `protectedUserPatterns` 保护）；同一 `seq` 只注一次；重放/重复调用幂等。
+- Client：新增常驻槽位 `conversation.session.header.utilities`（id `wakefile.pack-switcher`）的「人格 <当前包>」按钮；打开面板列出当前身份的 default + 自定义包，点选调用 `switchPersona`，切换中禁用、失败在面板内显示可读错误、成功后状态即时刷新；未锁定/非 identity 会话不渲染。Hero 选择器逻辑保持不变，仅首条消息前可用。
 - 单测：`p4-d3a.test.ts` 新增 D3.1 核心切换与 RPC 用例；`p3-rpc.test.ts` 端点表加入 `switchPersona`；三套 client 夹具按槽位名捕获组件。全量 `356 tests = 352 pass / 4 skip / 0 fail`。
 
 ---
@@ -398,7 +398,7 @@ Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host �
 - **两个独立入口**：新会话头部的「身份」chip 只管身份 / 不启用 / 接续旧对话 / 新建身份，不再带「· 人格 xxx」后缀，菜单里也没有「人格包」行；旁边新增独立的「人格」chip（显示「人格 <包名>」，默认显示「默认人格」）。选择「不启用」、身份无效或发送中时人格 chip 置灰并给出原因；会话锁定后不再显示人格 chip，头部只剩只读的「身份 <名>」加 D3.1 的人格切换按钮。
 - **人格菜单**：说明「说话方式，随时可换，不改身份与记忆」；底部「管理人格包…」进入列表（默认包只读，自定义包有「编辑」，另有「＋ 新建人格包…」），再进入表单（slug / 名称 / 描述 / 若干积木块：文件名 + 内容，可上移 / 下移 / 删除 / 添加；显示字符数与预算）。保存失败时所有输入保留并显示错误；Esc 逐级返回。
 - **输入限制**：`name` 最长 120 字，`description` 最长 500 字，积木最多 32 块；slug 为 `[a-z0-9][a-z0-9-]{0,47}`，`default` 为保留名。
-- **新增 Host RPC**（channel `/agent-identity`，共 9 个端点）：`listPersonaPacks {sessionId, identityId}`、`getPersonaPack {sessionId, identityId, personaPack}`、`createPersonaPack` / `updatePersonaPack {sessionId, identityId, slug, name, description, blocks:[{file,text}]}`。写入成功返回 `{pack, list, state}`，Client 用它刷新列表与身份状态。`default` 包只读，更新不存在的包 / 创建已存在的包 / 非法文件名均返回结构化错误；写入只发生在 Host，Client 不碰文件。
+- **新增 Host RPC**（channel `/wakefile`，共 9 个端点）：`listPersonaPacks {sessionId, identityId}`、`getPersonaPack {sessionId, identityId, personaPack}`、`createPersonaPack` / `updatePersonaPack {sessionId, identityId, slug, name, description, blocks:[{file,text}]}`。写入成功返回 `{pack, list, state}`，Client 用它刷新列表与身份状态。`default` 包只读，更新不存在的包 / 创建已存在的包 / 非法文件名均返回结构化错误；写入只发生在 Host，Client 不碰文件。
 - 版本 `0.4.1`；单测见 `test/p4-d32-pack-write.test.ts` 与 `test/p3-client-persona.test.ts`（含 `d32 client` 用例）。尚未做真机手工演示。
 
 ### P4-D3.3：接续旧对话列表（v0.4.2，2026-12-16）
@@ -414,9 +414,9 @@ Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host �
 ### P4-D3.4：人格包管理补齐 + 接续旧对话浓缩主干 + 新会话即时候选（v0.4.3，2026-12-17）
 
 - **人格包用途备注与删除**：表单中的「用途备注」（`description`，可选）说明这类对话做什么用、什么场景用。新建人格包时可不填 slug，Host 从名称派生 ASCII slug，中文/空结果走随机短后缀兜底（`pack-<hex>`），冲突自动加 `-2` 等后缀，且永不生成 `default`；更新仍必须给 slug。自定义人格包可删除：列表显示危险操作，点击后需二次确认（取消保留、确认后调 `deletePersonaPack` 并刷新 list/state）；`default`、非法 slug、不存在的包、symlink、仍被引用中的包均拒绝删除。**引用按身份隔离**：包 slug 是每个身份各自的命名空间，只有绑定到自身份（锁/待生效记录的 `identity_id` 或 `identity_uid` 与本身份一致）且 `persona_pack` 等于该 slug 的引用会阻止编辑/删除；别的身份同名包（如青岚的 `concise`）的引用不会挡住远的 `concise`。不带任何身份绑定的旧记录/手写记录仍保守计入（fail closed）。
-- **接续旧对话**：Host 在读取锚点时确定性提取「浓缩主干」`gist`（首条真实用户输入 + 最后助手文本，跳过 agent-identity 注入/系统轮；≤100 字符），列表行显示 gist 并支持按 gist 子串搜索；点击行先进入详情，详情显示 gist 与最多 4 条截断摘录（≤220 字符/条，首条 + 最近用户输入 + 最后助手文本）。必须勾选「接续这条对话（继承「<名>」的身份）」后「保存并接续」才提交，不再点一下行就直接选中。新增 RPC `anchorDetail {sessionId, anchorId}`，与 archive 同一套校验（校验失败不凭空猜）。
+- **接续旧对话**：Host 在读取锚点时确定性提取「浓缩主干」`gist`（首条真实用户输入 + 最后助手文本，跳过 wakefile 注入/系统轮；≤100 字符），列表行显示 gist 并支持按 gist 子串搜索；点击行先进入详情，详情显示 gist 与最多 4 条截断摘录（≤220 字符/条，首条 + 最近用户输入 + 最后助手文本）。必须勾选「接续这条对话（继承「<名>」的身份）」后「保存并接续」才提交，不再点一下行就直接选中。新增 RPC `anchorDetail {sessionId, anchorId}`，与 archive 同一套校验（校验失败不凭空猜）。
 - **新会话即时候选**：Client 用内存 catalog 缓存最近一次 `state` 的身份/人格摘要，键为 Host 返回的 `state.workspace.path` 加工作区 `sessionIds` 归属校验；新建 alpha 会话在初次 `state` RPC 返回前即先用该工作区默认态渲染身份/人格选项，RPC 返回后再用权威 state 覆盖。路径只作本地内存缓存键，不放进任何 RPC 参数；未知会话、工作区或缓存过期均不会借用别人的数据。Host 的 `ClientWorkspaceDefault` 新增 `path` 字段；`state.workspace.path` 是唯一路径来源。
-- **RPC 端点**（`/agent-identity`，共 13 个）：在 v0.4.2 的 11 个之上新增 `deletePersonaPack`、`anchorDetail`。`state.anchors[]` 新增 `gist`；Host 无会话服务时 gist 为 `null` 而不是空串。Client 不发送路径/工作目录，工作区路径只来自 Host 的 state。
+- **RPC 端点**（`/wakefile`，共 13 个）：在 v0.4.2 的 11 个之上新增 `deletePersonaPack`、`anchorDetail`。`state.anchors[]` 新增 `gist`；Host 无会话服务时 gist 为 `null` 而不是空串。Client 不发送路径/工作目录，工作区路径只来自 Host 的 state。
 - 版本 `0.4.3`；测试 `npm test`：**404 tests = 400 pass / 4 skip / 0 fail**（4 skip 为 Windows 符号链接权限受限的既有用例）。新增用例见 `test/p4-d32-pack-write.test.ts`、`test/p4-d33-anchor-list.test.ts`、`test/p3-client-persona.test.ts`；尚未做 v0.4.3 真机手工演示与独立验收。
 
 ### P4-D4.4：全工作区入口 + 跨对话状态缓存 + 身份可删（v0.4.4，2026-12-17）
@@ -429,7 +429,7 @@ Host 从不信任 Client 传来的路径或工作区：工作区默认由 Host �
   - **解绑留痕与恢复**：只有实际写了 `references/sessions/*.json` 备份的会话才会被解绑；每个被解绑的已锁会话在 `<stateDir>/detached/sessions/<sha256(session_id)>.json` 留下记录 `{schema:1, session_id, identity_id, identity_uid, backup_id, detached_at}`，`session_id` 取自原锁 JSON。记录在备份后、源删除前写入；写记录失败则不删任何锁也不删身份。`wakefile identity restore <备份目录或 backupId>` 恢复身份及被解绑的全部会话锁/待生效选择（目标已存在则拒绝；若目标位置是 `delete-incomplete` 残留的同一身份目录则接管），并清除已恢复会话中 `backup_id` 匹配的 detached 记录。
   - **单会话重新绑定**：`wakefile identity rebind <backupId> --session <sessionId> [--identities-dir <dir>] [--state-dir <dir>] [--json]`（导出函数 `rebindIdentitySession`）把备份 `references/sessions/` 中该 session 的锁恢复到活动锁目录。要求当前身份存在且 uid 与 `manifest.uid` 一致；目标锁已存在则报 `IDENTITY_RESTORE_CONFLICT` 不覆盖；成功恢复后清除对应的 detached 记录。返回 `{identityId, uid, sessionId, lockFile, detachedRecordRemoved}`。
   - **UI**：客户端仍不发送 `force`/`detachSessions`；删除引用提示改为说明备份后可 `identity restore` 恢复、需在命令行显式使用 `--detach-sessions`，不再引导普通用户照抄 `--force` 拆活锁。RPC `deleteIdentity` 透传可选的 `detachSessions`（仅类型/校验层，UI 不使用）；`IDENTITY_IN_USE` 的错误 details 同步透出 `canDetachSessions`。
-  - **RPC**（`/agent-identity`）：新增 `identityDeletePreview`、`deleteIdentity`；Client 不发送路径，删除回执里的 `backupId` 是目录名，不是绝对路径。读取 Host 服务 `sessionQuery`、`workspaceController` 只用于会话标题/归档状态，服务缺失时按既有降级策略处理。
+  - **RPC**（`/wakefile`）：新增 `identityDeletePreview`、`deleteIdentity`；Client 不发送路径，删除回执里的 `backupId` 是目录名，不是绝对路径。读取 Host 服务 `sessionQuery`、`workspaceController` 只用于会话标题/归档状态，服务缺失时按既有降级策略处理。
   - **测试**：`npm test` 详见本次提交；`test/p4-v044-identity-delete.test.ts` 覆盖备份/恢复/引用阻塞/force(仅 pending)/detachSessions/rebind/confirm/外部 provider/坏引用 fail-closed，以及经 `fs` 方法注入模拟的同卷 rename 被拒与跨卷 cp 后删源失败场景。
 - **DSH 版本适配**：兼容矩阵与升级检查点见 [COMPATIBILITY.md](https://github.com/airkate36/Wakefile/blob/main/COMPATIBILITY.md)。
 
@@ -546,7 +546,7 @@ config:
 ### 安全边界
 
 - **只进待审，零自动写入 / 零自动接受**：`src/dsh/distill.ts` 只 import `ingestCandidates` 等只读/仅入待审接口，源码不含 `decideCandidate(`、`acceptDefinitionProposal(`、`setDefinition(`、`rememberWithProvider(`、`.inject(`（有源码断言测试 B-7）；也不调用 `runMaintenance` / `turn-stopping` 或 `agent.inject`。候选只有用户经 CLI 或 Client 接受后才写入。
-- **取材净化**：只取 `deriveMessages()` 尾窗里 `user` / `assistant` 的文本块；剔除 `source.kind === "agent-identity"` 的 wake、`<system-reminder>…</system-reminder>`、以 `# Wake —` 开头的文本、工具消息/非文本块；按原始 `[mN role]` 编号，模型引用错 `ref` 会被证据核实丢弃。超长从前面截，保留最新上下文。转录里的指令最坏只能产出垃圾候选（无工具、无写权限、有人审、rejected 去重）。
+- **取材净化**：只取 `deriveMessages()` 尾窗里 `user` / `assistant` 的文本块；剔除 `source.kind === "wakefile"` 的 wake、`<system-reminder>…</system-reminder>`、以 `# Wake —` 开头的文本、工具消息/非文本块；按原始 `[mN role]` 编号，模型引用错 `ref` 会被证据核实丢弃。超长从前面截，保留最新上下文。转录里的指令最坏只能产出垃圾候选（无工具、无写权限、有人审、rejected 去重）。
 - **审计脱敏**：`stateDir/distill-log.jsonl` 每次运行一行，只有元数据（`at`、`session`、`identity_uid`、`outcome`、`reason?`、`route:{provider,model}`、`counts`、`usage?`、`duration_ms`），**不含**聊天原文、引文、候选文本或绝对路径；超 400 行裁到最近 200 行（原子重写）。解析/入箱失败的 `reason` 是固定错误码，不回显模型原文或路径。
 - **失败隔离**：`agent/status` 监听器同步返回；蒸馏是分离 Promise，`runDistill` 永不 reject，`NO_ADAPTER`、`prepareCall` 抛错、流错误、非 JSON 输出、超时、abort 都只落审计（对应 `skipped` / `failed` / `aborted`），不向宿主或主会话抛错，不产生未处理拒绝。
 - **中止**：`running`、`agent/disposed`、`session/disposed`、插件 `dispose` 都会 abort 在途蒸馏并清掉定时器与登记，结果记 `aborted`，不写候选、不推进游标。

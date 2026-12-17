@@ -125,7 +125,7 @@ function loadBundle(options: { localStorage?: unknown } = {}): LoadedBundle {
   vm.runInNewContext(SOURCE, sandbox, { filename: "client/client.js" });
   assert.ok(captured, "bundle must call window.__ModuleLoader__.load");
   const spec = captured as { id?: string; factory?: (req: (id: string) => unknown) => unknown };
-  assert.equal(spec.id, "wakefile");
+  assert.equal(spec.id, "wakefile-core");
   assert.equal(typeof spec.factory, "function");
   const module = spec.factory!((id: string) => {
     if (id === "react") return hooks.React;
@@ -182,7 +182,7 @@ test("apply() registers the picker on conversation.hero.options", () => {
   assert.equal(calls[1]![0], "register");
   assert.equal(def.name, "conversation.hero.options");
   assert.equal(def.id, T.slotId);
-  assert.equal(def.id, "agent-identity.picker");
+  assert.equal(def.id, "wakefile.picker");
   assert.equal(def.order, 100);
   assert.equal(def.label, "身份");
   assert.deepEqual(plain(def.inject("session-1")), { sessionId: "session-1", rpc: {} });
@@ -209,7 +209,7 @@ test("client RPC channel and endpoints match the Host contract", () => {
   }
   // Every call passes sessionId only plus explicit ids; never a workspace path.
   assert.ok(!/workspacePath|workingDirectory|cwd/.test(SOURCE.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "")));
-  assert.equal(T.styleId, "agent-identity-picker-style");
+  assert.equal(T.styleId, "wakefile-picker-style");
 });
 
 test("package manifest declares the web client module and ships it", () => {
@@ -224,7 +224,7 @@ test("package manifest declares the web client module and ships it", () => {
       bundle?: { patch?: string };
     };
   };
-  assert.equal(pkg.version, "1.1.0");
+  assert.equal(pkg.version, "1.2.0");
   assert.equal(pkg.exports["./client"], "./client/client.js");
   assert.ok(fs.existsSync(fileURLToPath(new URL("../../client/client.js", import.meta.url))));
   assert.ok(pkg.files.includes("client"), "client/ must be in the npm files whitelist");
@@ -649,7 +649,7 @@ test("v0.4.5: catalog mirror survives a client reload and deleting an identity p
   };
   const H1 = loadBundle({ localStorage: storage }).module.__test as unknown as CatalogHooks;
   H1.rememberCatalog(catalog);
-  assert.ok(mem.has("agent-identity.catalog.v1"), "catalog must be written through to localStorage");
+  assert.ok(mem.has("wakefile.catalog.v1"), "catalog must be written through to localStorage");
   const wsSnap = { items: [{ path: workspacePath, sessionIds: ["new-1"] }] };
 
   // A fresh module (full reload) must seed the first new session from storage.
@@ -664,7 +664,7 @@ test("v0.4.5: catalog mirror survives a client reload and deleting an identity p
   H2.rememberState("seed-session", catalog);
   H2.forgetState("seed-session", "temp");
   assert.equal(H2.catalogCache.entries[workspacePath], undefined);
-  const stored = JSON.parse(mem.get("agent-identity.catalog.v1") ?? "{}") as { entries?: Record<string, unknown> };
+  const stored = JSON.parse(mem.get("wakefile.catalog.v1") ?? "{}") as { entries?: Record<string, unknown> };
   assert.equal(stored.entries?.[workspacePath], undefined);
   const H3 = loadBundle({ localStorage: storage }).module.__test as unknown as CatalogHooks;
   assert.equal(H3.seedForSession("new-2", { items: [{ path: workspacePath, sessionIds: ["new-2"] }] }), null);

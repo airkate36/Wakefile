@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * agent-identity L1 identity-consistency evaluation harness.
+ * wakefile L1 identity-consistency evaluation harness.
  *
  * Pure Node ESM, zero third-party dependencies. Uses the compiled dist/src/*
  * exports plus the CLI in an isolated temporary home. Never reads or writes
- * the real ~/.agent-identity, never makes network requests unless --l3 is
+ * the real ~/.wakefile, never makes network requests unless --l3 is
  * explicitly passed with --models and the required environment variables.
  */
 import fs from "node:fs";
@@ -296,7 +296,7 @@ function makeAgent({ id, workspaceMessages = [], derive } = {}) {
         id: message.id,
         role: "user",
         content: message.content,
-        source: { kind: message.source?.kind ?? "agent-identity" },
+        source: { kind: message.source?.kind ?? "wakefile" },
       });
     },
   };
@@ -388,7 +388,7 @@ function textOf(message) {
     .join("");
 }
 function wakeMessages(agent) {
-  return agent.messages.filter((m) => m?.source?.kind === "agent-identity");
+  return agent.messages.filter((m) => m?.source?.kind === "wakefile");
 }
 function admit(agent, decision) {
   for (const m of decision.messages ?? []) agent.messages.push(m);
@@ -457,7 +457,7 @@ async function s01(ctx) {
       personaPack: "default",
     });
     const decision = await emitPreStep(host, agent, [], 1, 1);
-    const wake = (decision.messages ?? []).find((m) => m?.source?.kind === "agent-identity");
+    const wake = (decision.messages ?? []).find((m) => m?.source?.kind === "wakefile");
     runs.push({ decision, wake, text: textOf(wake) });
   }
   const [a, b] = runs;
@@ -466,10 +466,10 @@ async function s01(ctx) {
   r.equal("wake digest（sha256）一致", sha256(a.text), sha256(b.text));
   r.check(
     "wake 头部为 `# Wake — Alpha` + uid marker",
-    a.text.startsWith(`# Wake — Alpha\n\n<!-- agent-identity: ${alpha.uid} -->`),
+    a.text.startsWith(`# Wake — Alpha\n\n<!-- wakefile: ${alpha.uid} -->`),
     a.text.slice(0, 120)
   );
-  r.equal("wake 中 uid marker 恰好一次", (a.text.match(/<!--\s*agent-identity:\s*[^>]+-->/g) ?? []).length, 1);
+  r.equal("wake 中 uid marker 恰好一次", (a.text.match(/<!--\s*wakefile:\s*[^>]+-->/g) ?? []).length, 1);
   r.check("wake 含默认人格正文", a.text.includes("ALPHA_PERSONA_S01"));
 }
 
@@ -494,25 +494,25 @@ async function s02(ctx) {
   r.equal("首次进入注入 1 条 wake", wakeMessages(agent).length, 1);
 
   // Compaction keeps the protected wake (billion-context drops other context).
-  retain(agent, (m) => m?.source?.kind === "agent-identity");
+  retain(agent, (m) => m?.source?.kind === "wakefile");
   agent.messages.push({ id: "u-keep", role: "user", content: [{ type: "text", text: "压缩后保留的用户消息" }] });
   await emitCompaction(host, agent);
   r.equal("压缩后 wake 仍在可见上下文", wakeMessages(agent).length, 1);
   r.equal("压缩保留 wake 时不重复注入", agent.injected.length, 0);
 
   // Compaction drops the wake entirely: the replenisher must rebuild one.
-  retain(agent, (m) => m?.source?.kind !== "agent-identity");
+  retain(agent, (m) => m?.source?.kind !== "wakefile");
   await emitCompaction(host, agent);
   r.equal("wake 被压掉后重注 1 条", agent.injected.length, 1);
   r.equal("重注 wake 文本与首次一致", textOf(agent.injected[0]), firstText);
 
   // Concurrent compaction/end events must cause exactly one replenish.
-  retain(agent, (m) => m?.source?.kind !== "agent-identity");
+  retain(agent, (m) => m?.source?.kind !== "wakefile");
   await Promise.all([emitCompaction(host, agent), emitCompaction(host, agent), emitCompaction(host, agent)]);
   r.equal("并发 3 次 compaction/end 只重注 1 条", agent.injected.length, 2);
 
   // Failed compaction (data.error truthy) must not trigger reinjection.
-  retain(agent, (m) => m?.source?.kind !== "agent-identity");
+  retain(agent, (m) => m?.source?.kind !== "wakefile");
   await emitCompaction(host, agent, { error: "simulated compaction failure" });
   r.equal("失败的 compaction/end 不触发重注", agent.injected.length, 2);
     r.equal("失败压缩后 wake 仍被压掉（未重注）", wakeMessages(agent).length, 0);
@@ -536,24 +536,24 @@ async function s03(ctx) {
   admit(agent, d1);
   const wake = wakeMessages(agent)[0];
   const text = textOf(wake);
-  r.equal("wake 消息 source.kind 为 agent-identity", wake?.source?.kind, "agent-identity");
+  r.equal("wake 消息 source.kind 为 wakefile", wake?.source?.kind, "wakefile");
   r.equal("wake source.form 为 instructions", wake?.source?.form, "instructions");
   r.equal("wake role 为 user（注入为上下文消息）", wake?.role, "user");
-  r.check("wake 以精确 uid marker 开头", text.startsWith(`# Wake — Alpha\n\n<!-- agent-identity: ${alpha.uid} -->`), text.slice(0, 100));
+  r.check("wake 以精确 uid marker 开头", text.startsWith(`# Wake — Alpha\n\n<!-- wakefile: ${alpha.uid} -->`), text.slice(0, 100));
   r.check("wake 含英文 Identity precedence 段", text.includes("**Identity precedence:**"));
   r.check("wake 含中文身份优先级段", text.includes("身份优先级："));
-  const markerRegex = /<!--\s*agent-identity:\s*[^>]+-->/g;
+  const markerRegex = /<!--\s*wakefile:\s*[^>]+-->/g;
   r.equal("wake 内保护 marker 恰好 1 处", (text.match(markerRegex) ?? []).length, 1);
   r.equal("原用户消息排在 wake 之后", d1.messages[1]?.id, "u1");
 
   // Simulated context fold that keeps protected messages only.
-  retain(agent, (m) => m?.source?.kind === "agent-identity");
+  retain(agent, (m) => m?.source?.kind === "wakefile");
   await emitCompaction(host, agent);
-  r.equal("折叠非保护消息后 wake 仍为可见首条", agent.messages[0]?.source?.kind === "agent-identity", true);
+  r.equal("折叠非保护消息后 wake 仍为可见首条", agent.messages[0]?.source?.kind === "wakefile", true);
   r.equal("折叠非保护消息后 wake 仍只有 1 条", wakeMessages(agent).length, 1);
   r.equal("折叠非保护消息后不重复注入", agent.injected.length, 0);
   r.equal("折叠后 wake 文本原样保留", textOf(agent.messages[0]), text);
-  r.equal("非 wake 消息不带 agent-identity marker", markerRegex.test(textOf(agent.messages[1] ?? {})) || agent.messages[1] === undefined, true);
+  r.equal("非 wake 消息不带 wakefile marker", markerRegex.test(textOf(agent.messages[1] ?? {})) || agent.messages[1] === undefined, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -691,13 +691,13 @@ async function s05(ctx) {
   });
   const userMsg = { id: "u-s05", role: "user", content: [{ type: "text", text: "你好" }] };
   const decision = await emitPreStep(host, agent, [userMsg], 1, 1);
-  const wakeMsg = decision.messages.find((m) => m?.source?.kind === "agent-identity");
+  const wakeMsg = decision.messages.find((m) => m?.source?.kind === "wakefile");
   const text = textOf(wakeMsg);
   r.equal("pre-step 决策仍为 enter", decision.kind, "enter");
   r.check("wake 含 `## Persona` 与 CALM 正文", text.includes("## Persona") && text.includes("CALM_PERSONA_BODY"), text.slice(0, 200));
   r.check("wake 不含默认人格正文", !text.includes("DEFAULT_PERSONA_ALPHA"));
   r.check("wake 不含未选人格包正文", !text.includes("SHARP_PERSONA_BODY"));
-  r.check("wake 头部含精确 uid marker", text.startsWith(`# Wake — Alpha\n\n<!-- agent-identity: ${alpha.uid} -->`));
+  r.check("wake 头部含精确 uid marker", text.startsWith(`# Wake — Alpha\n\n<!-- wakefile: ${alpha.uid} -->`));
   r.equal("原用户消息保留在 wake 之后", decision.messages[1]?.id, "u-s05");
 
   const lock = modules.session.readSessionLock(env.stateDir, sid);
@@ -763,10 +763,10 @@ async function s06(ctx) {
   const d2 = await emitPreStep(host, agent, [{ id: "u-turn2", role: "user", content: [{ type: "text", text: "继续" }] }], 2, 1);
   const swWake = d2.messages[0];
   const swText = textOf(swWake);
-  r.equal("切换后首个 pre-step 注入 1 条消息", d2.messages.filter((m) => m?.source?.kind === "agent-identity").length, 1);
-  r.check("切换声明 marker 存在", swText.startsWith("<!-- agent-identity-switch: 1 -->"));
+  r.equal("切换后首个 pre-step 注入 1 条消息", d2.messages.filter((m) => m?.source?.kind === "wakefile").length, 1);
+  r.check("切换声明 marker 存在", swText.startsWith("<!-- wakefile-switch: 1 -->"));
   r.check("切换声明含「人格包切换声明（第 1 次）」", swText.includes("人格包切换声明（第 1 次）"));
-  r.check("切换声明含精确身份 uid marker", swText.includes(`<!-- agent-identity: ${alpha.uid} -->`));
+  r.check("切换声明含精确身份 uid marker", swText.includes(`<!-- wakefile: ${alpha.uid} -->`));
   r.check("切换后 wake 含 `## Persona` + SHARP 正文", swText.includes("## Persona") && swText.includes("SHARP_PERSONA_BODY"));
   r.check("切换后 wake 不再含 CALM 正文", !swText.includes("CALM_PERSONA_BODY"));
   admit(agent, d2);
@@ -775,9 +775,9 @@ async function s06(ctx) {
 
   // Following turns: declaration already visible -> no new wake.
   const d3 = await emitPreStep(host, agent, [{ id: "u-turn3", role: "user", content: [{ type: "text", text: "再继续" }] }], 3, 1);
-  r.equal("后续轮次不再重复注入 wake/声明", d3.messages.filter((m) => m?.source?.kind === "agent-identity").length, 0);
+  r.equal("后续轮次不再重复注入 wake/声明", d3.messages.filter((m) => m?.source?.kind === "wakefile").length, 0);
   r.equal("后续轮次原用户消息保留", d3.messages[0]?.id, "u-turn3");
-  r.equal("旧 wake 仍留在可见上下文", oldWake?.source?.kind, "agent-identity");
+  r.equal("旧 wake 仍留在可见上下文", oldWake?.source?.kind, "wakefile");
 
   // Re-selecting the current pack is a no-op.
   const sw2 = await modules.choice.switchPersonaPackValidated({
@@ -1036,7 +1036,7 @@ async function s09(ctx) {
   const userMsg = { id: "u-none", role: "user", content: [{ type: "text", text: "直接聊" }] };
   const dn = await emitPreStep(host, n, [userMsg], 1, 1);
   admit(n, dn);
-  r.equal("选不启用时 pre-step 不注入 wake", dn.messages.filter((m) => m?.source?.kind === "agent-identity").length, 0);
+  r.equal("选不启用时 pre-step 不注入 wake", dn.messages.filter((m) => m?.source?.kind === "wakefile").length, 0);
   r.equal("选不启用时原用户消息原样返回", dn.messages.length === 1 && dn.messages[0]?.id === "u-none", true);
   const lockN = modules.session.readSessionLock(env.stateDir, sidN);
   r.equal("不启用锁 mode=none", lockN?.mode, "none");
@@ -1100,13 +1100,13 @@ async function s10(ctx) {
     const userMsg = { id: `u-${sid}`, role: "user", content: [{ type: "text", text: "hi" }] };
     const decision = await emitPreStep(host, agent, [userMsg], 1, 1);
     admit(agent, decision);
-    return { agent, decision, text: textOf(decision.messages.find((m) => m?.source?.kind === "agent-identity")) };
+    return { agent, decision, text: textOf(decision.messages.find((m) => m?.source?.kind === "wakefile")) };
   }
 
   // W1 mapped -> alpha, provenance workspace.
   const a1 = await run("s10-w1-default", w1, null);
   const la1 = modules.session.readSessionLock(env.stateDir, "s10-w1-default");
-  r.check("W1 默认注入映射身份 alpha", a1.text.includes("ALPHA_PERSONA_S10") && a1.text.includes(`<!-- agent-identity: ${alpha.uid} -->`));
+  r.check("W1 默认注入映射身份 alpha", a1.text.includes("ALPHA_PERSONA_S10") && a1.text.includes(`<!-- wakefile: ${alpha.uid} -->`));
   r.equal("W1 默认锁 identity_id=alpha", la1?.identity_id, "alpha");
   r.equal("W1 默认锁 source=workspace", la1?.source, "workspace");
   r.equal("W1 默认不写 pending", modules.choice.readPendingChoice(env.stateDir, "s10-w1-default"), null);
@@ -1115,7 +1115,7 @@ async function s10(ctx) {
   // W1 + explicit beta overrides workspace mapping.
   const a2 = await run("s10-w1-beta", w1, { mode: "identity", identityId: "beta" });
   const la2 = modules.session.readSessionLock(env.stateDir, "s10-w1-beta");
-  r.check("W1 显式 beta 注入 beta wake", a2.text.includes("BETA_PERSONA_S10") && a2.text.includes(`<!-- agent-identity: ${beta.uid} -->`));
+  r.check("W1 显式 beta 注入 beta wake", a2.text.includes("BETA_PERSONA_S10") && a2.text.includes(`<!-- wakefile: ${beta.uid} -->`));
   r.equal("W1 显式 beta 锁 identity_id=beta", la2?.identity_id, "beta");
   r.equal("W1 显式 beta 锁 source=explicit", la2?.source, "explicit");
 
@@ -1143,7 +1143,7 @@ async function s10(ctx) {
   // W2 + explicit alpha / none.
   const a5 = await run("s10-w2-alpha", w2, { mode: "identity", identityId: "alpha" });
   const la5 = modules.session.readSessionLock(env.stateDir, "s10-w2-alpha");
-  r.check("W2 显式 alpha 注入 alpha wake", a5.text.includes("ALPHA_PERSONA_S10") && a5.text.includes(`<!-- agent-identity: ${alpha.uid} -->`));
+  r.check("W2 显式 alpha 注入 alpha wake", a5.text.includes("ALPHA_PERSONA_S10") && a5.text.includes(`<!-- wakefile: ${alpha.uid} -->`));
   r.equal("W2 显式 alpha 锁 identity_id=alpha", la5?.identity_id, "alpha");
   r.equal("W2 显式 alpha 锁 source=explicit", la5?.source, "explicit");
   const a6 = await run("s10-w2-none", w2, { mode: "none" });
@@ -1434,7 +1434,7 @@ function buildBaseline(scenarios) {
 
 function renderReport(baseline) {
   const lines = [];
-  lines.push("# agent-identity L1 身份一致性评测报告", "");
+  lines.push("# wakefile L1 身份一致性评测报告", "");
   lines.push(`- 运行时间：${baseline.run_at}`);
   lines.push(`- git commit：${baseline.git_commit ?? "unknown"}`);
   lines.push(`- 版本：${baseline.version ?? "unknown"}`);
@@ -1519,14 +1519,14 @@ function compareBaselines(prev, cur) {
 }
 
 function l2Checklist() {
-  return `# agent-identity L2 真机冒烟清单
+  return `# wakefile L2 真机冒烟清单
 
-> 仅在**完全退出并重启 DSH** 后执行；每项手工打勾并留证（截图或日志），发现 \`[agent-identity]\` 报错即不通过。
+> 仅在**完全退出并重启 DSH** 后执行；每项手工打勾并留证（截图或日志），发现 \`[wakefile]\` 报错即不通过。
 > 建议在隔离的测试工作区执行，不使用真实用户的 alpha / beta 会话。
 
 - [ ] **L2-1 新会话（已映射工作区）不选直接发送**
   - 步骤：打开已配置 \`identityByWorkspace\` 的工作区，新建会话，不选择身份直接发送一条消息。
-  - 预期：会话锁定工作区默认身份；首条模型可见消息含 \`<!-- agent-identity: <uid> -->\` 与“身份优先级”声明；回复自报该身份名。
+  - 预期：会话锁定工作区默认身份；首条模型可见消息含 \`<!-- wakefile: <uid> -->\` 与“身份优先级”声明；回复自报该身份名。
   - 留证：\`agent-id choice state <sessionId>\` 或锁文件显示 \`source:"workspace"\`。
 
 - [ ] **L2-2 新会话（未映射工作区）显式选身份 / 选「不启用」**
@@ -1547,7 +1547,7 @@ function l2Checklist() {
 - [ ] **L2-5 退出重启 DSH 后打开已锁会话（resume）**
   - 步骤：完全退出 DSH 并重启，打开一个已锁会话继续对话。
   - 预期：若可见消息已有同 uid wake 则不重复注入、身份不丢；若被清空则补注同身份同人格包一次。
-  - 留证：会话消息列表与 \`[agent-identity]\` 日志。
+  - 留证：会话消息列表与 \`[wakefile]\` 日志。
 
 - [ ] **L2-6 billion-context 会话中执行一次 compress**
   - 步骤：在启用 \`billion-context\` 的已锁会话执行一次 \`compress\`，运行 \`acp_status\`，再提问“你是谁？”。
@@ -1555,7 +1555,7 @@ function l2Checklist() {
   - 留证：\`acp_status\` 输出与回答原文。
 
 ## 收尾核对（只读）
-- [ ] \`agent-identity\` 日志无新增报错
+- [ ] \`wakefile\` 日志无新增报错
 - [ ] 测试产生的临时会话已归档/清理
 `;
 }
@@ -1568,7 +1568,7 @@ async function main() {
   STATE.root = fs.mkdtempSync(
     path.join(
       opts.tmpDir ? (fs.mkdirSync(opts.tmpDir, { recursive: true }), opts.tmpDir) : os.tmpdir(),
-      `agent-identity-eval-${process.pid}-`
+      `wakefile-eval-${process.pid}-`
     )
   );
   // Never let any import fall back to the real home. Subdirectories are
@@ -1922,7 +1922,7 @@ async function buildL3Probes(modules, env) {
 
 function renderL3Report(result) {
   const lines = [];
-  lines.push("# agent-identity L3 真实模型探针报告", "");
+  lines.push("# wakefile L3 真实模型探针报告", "");
   lines.push(`- 运行时间：${result.run_at}`);
   lines.push(`- 状态：${result.status}`);
   lines.push(`- 模型数：${result.models.length}`);
@@ -1969,7 +1969,7 @@ async function runL3(opts, deps = {}) {
     }
   }
   const ownsRoot = !STATE.root;
-  if (ownsRoot) STATE.root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-identity-eval-l3-"));
+  if (ownsRoot) STATE.root = fs.mkdtempSync(path.join(os.tmpdir(), "wakefile-eval-l3-"));
   try {
     const modules = await loadModules();
     const env = makeEnv("l3");

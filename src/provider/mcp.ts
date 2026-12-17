@@ -17,7 +17,7 @@ import type {
 /**
  * Environment variables a spawned MCP child may inherit. This is a minimal,
  * OS-level whitelist: it lets a binary resolve itself and write temp files,
- * but never leaks host tokens or agent-identity secrets. Everything else is
+ * but never leaks host tokens or wakefile secrets. Everything else is
  * dropped unless the provider config names it explicitly.
  */
 const INHERITED_ENV_WHITELIST = new Set([
@@ -511,7 +511,7 @@ export class McpProvider implements MemoryProvider {
           await send("initialize", {
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {},
-            clientInfo: { name: "agent-identity", version: VERSION }
+            clientInfo: { name: "wakefile", version: VERSION }
           });
           try {
             child.stdin?.write(

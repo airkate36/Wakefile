@@ -1,19 +1,19 @@
 /**
- * agent-identity — P3-beta new-session Identity Picker (DSH Web client half).
+ * wakefile-core — P3-beta new-session Identity Picker (DSH Web client half).
  *
  * A plain single-file CJS factory for the DSH module loader:
- *   window.__ModuleLoader__.load({ id: 'wakefile', factory(require) { ... } })
+ *   window.__ModuleLoader__.load({ id: 'wakefile-core', factory(require) { ... } })
  * Only `react` (and, when available, `react-dom` for the portal) is resolved
  * from the host module table. No DSH internal client package is required here.
  * All reads/writes/validation happen on the Host through the Connection RPC
- * channel `/agent-identity` (see README "P3-beta Client 协议").
+ * channel `/wakefile` (see README "P3-beta Client 协议").
  */
 ;(function loadClientBundle() {
   var loader = typeof window !== 'undefined' && window ? window.__ModuleLoader__ : undefined
   if (!loader || typeof loader.load !== 'function') return
   try {
     loader.load({
-      id: 'wakefile',
+      id: 'wakefile-core',
       factory: function (require) {
         var React = require('react')
         var h = React.createElement
@@ -32,12 +32,12 @@
         // ------------------------------------------------------------------
         // Constants
         // ------------------------------------------------------------------
-        var NS = 'agent-identity'
+        var NS = 'wakefile'
         var SLOT = 'conversation.hero.options'
-        var SLOT_ID = 'agent-identity.picker'
-        var RPC_CHANNEL = '/agent-identity'
-        var STYLE_ID = 'agent-identity-picker-style'
-        var POPOVER_ID = 'agent-identity-popover'
+        var SLOT_ID = 'wakefile.picker'
+        var RPC_CHANNEL = '/wakefile'
+        var STYLE_ID = 'wakefile-picker-style'
+        var POPOVER_ID = 'wakefile-popover'
 
         function warn(msg, err) {
           try {
@@ -412,7 +412,8 @@
         // memory; without this mirror the very first new session after a
         // restart has no seed and waits for the cold `state` RPC (~3s).
         // Reads happen once at module load; every rememberCatalog writes through.
-        var CATALOG_STORAGE_KEY = 'agent-identity.catalog.v1'
+        var CATALOG_STORAGE_KEY = 'wakefile.catalog.v1'
+        var CATALOG_STORAGE_LEGACY_KEY = 'agent-identity.catalog.v1'
         var CATALOG_STORAGE_MAX = 16
         var catalogCache = { entries: {}, lastPath: null, lastAt: 0 }
         var catalogStorageLoaded = false
@@ -440,7 +441,16 @@
           if (!ls) return
           try {
             var raw = ls.getItem(CATALOG_STORAGE_KEY)
-            if (!raw) return
+            if (!raw) {
+              var legacyRaw = ls.getItem(CATALOG_STORAGE_LEGACY_KEY)
+              if (!legacyRaw) return
+              raw = legacyRaw
+              try {
+                ls.setItem(CATALOG_STORAGE_KEY, legacyRaw)
+              } catch (ignored) {
+                /* migrate best-effort */
+              }
+            }
             var parsed = JSON.parse(raw)
             var entries = parsed && typeof parsed === 'object' && parsed.entries && typeof parsed.entries === 'object' ? parsed.entries : null
             if (!entries) return
@@ -3528,7 +3538,7 @@
         // pack or rewrites lock files itself.
         // ------------------------------------------------------------------
         var HEADER_SLOT = 'conversation.session.header.utilities'
-        var HEADER_ID = 'agent-identity.pack-switcher'
+        var HEADER_ID = 'wakefile.pack-switcher'
 
         function PackSwitcher(props) {
           var sessionId = props && props.sessionId
@@ -3905,7 +3915,7 @@
   } catch (error) {
     try {
       if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
-        console.warn('[agent-identity] client bundle load failed:', error)
+        console.warn('[wakefile] client bundle load failed:', error)
       }
     } catch (ignoredOuter) {
       /* nothing left to contain */

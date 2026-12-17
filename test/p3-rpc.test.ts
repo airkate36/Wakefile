@@ -510,7 +510,7 @@ test("p3 rpc: validateChoiceInput and slugifyName are pure and strict", () => {
   assert.equal(slugifyName("a".repeat(100)), "a".repeat(48));
   assert.match(slugifyName("Name-With-Digits-123")!, /^[a-z0-9][a-z0-9-]{0,47}$/);
   assert.deepEqual(RPC_ENDPOINTS, ["state", "select", "createIdentity", "setDefinition", "listDefinitionProposals", "getDefinitionProposal", "decideDefinitionProposal", "listCandidates", "decideCandidate", "switchPersona", "listPersonaPacks", "getPersonaPack", "createPersonaPack", "updatePersonaPack", "deletePersonaPack", "archiveAnchor", "unarchiveAnchor", "anchorDetail", "identityDeletePreview", "deleteIdentity"]);
-  assert.equal(RPC_CHANNEL, "/agent-identity");
+  assert.equal(RPC_CHANNEL, "/wakefile");
 });
 
 // ---------------------------------------------------------------------------
@@ -766,7 +766,7 @@ test("p3 rpc: apply registers the channel on connection.rpc.handle and routes st
   apply(host.ctx, fx.config);
   assert.equal(host.ctx.registered.length, 1);
   const reg = host.ctx.registered[0]!;
-  assert.equal(reg.channel, "/agent-identity");
+  assert.equal(reg.channel, "/wakefile");
   const handler = reg.handler;
   const st = (await handler("state", { sessionId: "s1" }, SIGNAL)) as RpcResult<ClientState>;
   assert.equal(mustOk(st).selection.identityId, "alpha");
@@ -847,7 +847,7 @@ test("p3 rpc: mountIdentityRpc accepts the connection service shape and the inje
   const direct = mountIdentityRpc({ connection: { rpc }, service: svc });
   assert.equal(direct.registered, true);
   assert.equal(calls.length, 2);
-  assert.equal(calls[0]!.channel, "/agent-identity");
+  assert.equal(calls[0]!.channel, "/wakefile");
   const missing = mountIdentityRpc({ connection: {}, service: svc, logWarn: () => {} });
   assert.equal(missing.registered, false);
   assert.equal(missing.dispose, null);

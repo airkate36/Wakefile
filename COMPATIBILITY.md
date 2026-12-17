@@ -2,25 +2,26 @@
 
 Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch、client slot、Host RPC、`agent/created`、`agent/pre-step`、sessionQuery 等）。DSH 更新频繁，本文件按「只记实测组合、未测不沿用旧结论」维护。
 
-## 当前兼容声明（v1.1.0）
+## 当前兼容声明（v1.2.0）
 
 | 项 | 实测 / 声明 |
 |---|---|
 | DSH | 仅 `0.3.0-rc.2` 为已适配并真机验证的宿主版本；其他版本（含更新 rc/正式版）**未测**。`engines.dsh` 声明 `^0.3.0-rc.2` 只是范围，不等于已验证。 |
-| Node | 引擎 `>=22`；发布门实测 Windows + Node `24.22.1` + npm `11.19.1`。v1.0.0 干净目录 571 tests = 567 pass / 4 skip / 0 fail；v1.1.0 改名后 619 tests = 615 pass / 4 skip / 0 fail（4 skip 为既有 Windows 符号链接权限用例）。 |
-| billion-context（bili） | `0.1.219` 共存已验：wake 头部 `<!-- agent-identity: <uid> -->` 加入 bili `compress.protectedUserPatterns` 后，折叠不会压掉 wake（2026-12-16 实测，回答仍保持注入身份）。该配置属于 bili 侧，本包不会自动修改。 |
+| Node | 引擎 `>=22`；发布门实测 Windows + Node `24.22.1` + npm `11.19.1`。v1.0.0 干净目录 571 tests = 567 pass / 4 skip / 0 fail；v1.1.0 改名后 620 tests = 616 pass / 4 skip / 0 fail（4 skip 为既有 Windows 符号链接权限用例）。 |
+| billion-context（bili） | `0.1.219`：配置已加入新标记 `<!-- wakefile:` 并保留旧 `<!-- agent-identity:`，POST /__bili/config/reload 返回 200（2026-12-17 22:20 核对）。旧标记的折叠保护于 2026-12-16 实测；新标记的折叠压缩未单独真机复测。该配置属于 bili 侧，本包不会自动修改。 |
 | 运行时依赖 | 零运行时依赖；仅 devDependencies `typescript`、`@types/node`。 |
 | v1.0.0 真机状态 | 发布门已过：编译、全部单测、干净目录、`npm pack` 安装冒烟。**尚未针对 v1.0.0 再跑一遍 DSH 完全重启后的 4 项真机冒烟**；发布后按下方回归清单复验并在此补记。 |
 
 ### 版本台账
 
-| agent-identity | DSH | Node | 单测（总/通过/跳过/失败） | 真机验收 | 未解决接口差异 |
+| wakefile | DSH | Node | 单测（总/通过/跳过/失败） | 真机验收 | 未解决接口差异 |
 |---|---|---|---|---|---|
 | v0.4.2 | 0.3.0-rc.2 | 24.x | 391 / 387 / 4 / 0 | 2026-12-17 完全重启后手工验证通过 | 无记录 |
 | v0.4.3 | 0.3.0-rc.2 | 24.x | 422 / 418 / 4 / 0（tag 重打后记录） | 2026-12-17 02:27 完全重启后通过（新会话即时候选/入口、5s+ 无新 crash） | 5 条 S3 记 backlog（删除保护依赖 stateDir 完整、rmSync 非原子、gist reason 透传、anchorDetail 双读无缓存、归档后行标题暂回落） |
 | v0.6.1 | 0.3.0-rc.2 | 24.x | —（以各提交记录为准） | 沿用 0.3.0-rc.2 真机环境；无独立升级记录 | — |
 | **v1.0.0** | **0.3.0-rc.2（声明/历史实测）** | **24.22.1（本次实测）** | **571 / 567 / 4 / 0（本次实测）** | 干净目录 + pack 冒烟通过；DSH 真机 4 项冒烟待发布后补记 | 无新增已知差异 |
-| v1.1.0（Wakefile 改名后 + Phase B 真机修复） | 0.3.0-rc.2（声明/历史实测） | 24.22.1 | 619 / 615 / 4 / 0（本次实测） | 2026-12-17 21:08 完全重启通过（新会话入口、旧目录回退、显式身份选择/锁/wake）；Phase B R-1/R-2/R-3/R-7(热重载) 已验；R-4~R-6 未逐条验 | 修了 client id、强制 reasoningEffort 被 provider 拒绝、prepared stream config 未传三处真机问题；Phase B 默认 off；选中青岚首问仍受长期记忆干扰（追问正确）记风险 |
+| v1.1.0 | 0.3.0-rc.2 | 24.x | 612 / 608 / 4 / 0 | 发布 tag 保持原样；自动候选 Phase B 初版；发布后真机修复未移动此 tag | Phase B 实机有 client id、reasoningEffort、prepared config 三处问题，均在 v1.2.0 修复 |
+| **v1.2.0** | **0.3.0-rc.2** | **24.22.1** | **620 / 616 / 4 / 0（本次实测）** | **2026-12-17 22:21:53 完全重启通过：wakefile-core 载入、新会话入口/菜单、显式选青岚首问直接答青岚、日志新 wake 标记与 source.kind=wakefile（新会话仅 1 条新 wake）**；自动蒸馏 R-1/R-2/R-3(隔离 CLI accept+recall、UI reject)/R-7 已验，R-4~R-6 未逐条真机（单测覆盖）；旧会话 read-only 去重兼容由单测覆盖 | 新标记 bili 折叠未单独复测；旧目录/旧会话只读兼容保留；npm 尚未 publish；7 个测试会话已归档 |
 
 > 表中「—」表示该次发布准备未重新量测，不沿用旧数字。4 条 skip 为 Windows 符号链接权限受限的既有用例，非新增跳过。
 
@@ -30,7 +31,7 @@ Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch�
 2. **`dsh.client` 注入名、exports 根、bundle patch**：`dsh/client`（`platform: web`、`immediately`、`inject` 列表）、`exports` 根与 `./client`、`dsh/cordis.patch.yml` 的 bundle 装载结构是否仍被接受。
 3. **Client slot id 与参数**：`conversation.hero.options` 等 slot 的名称、注册方式与入参是否变化。
 4. **`ctx.inject` 必需的 Host 服务名**：`connection` / `webserver` / `agents` / `workingDirectory` / `sessionQuery` / `workspaceController` 是否仍存在、是否仍需显式声明。
-5. **`connection.rpc.handle` 返回形状与 `/agent-identity` 通道**：RPC 注册/响应封装、错误形状与 channel 路由是否变化。
+5. **`connection.rpc.handle` 返回形状与 `/wakefile` 通道**：RPC 注册/响应封装、错误形状与 channel 路由是否变化。
 6. **`agent/created` 的 source 集合与 `agent/pre-step` 决策形状**：`startup` / `resume` / `clear` / `compact` 的实际发射情况，pre-step 决策与注入接口形状。
 7. **读侧接口**：`sessionQuery`、`workspaceController`、`workingDirectory`、`session/event`（`compaction/end` 等）与 compaction 相关读取/事件形状。
 
@@ -42,8 +43,8 @@ Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch�
   2. 锁定后切人格包不换身份；
   3. 接续旧对话列表：摘要（gist）与详情可用；
   4. 非映射工作区仍可显式选身份（不选直接发送则不注入）。
-- 检查 `agent-identity` 日志无报错 / 无新增 crash。
-- 若外部压缩器（bili）接管上下文：确认 wake 的 `<!-- agent-identity:` 标记仍在保护列表，折叠后身份仍生效。
+- 检查 `wakefile` 日志无报错 / 无新增 crash。
+- 若外部压缩器（bili）接管上下文：确认 wake 的 `<!-- wakefile:` 标记仍在保护列表，折叠后身份仍生效。
 - 将结果补记入上方版本台账（版本、日期、结果、未解决差异）。
 
 ## 不兼容时怎么办

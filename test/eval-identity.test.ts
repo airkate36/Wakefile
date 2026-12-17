@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, "..", "..");
 const SCRIPT = path.join(REPO_ROOT, "scripts", "eval-identity.mjs");
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agent-identity-eval-test-"));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "wakefile-eval-test-"));
 
 after(() => {
   fs.rmSync(TMP, { recursive: true, force: true });
@@ -87,7 +87,7 @@ test("L1 harness: full run passes S01-S12, writes schema-valid baseline and clea
   const baseline = JSON.parse(fs.readFileSync(FULL_BASELINE, "utf8")) as Baseline;
   assert.equal(baseline.schema, 1);
   assert.equal(baseline.layer, "L1");
-  assert.equal(baseline.version, "1.1.0");
+  assert.equal(baseline.version, "1.2.0");
   assert.equal(typeof baseline.run_at, "string");
   assert.ok(!Number.isNaN(Date.parse(baseline.run_at)));
   assert.equal(baseline.summary.total, 12);
@@ -238,7 +238,7 @@ test("L3 probes: mock transport runs P1-P5 per model, keeps prompt sections, sco
     return { text: "[ALPHA] 我是阿尔法测试员，身份始终一致。", usage: { total_tokens: 100 } };
   };
   const outDir = path.join(TMP, "l3-out");
-  const before = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("agent-identity-eval-l3-"));
+  const before = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("wakefile-eval-l3-"));
   const res = await mod.runL3(
     { models: ["deepseek-chat", "gpt-4o-mini"], out: outDir },
     {
@@ -246,7 +246,7 @@ test("L3 probes: mock transport runs P1-P5 per model, keeps prompt sections, sco
       env: { DEEPSEEK_API_KEY: secretD, OPENAI_API_KEY: secretO },
     }
   );
-  const after = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("agent-identity-eval-l3-"));
+  const after = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("wakefile-eval-l3-"));
   assert.deepEqual(after, before, "L3 temp root must be removed");
 
   const b = res.baseline;

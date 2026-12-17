@@ -479,7 +479,7 @@ export function buildDistillTranscript(
     const role = message["role"];
     if (role !== "user" && role !== "assistant") continue;
     const source = message["source"];
-    if (isRecord(source) && source["kind"] === "agent-identity") continue;
+    if (isRecord(source) && (source["kind"] === "wakefile" || source["kind"] === "agent-identity")) continue;
     const raw = contentText(message["content"]);
     if (raw === "") continue;
     const text = cleanMessageText(raw);

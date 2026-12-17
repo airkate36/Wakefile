@@ -155,7 +155,7 @@ test("adapter startup injects a wake message and binds the session", async () =>
     assert.equal(injected.length, 1);
     const message = injected[0]!;
     assert.equal(message.role, "user");
-    assert.equal(message.source.kind, "agent-identity");
+    assert.equal(message.source.kind, "wakefile");
     assert.equal(message.source.form, "instructions");
     assert.equal(message.content.length, 1);
     assert.equal(message.content[0]!.type, "text");
@@ -289,10 +289,10 @@ test("adapter lifecycle sources inject once when no wake is visible", async () =
       const agent = makeSessionAgent(`session-${source}`, injected);
       await ctx.emit("agent/created", { agent, source });
       assert.equal(injected.length, 1, `${source} should inject once`);
-      assert.equal(injected[0]!.source.kind, "agent-identity");
+      assert.equal(injected[0]!.source.kind, "wakefile");
       assert.match(
         injected[0]!.content[0]!.text,
-        /<!-- agent-identity: 0195d0e0-7a5a-7a40-9f42-3e9b0a3c8d11 -->/
+        /<!-- wakefile: 0195d0e0-7a5a-7a40-9f42-3e9b0a3c8d11 -->/
       );
       const lock = readSessionLock(stateDir, `session-${source}`);
       assert.ok(lock, `${source} should bind the session lock`);
@@ -539,8 +539,8 @@ test("real compaction path: successful compaction/end re-injects the same identi
 
     assert.equal(injected.length, 2);
     const second = injected[1]!;
-    assert.equal(second.source.kind, "agent-identity");
-    assert.match(second.content[0]!.text, new RegExp(`<!-- agent-identity: ${uid} -->`));
+    assert.equal(second.source.kind, "wakefile");
+    assert.match(second.content[0]!.text, new RegExp(`<!-- wakefile: ${uid} -->`));
     assert.match(second.content[0]!.text, /你叫 Nova。/);
     const lockAfter = readSessionLock(stateDir, "session-compact");
     assert.equal(lockAfter!.identity_uid, lockBefore!.identity_uid);

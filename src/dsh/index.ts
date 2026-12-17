@@ -192,7 +192,7 @@ export interface DshWakeMessage {
   id: string;
   role: "user";
   content: [{ type: "text"; text: string }];
-  source: { kind: "agent-identity"; form: "instructions" };
+  source: { kind: "wakefile"; form: "instructions" };
 }
 
 const LOG_PREFIX = "[wakefile]";
@@ -407,7 +407,7 @@ export function createWakeMessage(result: WakeResult): DshWakeMessage {
     id: randomUUID(),
     role: "user",
     content: [{ type: "text", text: result.text }],
-    source: { kind: "agent-identity", form: "instructions" },
+    source: { kind: "wakefile", form: "instructions" },
   };
 }
 
@@ -459,7 +459,13 @@ type VisibleWakeState =
   | { kind: "different"; uid: string | null }
   | { kind: "unavailable"; reason: string };
 
-const WAKE_UID_PATTERN = /<!--\s*agent-identity:\s*(\S+?)\s*-->/g;
+const IDENTITY_SOURCE_KINDS = new Set(["wakefile", "agent-identity"]);
+
+function isIdentitySourceKind(kind: unknown): boolean {
+  return typeof kind === "string" && IDENTITY_SOURCE_KINDS.has(kind);
+}
+
+const WAKE_UID_PATTERN = /<!--\s*(?:wakefile|agent-identity):\s*(\S+?)\s*-->/g;
 
 function wakeTextOf(message: DshVisibleMessage): string {
   const content = message.content;
@@ -483,7 +489,7 @@ function wakeUidsOf(message: DshVisibleMessage): string[] {
   return uids;
 }
 
-const SWITCH_MARKER_PATTERN = /<!--\s*agent-identity-switch:\s*(\d+)\s*-->/g;
+const SWITCH_MARKER_PATTERN = /<!--\s*(?:wakefile|agent-identity)-switch:\s*(\d+)\s*-->/g;
 
 function latestPersonaSwitch(lock: SessionLock | null): PersonaSwitch | null {
   if (!lock || lock.mode !== "identity") return null;
@@ -508,7 +514,7 @@ function switchMarkerState(session: unknown, seq: number): "found" | "missing" |
     if (!item || typeof item !== "object") continue;
     const message = item as DshVisibleMessage;
     const source = message.source;
-    if (!source || typeof source !== "object" || source.kind !== "agent-identity") continue;
+    if (!source || typeof source !== "object" || !isIdentitySourceKind(source.kind)) continue;
     const text = wakeTextOf(message);
     for (const match of text.matchAll(SWITCH_MARKER_PATTERN)) {
       if (Number(match[1]) === seq) return "found";
@@ -518,7 +524,7 @@ function switchMarkerState(session: unknown, seq: number): "found" | "missing" |
 }
 
 /**
- * P4-D3.1: a persona-switch wake is a normal agent-identity wake with a plain
+ * P4-D3.1: a persona-switch wake is a normal identity wake with a plain
  * declaration at the top. The sequence comment lets pre-step recognize exactly
  * which switch has already been delivered, without altering the uid marker.
  */
@@ -527,14 +533,14 @@ function withSwitchDeclaration(result: WakeResult, lock: SessionLock | null): Ds
   const sw = latestPersonaSwitch(lock);
   if (sw === null) return message;
   const note =
-    `<!-- agent-identity-switch: ${sw.seq} -->\n\n` +
+    `<!-- wakefile-switch: ${sw.seq} -->\n\n` +
     `> 人格包切换声明（第 ${sw.seq} 次）：旧人格包已作废；当前人格包为 \`${sw.to}\`。` +
     `请以本消息中的新人格为准，后续回答按新人格执行。\n\n`;
   return { ...message, content: [{ type: "text", text: note + message.content[0].text }] };
 }
 
 /**
- * Inspect the model-visible surface for agent-identity wakes. A missing or
+ * Inspect the model-visible surface for identity wakes. A missing or
  * throwing `deriveMessages()` is reported as unavailable: the caller must skip
  * rather than risk injecting a duplicate. A wake whose uid cannot be read is
  * treated as "different" for the same conservative reason.
@@ -570,7 +576,7 @@ function inspectVisibleWake(
     if (!item || typeof item !== "object") continue;
     const message = item as DshVisibleMessage;
     const source = message.source;
-    if (!source || typeof source !== "object" || source.kind !== "agent-identity") {
+    if (!source || typeof source !== "object" || !isIdentitySourceKind(source.kind)) {
       continue;
     }
     const uids = wakeUidsOf(message);
@@ -1066,7 +1072,7 @@ export function apply(
     }
     if (visible.kind === "different") {
       console.warn(
-        `${LOG_PREFIX} compaction wake skipped for session ${label}: visible agent-identity wake belongs to another identity.`
+        `${LOG_PREFIX} compaction wake skipped for session ${label}: visible identity wake belongs to another identity.`
       );
       return;
     }
@@ -1229,7 +1235,7 @@ export function apply(
       }
       if (visible.kind === "different") {
         console.warn(
-          `${LOG_PREFIX} wake skipped for session ${agent.id}: visible agent-identity wake belongs to another identity.`
+          `${LOG_PREFIX} wake skipped for session ${agent.id}: visible identity wake belongs to another identity.`
         );
         return;
       }
@@ -1331,7 +1337,7 @@ export function apply(
       }
       if (visible.kind === "different") {
         console.warn(
-          `${LOG_PREFIX} wake skipped for session ${agent.id}: visible agent-identity wake belongs to another identity.`
+          `${LOG_PREFIX} wake skipped for session ${agent.id}: visible identity wake belongs to another identity.`
         );
         return;
       }

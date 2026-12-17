@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -825,7 +825,7 @@ test("D3a adapter: pre-step 绑定 pending(concise) 后 lock 记录 concise，�
       : await preSteps[i++]!({ agent, messages: [userMsg], turn: 1, step: 1 }, next);
   const decision = (await next()) as { kind: string; messages: Array<{ content: Array<{ text?: string }> }> };
   assert.equal(decision.kind, "enter");
-  const wake = decision.messages.find((m) => (m as { source?: { kind?: string } }).source?.kind === "agent-identity");
+  const wake = decision.messages.find((m) => (m as { source?: { kind?: string } }).source?.kind === "wakefile");
   assert.ok(wake, "wake message was prepended");
   assert.match(wake.content[0]!.text!, /## Persona\n\n简洁基座\n示例块/);
   const lock = readSessionLock(fx.stateDir, "s-step");

@@ -657,7 +657,7 @@ test("wake: old identity (no definition) output is byte-identical to v0.3.1 snap
   const expected = [
     "# Wake — Nova",
     "",
-    `<!-- agent-identity: ${TEST_UID} -->`,
+    `<!-- wakefile: ${TEST_UID} -->`,
     "",
     "## Persona",
     "",

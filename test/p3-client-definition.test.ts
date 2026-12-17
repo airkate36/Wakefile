@@ -229,7 +229,7 @@ function classesOf(tree: unknown, cls: string): AnyEl[] {
 }
 
 function popover(tree: unknown): AnyEl | null {
-  const list = all(tree, (el) => el.props["id"] === "agent-identity-popover");
+  const list = all(tree, (el) => el.props["id"] === "wakefile-popover");
   return list[0] ?? null;
 }
 
@@ -418,7 +418,7 @@ test("d1b client create: form exposes an optional multiline definition textarea 
 
   const createCall = rpc.calls.filter((c) => c.endpoint === "createIdentity").pop();
   assert.ok(createCall, "createIdentity must be called");
-  assert.equal(createCall!.channel, "/agent-identity");
+  assert.equal(createCall!.channel, "/wakefile");
   assert.deepEqual(plain(createCall!.payload), { sessionId: "s1", name: "潮", slug: "tide", bio: "实验记录。", definition });
   // Created → pending selection → popover closes and the live region announces it.
   assert.equal(popover(rt.tree), null, "popover closes after a successful create");
@@ -550,7 +550,7 @@ test("d1b client edit: saving sends the verbatim text with the form's expectVers
 
   const call = rpc.calls.filter((c) => c.endpoint === "setDefinition").pop();
   assert.ok(call, "setDefinition must be called");
-  assert.equal(call!.channel, "/agent-identity");
+  assert.equal(call!.channel, "/wakefile");
   assert.deepEqual(plain(call!.payload), { sessionId: "s1", identityId: "alpha", definition: newText, expectVersion: 1, reason: "client 编辑身份定义" });
 
   let pop = popover(rt.tree);

@@ -226,7 +226,7 @@ function classesOf(tree: unknown, cls: string): AnyEl[] {
 }
 
 function popover(tree: unknown): AnyEl | null {
-  const list = all(tree, (el) => el.props["id"] === "agent-identity-popover");
+  const list = all(tree, (el) => el.props["id"] === "wakefile-popover");
   return list[0] ?? null;
 }
 
@@ -560,7 +560,7 @@ test("d3b client: selecting a custom pack submits identityId + personaPack and u
 
   const selectCalls = rpc.calls.filter((c) => c.endpoint === "select");
   assert.equal(selectCalls.length, 1);
-  assert.equal(selectCalls[0]!.channel, "/agent-identity");
+  assert.equal(selectCalls[0]!.channel, "/wakefile");
   assert.deepEqual(plain(selectCalls[0]!.payload), { sessionId: "s1", choice: { mode: "identity", identityId: "alpha", personaPack: "stern" } });
   assert.equal("anchorId" in (selectCalls[0]!.payload["choice"] as Record<string, unknown>), false, "no stray anchorId for a workspace pick");
 

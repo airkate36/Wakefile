@@ -58,7 +58,7 @@ test("wake assembles persona + handoff in fixed order", async () => {
   writeFile(path.join(dir, "persona", "00-base.md"), "You are Nova.");
   writeFile(path.join(dir, "handoff.md"), "Continuing work.");
   const r = await wake(dir, root);
-  assert.ok(r.text.startsWith("# Wake — Nova\n\n<!-- agent-identity: "));
+  assert.ok(r.text.startsWith("# Wake — Nova\n\n<!-- wakefile: "));
   assert.ok(r.text.includes("## Persona\n\nYou are Nova."));
   assert.ok(r.text.includes("## Handoff\n\nContinuing work."));
   assert.ok(!r.text.includes("## Memory"));

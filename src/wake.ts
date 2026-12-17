@@ -37,7 +37,7 @@ export const HANDOFF_SEED_CODE_POINTS = 120;
 export const SESSION_START_EVENT = "session_start";
 
 const H_TITLE_PREFIX = "# Wake — ";
-const COMMENT_OPEN = "<!-- agent-identity: ";
+const COMMENT_OPEN = "<!-- wakefile: ";
 const COMMENT_CLOSE = " -->";
 const H_PERSONA = "## Persona";
 const H_DEFINITION = "## 身份定义";

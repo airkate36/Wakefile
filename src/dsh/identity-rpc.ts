@@ -72,7 +72,7 @@ import {
  * P3-beta Host RPC layer for the new-session Identity Picker.
  *
  * Pure, runtime-agnostic logic: the DSH adapter ({@link mountIdentityRpc})
- * wires it to `connection.rpc.handle('/agent-identity', handler)`; tests drive
+ * wires it to `connection.rpc.handle('/wakefile', handler)`; tests drive
  * {@link IdentityRpcService.call} directly.
  *
  * Security invariants:
@@ -88,7 +88,7 @@ import {
  *    file outside the plugin's own stateDir / identitiesDir.
  */
 
-export const RPC_CHANNEL = "/agent-identity";
+export const RPC_CHANNEL = "/wakefile";
 
 export const RPC_ENDPOINTS = [
   "state",
