@@ -14,9 +14,9 @@ import { parseArgs, opt } from "../util/args.js";
 import { parseJsonText } from "../util/fs.js";
 
 const USAGE = `用法:
-  agent-id identity delete <slug> [--dry-run] [--yes] [--force] [--detach-sessions] [--identities-dir <dir>] [--state-dir <dir>] [--json]
-  agent-id identity restore <backupDir|backupId> [--identities-dir <dir>] [--state-dir <dir>] [--json]
-  agent-id identity rebind <backupId> --session <sessionId> [--identities-dir <dir>] [--state-dir <dir>] [--json]
+  wakefile identity delete <slug> [--dry-run] [--yes] [--force] [--detach-sessions] [--identities-dir <dir>] [--state-dir <dir>] [--json]
+  wakefile identity restore <backupDir|backupId> [--identities-dir <dir>] [--state-dir <dir>] [--json]
+  wakefile identity rebind <backupId> --session <sessionId> [--identities-dir <dir>] [--state-dir <dir>] [--json]
 
 说明:
   delete  默认预览，不删除任何内容；--yes 才真正删除。
@@ -59,7 +59,7 @@ function cmdArg(value: string): string {
 
 /** User-runnable restore/rebind commands with the real directories and values, no placeholders. */
 function restoreCommand(backupId: string, identitiesDir: string, stateDir: string): string {
-  return `agent-id identity restore ${backupId} --identities-dir ${cmdArg(identitiesDir)} --state-dir ${cmdArg(stateDir)}`;
+  return `wakefile identity restore ${backupId} --identities-dir ${cmdArg(identitiesDir)} --state-dir ${cmdArg(stateDir)}`;
 }
 
 function rebindCommand(
@@ -68,7 +68,7 @@ function rebindCommand(
   identitiesDir: string,
   stateDir: string
 ): string {
-  return `agent-id identity rebind ${backupId} --session ${cmdArg(sessionId)} --identities-dir ${cmdArg(identitiesDir)} --state-dir ${cmdArg(stateDir)}`;
+  return `wakefile identity rebind ${backupId} --session ${cmdArg(sessionId)} --identities-dir ${cmdArg(identitiesDir)} --state-dir ${cmdArg(stateDir)}`;
 }
 
 /**
@@ -120,10 +120,10 @@ function printPreview(
       console.log("存在不可用 --force/--detach-sessions 越过的原因，请先处理。");
     } else {
       if (p.canForce) {
-        console.log(`待生效选择可解除后删除（只解绑待生效选择，不动已锁会话）: agent-id identity delete ${p.identityId} --yes --force${common}`);
+        console.log(`待生效选择可解除后删除（只解绑待生效选择，不动已锁会话）: wakefile identity delete ${p.identityId} --yes --force${common}`);
       }
       if (p.canDetachSessions) {
-        console.log(`已锁会话需要显式解绑（会先备份身份与会话锁）: agent-id identity delete ${p.identityId} --yes --detach-sessions${common}`);
+        console.log(`已锁会话需要显式解绑（会先备份身份与会话锁）: wakefile identity delete ${p.identityId} --yes --detach-sessions${common}`);
         console.log("删除后会打印可直接复制执行的恢复命令（含备份 id 与实际目录）。");
       }
     }

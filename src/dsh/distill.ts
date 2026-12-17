@@ -89,7 +89,7 @@ function readInteger(
     value > max
   ) {
     throw new Error(
-      `agent-identity config.distill.${key} must be an integer between ${min} and ${max}.`
+      `wakefile config.distill.${key} must be an integer between ${min} and ${max}.`
     );
   }
   return value;
@@ -102,12 +102,12 @@ function readInteger(
  */
 export function normalizeDistillConfig(raw: unknown): DistillConfig {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error("agent-identity config.distill must be an object.");
+    throw new Error("wakefile config.distill must be an object.");
   }
   const obj = raw as Record<string, unknown>;
   for (const key of Object.keys(obj)) {
     if (!DISTILL_CONFIG_KEYS.has(key)) {
-      throw new Error(`agent-identity config.distill has unknown field: ${key}`);
+      throw new Error(`wakefile config.distill has unknown field: ${key}`);
     }
   }
   const out: DistillConfig = {
@@ -117,7 +117,7 @@ export function normalizeDistillConfig(raw: unknown): DistillConfig {
 
   if (obj["mode"] !== undefined) {
     if (obj["mode"] !== "off" && obj["mode"] !== "idle") {
-      throw new Error('agent-identity config.distill.mode must be "off" or "idle".');
+      throw new Error('wakefile config.distill.mode must be "off" or "idle".');
     }
     out.mode = obj["mode"];
   }
@@ -126,7 +126,7 @@ export function normalizeDistillConfig(raw: unknown): DistillConfig {
     const value = obj[key];
     if (value === undefined) return undefined;
     if (typeof value !== "string" || value.trim() === "") {
-      throw new Error(`agent-identity config.distill.${key} must be a non-empty string.`);
+      throw new Error(`wakefile config.distill.${key} must be a non-empty string.`);
     }
     return value.trim();
   };
@@ -134,12 +134,12 @@ export function normalizeDistillConfig(raw: unknown): DistillConfig {
   const model = readRoutePart("model");
   if ((provider === undefined) !== (model === undefined)) {
     throw new Error(
-      "agent-identity config.distill.provider and config.distill.model must be configured together."
+      "wakefile config.distill.provider and config.distill.model must be configured together."
     );
   }
   if (out.mode === "idle" && provider === undefined) {
     throw new Error(
-      'agent-identity config.distill.provider and config.distill.model are required when mode is "idle".'
+      'wakefile config.distill.provider and config.distill.model are required when mode is "idle".'
     );
   }
   if (provider !== undefined) out.provider = provider;
@@ -148,17 +148,17 @@ export function normalizeDistillConfig(raw: unknown): DistillConfig {
   if (obj["kinds"] !== undefined) {
     const kinds = obj["kinds"];
     if (!Array.isArray(kinds)) {
-      throw new Error('agent-identity config.distill.kinds must be an array of "memory" | "definition" | "soul".');
+      throw new Error('wakefile config.distill.kinds must be an array of "memory" | "definition" | "soul".');
     }
     const seen = new Set<DistillKind>();
     for (const kind of kinds) {
       if (kind !== "memory" && kind !== "definition" && kind !== "soul") {
         throw new Error(
-          'agent-identity config.distill.kinds entries must be "memory", "definition" or "soul".'
+          'wakefile config.distill.kinds entries must be "memory", "definition" or "soul".'
         );
       }
       if (seen.has(kind)) {
-        throw new Error(`agent-identity config.distill.kinds repeats ${JSON.stringify(kind)}.`);
+        throw new Error(`wakefile config.distill.kinds repeats ${JSON.stringify(kind)}.`);
       }
       seen.add(kind);
     }
@@ -195,7 +195,7 @@ export function normalizeDistillConfig(raw: unknown): DistillConfig {
   if (obj["maxRetries"] !== undefined) {
     const retries = obj["maxRetries"];
     if (retries !== 0 && retries !== 1) {
-      throw new Error("agent-identity config.distill.maxRetries must be 0 or 1.");
+      throw new Error("wakefile config.distill.maxRetries must be 0 or 1.");
     }
     out.maxRetries = retries;
   }

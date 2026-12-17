@@ -2,7 +2,7 @@
  * agent-identity — P3-beta new-session Identity Picker (DSH Web client half).
  *
  * A plain single-file CJS factory for the DSH module loader:
- *   window.__ModuleLoader__.load({ id: 'agent-identity', factory(require) { ... } })
+ *   window.__ModuleLoader__.load({ id: 'wakefile', factory(require) { ... } })
  * Only `react` (and, when available, `react-dom` for the portal) is resolved
  * from the host module table. No DSH internal client package is required here.
  * All reads/writes/validation happen on the Host through the Connection RPC
@@ -13,7 +13,7 @@
   if (!loader || typeof loader.load !== 'function') return
   try {
     loader.load({
-      id: 'agent-identity',
+      id: 'wakefile',
       factory: function (require) {
         var React = require('react')
         var h = React.createElement
@@ -42,7 +42,7 @@
         function warn(msg, err) {
           try {
             if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
-              console.warn('[agent-identity] ' + msg, err === undefined ? '' : err)
+              console.warn('[wakefile] ' + msg, err === undefined ? '' : err)
             }
           } catch (ignored) {
             /* nothing left to contain */

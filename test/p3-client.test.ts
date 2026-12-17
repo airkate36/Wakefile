@@ -125,7 +125,7 @@ function loadBundle(options: { localStorage?: unknown } = {}): LoadedBundle {
   vm.runInNewContext(SOURCE, sandbox, { filename: "client/client.js" });
   assert.ok(captured, "bundle must call window.__ModuleLoader__.load");
   const spec = captured as { id?: string; factory?: (req: (id: string) => unknown) => unknown };
-  assert.equal(spec.id, "agent-identity");
+  assert.equal(spec.id, "wakefile");
   assert.equal(typeof spec.factory, "function");
   const module = spec.factory!((id: string) => {
     if (id === "react") return hooks.React;

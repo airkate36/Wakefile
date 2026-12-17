@@ -2449,7 +2449,7 @@ export interface MountIdentityRpcOptions {
   /** Sub-context that carries `connection` (from `ctx.inject([...], cb)`), or the connection service itself. */
   connection: unknown;
   service: IdentityRpcService;
-  /** Log prefix caller (keeps the existing `[agent-identity]` shape). */
+  /** Log prefix caller (keeps the existing `[wakefile]` shape). */
   logWarn?: (message: string) => void;
 }
 
@@ -2463,7 +2463,7 @@ export interface MountIdentityRpcOptions {
  * unaffected.
  */
 export function mountIdentityRpc(options: MountIdentityRpcOptions): MountIdentityRpcResult {
-  const warn = options.logWarn ?? ((m: string) => console.warn(`[agent-identity] ${m}`));
+  const warn = options.logWarn ?? ((m: string) => console.warn(`[wakefile] ${m}`));
   try {
     const candidate = options.connection as
       | { connection?: { rpc?: HostConnectionRpcLike }; rpc?: HostConnectionRpcLike }

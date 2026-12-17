@@ -1,5 +1,5 @@
 /**
- * `agent-id candidates` — CLI over the candidate inbox (src/candidate.ts).
+ * `wakefile candidates` — CLI over the candidate inbox (src/candidate.ts).
  *
  * Phase A exposes list / show / accept / reject / ingest. `ingest` takes the
  * already-distilled candidate list (the model output) plus the transcript its
@@ -28,12 +28,12 @@ import { truncateCodePoints } from "../util/text.js";
 const PREVIEW_CODE_POINTS = 100;
 
 const USAGE = `Usage:
-  agent-id candidates list <id|path> [--kind memory|soul] [--all] [--json]
-  agent-id candidates show <id|path> <cid> [--json]
-  agent-id candidates accept <id|path> <cid> [--note <text>] [--json]
-  agent-id candidates reject <id|path> <cid> [--note <text>] [--json]
-  agent-id candidates ingest <id|path> (--items <json> | --items-file <path>) (--transcript <text> | --transcript-file <path>) [--session <sid>] [--origin distill|manual] [--kind memory|soul] [--window <from>-<to>] [--max-items <n>] [--json]
-  agent-id candidate <id|path> <cid> [--json]        (same as: candidates show)
+  wakefile candidates list <id|path> [--kind memory|soul] [--all] [--json]
+  wakefile candidates show <id|path> <cid> [--json]
+  wakefile candidates accept <id|path> <cid> [--note <text>] [--json]
+  wakefile candidates reject <id|path> <cid> [--note <text>] [--json]
+  wakefile candidates ingest <id|path> (--items <json> | --items-file <path>) (--transcript <text> | --transcript-file <path>) [--session <sid>] [--origin distill|manual] [--kind memory|soul] [--window <from>-<to>] [--max-items <n>] [--json]
+  wakefile candidate <id|path> <cid> [--json]        (same as: candidates show)
 
 Notes:
   candidates live in identityDir/candidates.jsonl (open: memory <= 50, soul <= 20) and are never exported or injected into a prompt.
@@ -169,7 +169,7 @@ function preview(c: Candidate): string {
 async function cmdList(argv: string[]): Promise<number> {
   const { positionals, options } = parseArgs(argv, ["kind"]);
   assertKnownOptions(options, ["kind", "all", "json"]);
-  requirePositional(positionals, 1, "Usage: agent-id candidates list <id|path> [--kind memory|soul] [--all] [--json]");
+  requirePositional(positionals, 1, "Usage: wakefile candidates list <id|path> [--kind memory|soul] [--all] [--json]");
   const list = await listCandidates(resolveDir(positionals[0]!), {
     kind: parseKind(options),
     includeDecided: options["all"] === true,
@@ -188,7 +188,7 @@ async function cmdList(argv: string[]): Promise<number> {
 async function cmdShow(argv: string[]): Promise<number> {
   const { positionals, options } = parseArgs(argv, []);
   assertKnownOptions(options, ["json"]);
-  requirePositional(positionals, 2, "Usage: agent-id candidates show <id|path> <cid> [--json]");
+  requirePositional(positionals, 2, "Usage: wakefile candidates show <id|path> <cid> [--json]");
   const c = await getCandidate(resolveDir(positionals[0]!), positionals[1]!);
   if (options["json"] === true) {
     process.stdout.write(JSON.stringify({ candidate: c }, null, 2) + "\n");
@@ -201,7 +201,7 @@ async function cmdShow(argv: string[]): Promise<number> {
 async function cmdDecide(argv: string[], action: "accept" | "reject"): Promise<number> {
   const { positionals, options } = parseArgs(argv, ["note"]);
   assertKnownOptions(options, ["note", "json"]);
-  requirePositional(positionals, 2, `Usage: agent-id candidates ${action} <id|path> <cid> [--note <text>] [--json]`);
+  requirePositional(positionals, 2, `Usage: wakefile candidates ${action} <id|path> <cid> [--note <text>] [--json]`);
   const result = await decideCandidate(resolveDir(positionals[0]!), positionals[1]!, {
     action,
     ...(opt(options, "note") !== undefined ? { note: opt(options, "note")! } : {}),
@@ -244,7 +244,7 @@ async function cmdIngest(argv: string[]): Promise<number> {
   requirePositional(
     positionals,
     1,
-    "Usage: agent-id candidates ingest <id|path> (--items <json> | --items-file <path>) (--transcript <text> | --transcript-file <path>) [--session <sid>] [--origin distill|manual] [--kind memory|soul] [--window <from>-<to>] [--max-items <n>] [--json]"
+    "Usage: wakefile candidates ingest <id|path> (--items <json> | --items-file <path>) (--transcript <text> | --transcript-file <path>) [--session <sid>] [--origin distill|manual] [--kind memory|soul] [--window <from>-<to>] [--max-items <n>] [--json]"
   );
   const itemsRaw = readTextSource(options, "items", "items-file");
   let items: unknown;

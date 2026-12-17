@@ -1,5 +1,5 @@
 {
-  "name": "agent-identity",
+  "name": "wakefile",
   "version": "1.1.0",
   "description": "File-first identity layer for AI agents: identity card, persona blocks, wake and pluggable memory providers.",
   "type": "module",
@@ -12,6 +12,7 @@
     "url": "https://github.com/airkate36/Wakefile/issues"
   },
   "bin": {
+    "wakefile": "dist/src/cli.js",
     "agent-id": "dist/src/cli.js"
   },
   "exports": {

@@ -10,7 +10,7 @@ function readPackageVersion(): string {
 }
 
 /**
- * Single source of truth for the version reported by `agent-id --version` and
+ * Single source of truth for the version reported by `wakefile --version` and
  * by the MCP clientInfo sent during initialize. Compiled code lives in
  * dist/src/version.js, so `../../package.json` is the repository package.json.
  */

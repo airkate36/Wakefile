@@ -16,7 +16,7 @@ export async function run(argv: string[]): Promise<number | void> {
   if (positionals.length !== 2) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      'Usage: agent-id recall <id|path> [--session <sid>] [--anchor <sid>] "query"'
+      'Usage: wakefile recall <id|path> [--session <sid>] [--anchor <sid>] "query"'
     );
   }
 

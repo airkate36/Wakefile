@@ -575,7 +575,7 @@ test("P1-7: delete/restore hints print copy-pasteable commands with real directo
   // Preview (not --json): explicit delete command with real dirs; no <dir>/<backupId> placeholders.
   const preview = runCli(["identity", "delete", "alpha", "--identities-dir", e.identitiesDir, "--state-dir", e.stateDir]);
   assert.equal(preview.status, 0, preview.stderr);
-  assert.ok(preview.stdout.includes("agent-id identity delete alpha --yes --detach-sessions --identities-dir "), preview.stdout);
+  assert.ok(preview.stdout.includes("wakefile identity delete alpha --yes --detach-sessions --identities-dir "), preview.stdout);
   assert.ok(preview.stdout.includes(e.identitiesDir) && preview.stdout.includes(e.stateDir), preview.stdout);
   assert.ok(!/<dir>|<backupId>|<sessionId>|<identity|--identities-dir <dir>|-identities-dir <dir>/.test(preview.stdout), preview.stdout);
 
@@ -584,7 +584,7 @@ test("P1-7: delete/restore hints print copy-pasteable commands with real directo
   assert.equal(deleted.status, 0, deleted.stderr);
   assert.ok(!/<dir>|<backupId>|<sessionId>|<identity|--identities-dir <dir>/.test(deleted.stdout), deleted.stdout);
   const restoreLine = deleted.stdout.split(/\r?\n/).find((l) => l.startsWith("恢复:"))!.slice("恢复:".length).trim();
-  const rebindLines = deleted.stdout.split(/\r?\n/).filter((l) => l.includes("agent-id identity rebind ")).map((l) => l.trim());
+  const rebindLines = deleted.stdout.split(/\r?\n/).filter((l) => l.includes("wakefile identity rebind ")).map((l) => l.trim());
   assert.equal(rebindLines.length, 1, deleted.stdout);
   assert.ok(rebindLines[0]!.includes("--session sess-cli") && rebindLines[0]!.includes(e.identitiesDir) && rebindLines[0]!.includes(e.stateDir), rebindLines[0]);
   // Parse a printed command the way a user's shell would (handle quoted args) and execute it via the real CLI.
@@ -624,7 +624,7 @@ test("P2-2: detached-session hints tolerate a BOM in the backed-up lock record (
   fs.writeFileSync(lockFile, "\uFEFF" + fs.readFileSync(lockFile, "utf8"), "utf8");
   const deleted = runCli(["identity", "delete", "alpha", "--yes", "--detach-sessions", "--identities-dir", e.identitiesDir, "--state-dir", e.stateDir]);
   assert.equal(deleted.status, 0, deleted.stderr);
-  const rebindLine = deleted.stdout.split(/\r?\n/).find((l) => l.includes("agent-id identity rebind "));
+  const rebindLine = deleted.stdout.split(/\r?\n/).find((l) => l.includes("wakefile identity rebind "));
   assert.ok(rebindLine, `expected a concrete rebind hint despite BOM:\n${deleted.stdout}`);
   assert.ok(rebindLine!.includes("--session sess-bom"), rebindLine);
   // Still lenient on genuine garbage: no concrete hint, but delete itself succeeded.

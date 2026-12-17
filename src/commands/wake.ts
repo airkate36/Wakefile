@@ -13,7 +13,7 @@ import type { IdentityConfig } from "../types.js";
 import { parseArgs, opt } from "../util/args.js";
 
 const USAGE =
-  "Usage: agent-id wake <id|path> [--session <sid>] [--anchor <old-session-id>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug>]";
+  "Usage: wakefile wake <id|path> [--session <sid>] [--anchor <old-session-id>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug>]";
 
 export async function run(argv: string[]): Promise<number | void> {
   const { positionals, options } = parseArgs(argv, [

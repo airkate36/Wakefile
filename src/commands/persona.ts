@@ -10,8 +10,8 @@ import { loadWakeConfig, resolveWakeSettings } from "../wake.js";
 import { opt, parseArgs } from "../util/args.js";
 
 const USAGE = `Usage:
-  agent-id persona list <id|path> [--json]
-  agent-id persona preview <id|path> [--pack <slug>] [--json]
+  wakefile persona list <id|path> [--json]
+  wakefile persona preview <id|path> [--pack <slug>] [--json]
 
 Notes:
   Packs live in identityDir/persona-packs/<slug>/ (pack.json schema 1 + .md blocks).
@@ -48,7 +48,7 @@ function cmdList(argv: string[]): number {
   if (positionals.length !== 1) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      `Usage: agent-id persona list <id|path> [--json]\n${USAGE}`
+      `Usage: wakefile persona list <id|path> [--json]\n${USAGE}`
     );
   }
   const { dir, cfg } = resolveIdentity(positionals[0]!, options);
@@ -76,7 +76,7 @@ function cmdPreview(argv: string[]): number {
   if (positionals.length !== 1) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      `Usage: agent-id persona preview <id|path> [--pack <slug>] [--json]\n${USAGE}`
+      `Usage: wakefile persona preview <id|path> [--pack <slug>] [--json]\n${USAGE}`
     );
   }
   const { dir, cfg } = resolveIdentity(positionals[0]!, options);

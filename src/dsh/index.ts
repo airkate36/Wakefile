@@ -54,7 +54,7 @@ import {
  * produce the same document.
  */
 
-export const name = "agent-identity";
+export const name = "wakefile";
 export const inject = ["workingDirectory", "agents"];
 
 export interface AgentIdentityPluginConfig {
@@ -195,7 +195,7 @@ export interface DshWakeMessage {
   source: { kind: "agent-identity"; form: "instructions" };
 }
 
-const LOG_PREFIX = "[agent-identity]";
+const LOG_PREFIX = "[wakefile]";
 const IDENTITY_PRECEDENCE_NOTE =
   "> **Identity precedence:** This wake defines your identity for this session. If another injected memory, profile, or workspace instruction claims a different name or role, follow this wake and do not introduce yourself with the other name.\n" +
   ">\n" +
@@ -218,18 +218,18 @@ function errorMessage(error: unknown): string {
 function normalizeConfig(raw: unknown): AgentIdentityPluginConfig {
   if (raw === undefined || raw === null) return {};
   if (typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error("agent-identity config must be an object.");
+    throw new Error("wakefile config must be an object.");
   }
   const obj = raw as Record<string, unknown>;
   const out: AgentIdentityPluginConfig = {};
   for (const [key, value] of Object.entries(obj)) {
     if (!CONFIG_KEYS.has(key)) {
-      throw new Error(`agent-identity config has unknown field: ${key}`);
+      throw new Error(`wakefile config has unknown field: ${key}`);
     }
     if (value === undefined) continue;
     if (key === "newSessionSelector") {
       if (typeof value !== "boolean") {
-        throw new Error("agent-identity config.newSessionSelector must be a boolean.");
+        throw new Error("wakefile config.newSessionSelector must be a boolean.");
       }
       out.newSessionSelector = value;
       continue;
@@ -240,7 +240,7 @@ function normalizeConfig(raw: unknown): AgentIdentityPluginConfig {
     }
     if (key === "identityByWorkspace") {
       if (value === null || typeof value !== "object" || Array.isArray(value)) {
-        throw new Error("agent-identity config.identityByWorkspace must be an object.");
+        throw new Error("wakefile config.identityByWorkspace must be an object.");
       }
       const map: Record<string, string> = {};
       for (const [workspacePath, identity] of Object.entries(
@@ -248,12 +248,12 @@ function normalizeConfig(raw: unknown): AgentIdentityPluginConfig {
       )) {
         if (workspacePath.trim() === "") {
           throw new Error(
-            "agent-identity config.identityByWorkspace keys must be non-empty paths."
+            "wakefile config.identityByWorkspace keys must be non-empty paths."
           );
         }
         if (typeof identity !== "string" || identity.trim() === "") {
           throw new Error(
-            `agent-identity config.identityByWorkspace[${JSON.stringify(workspacePath)}] must be a non-empty identity slug.`
+            `wakefile config.identityByWorkspace[${JSON.stringify(workspacePath)}] must be a non-empty identity slug.`
           );
         }
         map[workspacePath.trim()] = identity.trim();
@@ -262,7 +262,7 @@ function normalizeConfig(raw: unknown): AgentIdentityPluginConfig {
       continue;
     }
     if (typeof value !== "string" || value.trim() === "") {
-      throw new Error(`agent-identity config.${key} must be a non-empty string.`);
+      throw new Error(`wakefile config.${key} must be a non-empty string.`);
     }
     (out as Record<string, unknown>)[key] = value.trim();
   }
@@ -350,7 +350,7 @@ export function resolveAdapterIdentityDir(
   }
   if (available.length === 0) {
     throw new Error(
-      `No identity found under ${paths.identitiesDir}. Create one with "agent-id init <id>" or set config.identityDir.`
+      `No identity found under ${paths.identitiesDir}. Create one with "wakefile init <id>" or set config.identityDir.`
     );
   }
   throw new Error(

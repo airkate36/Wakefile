@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Agent 身份",
+    "title": "Wakefile",
     "description": "在每个新建的 DSH 会话中注入可携带的身份唤醒。"
   },
   "candidate": {

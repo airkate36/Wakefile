@@ -2,7 +2,7 @@
 
 本文件只记录对外可感知的能力变化；完整历史见 git log 与各版本 tag。
 
-> 2026-12-17：对外名称与 GitHub 仓库由 agent-identity 改为 Wakefile（旧链接自动跳转）。包名、CLI `agent-id`、插件 id 与 `~/.agent-identity` 路径暂不变。
+> 2026-12-17：对外名称与 GitHub 仓库由 agent-identity 改为 Wakefile（旧链接自动跳转）。随后包名、CLI（`wakefile`，旧 `agent-id` 别名保留）、插件 id 与状态目录（`~/.wakefile`，旧 `~/.agent-identity` / `AGENT_IDENTITY_HOME` 兼容回退）统一为 Wakefile；内部协议标识（RPC `/agent-identity`、wake 标记 `<!-- agent-identity: -->` 等）保留不变。
 
 ## v1.1.0（2026-12-17）
 
@@ -10,7 +10,7 @@
 
 - 新增 `src/dsh/distill.ts`、RPC `listCandidates` / `decideCandidate`、Client 审阅页签与 locale 键。
 - 配置 `distill.mode: "idle"` + 成对 `provider/model` 才启用；默认 `off`。
-- `npm test` 612 tests = 608 pass / 4 skip / 0 fail。
+- `npm test` 612 tests = 608 pass / 4 skip / 0 fail；随后 Wakefile 统一改名并补 7 个 config 用例后为 619 / 615 / 4 / 0。
 - DSH 真机 R-1~R-7 尚未补验（需完全重启配置好 distill 的 profile）。
 
 ## v1.0.0（2026-12-17）

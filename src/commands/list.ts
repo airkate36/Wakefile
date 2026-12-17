@@ -8,7 +8,7 @@ export async function run(argv: string[]): Promise<number | void> {
   if (positionals.length !== 0) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      "Usage: agent-id list"
+      "Usage: wakefile list"
     );
   }
   const paths = resolvePaths();

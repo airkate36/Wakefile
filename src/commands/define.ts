@@ -29,15 +29,15 @@ import { parseJsonText } from "../util/fs.js";
 const HISTORY_PREVIEW_CHARS = 200;
 
 const USAGE = `Usage:
-  agent-id define show <id|path> [--json]
-  agent-id define set <id|path> --author user|agent --expect-version <n> [--reason <text>] (--text <text> | --file <path> | --stdin) [--json]
-  agent-id define history <id|path> [--json]
-  agent-id define revert <id|path> <version> --author user|agent --expect-version <n> [--reason <text>] [--json]
-  agent-id define suggest <id|path> --author user|agent (--text <text> | --file <path> | --stdin) (--evidence <json> | --evidence-file <path>) [--reason <text>] [--session <sid>] [--transcript <text> | --transcript-file <path>] [--json]
-  agent-id define proposals <id|path> [--all] [--json]
-  agent-id define proposal <id|path> <pid> [--json]
-  agent-id define accept <id|path> <pid> [--note <text>] [--json]
-  agent-id define reject <id|path> <pid> [--note <text>] [--json]
+  wakefile define show <id|path> [--json]
+  wakefile define set <id|path> --author user|agent --expect-version <n> [--reason <text>] (--text <text> | --file <path> | --stdin) [--json]
+  wakefile define history <id|path> [--json]
+  wakefile define revert <id|path> <version> --author user|agent --expect-version <n> [--reason <text>] [--json]
+  wakefile define suggest <id|path> --author user|agent (--text <text> | --file <path> | --stdin) (--evidence <json> | --evidence-file <path>) [--reason <text>] [--session <sid>] [--transcript <text> | --transcript-file <path>] [--json]
+  wakefile define proposals <id|path> [--all] [--json]
+  wakefile define proposal <id|path> <pid> [--json]
+  wakefile define accept <id|path> <pid> [--note <text>] [--json]
+  wakefile define reject <id|path> <pid> [--note <text>] [--json]
 
 Notes:
   definition is stored inline in identity.json (max ${DEFINITION_SOFT_LIMIT} Unicode code points is a soft cap: longer text is kept and warned).
@@ -231,7 +231,7 @@ async function cmdSuggest(argv: string[]): Promise<number> {
   if (positionals.length !== 1) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      `Usage: agent-id define suggest <id|path> --author user|agent (--text <text> | --file <path> | --stdin) (--evidence <json> | --evidence-file <path>) [--reason <text>] [--session <sid>] [--transcript <text> | --transcript-file <path>] [--json]\n${USAGE}`
+      `Usage: wakefile define suggest <id|path> --author user|agent (--text <text> | --file <path> | --stdin) (--evidence <json> | --evidence-file <path>) [--reason <text>] [--session <sid>] [--transcript <text> | --transcript-file <path>] [--json]\n${USAGE}`
     );
   }
   const dir = resolveDir(positionals[0]!);
@@ -305,7 +305,7 @@ function cmdProposals(argv: string[]): number {
   if (positionals.length !== 1) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      `Usage: agent-id define proposals <id|path> [--all] [--json]\n${USAGE}`
+      `Usage: wakefile define proposals <id|path> [--all] [--json]\n${USAGE}`
     );
   }
   const dir = resolveDir(positionals[0]!);
@@ -339,7 +339,7 @@ function cmdProposal(argv: string[]): number {
   if (positionals.length !== 2) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      `Usage: agent-id define proposal <id|path> <pid> [--json]\n${USAGE}`
+      `Usage: wakefile define proposal <id|path> <pid> [--json]\n${USAGE}`
     );
   }
   const dir = resolveDir(positionals[0]!);
@@ -373,7 +373,7 @@ async function cmdAccept(argv: string[]): Promise<number> {
   if (positionals.length !== 2) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      `Usage: agent-id define accept <id|path> <pid> [--note <text>] [--json]\n${USAGE}`
+      `Usage: wakefile define accept <id|path> <pid> [--note <text>] [--json]\n${USAGE}`
     );
   }
   const dir = resolveDir(positionals[0]!);
@@ -414,7 +414,7 @@ async function cmdReject(argv: string[]): Promise<number> {
   if (positionals.length !== 2) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      `Usage: agent-id define reject <id|path> <pid> [--note <text>] [--json]\n${USAGE}`
+      `Usage: wakefile define reject <id|path> <pid> [--note <text>] [--json]\n${USAGE}`
     );
   }
   const dir = resolveDir(positionals[0]!);
@@ -448,7 +448,7 @@ function cmdShow(argv: string[]): number {
   const { positionals, options } = parseArgs(argv, []);
   assertKnownOptions(options, ["json"]);
   if (positionals.length !== 1) {
-    throw new AgentIdentityError("INVALID_ARGS", `Usage: agent-id define show <id|path> [--json]\n${USAGE}`);
+    throw new AgentIdentityError("INVALID_ARGS", `Usage: wakefile define show <id|path> [--json]\n${USAGE}`);
   }
   const dir = resolveDir(positionals[0]!);
   const cfg = loadIdentity(dir);
@@ -483,7 +483,7 @@ async function cmdSet(argv: string[]): Promise<number> {
   if (positionals.length !== 1) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      `Usage: agent-id define set <id|path> --author user|agent --expect-version <n> [--reason <text>] (--text <text> | --file <path> | --stdin)\n${USAGE}`
+      `Usage: wakefile define set <id|path> --author user|agent --expect-version <n> [--reason <text>] (--text <text> | --file <path> | --stdin)\n${USAGE}`
     );
   }
   const dir = resolveDir(positionals[0]!);
@@ -528,7 +528,7 @@ function cmdHistory(argv: string[]): number {
   if (positionals.length !== 1) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      `Usage: agent-id define history <id|path> [--json]\n${USAGE}`
+      `Usage: wakefile define history <id|path> [--json]\n${USAGE}`
     );
   }
   const dir = resolveDir(positionals[0]!);
@@ -582,7 +582,7 @@ async function cmdRevert(argv: string[]): Promise<number> {
   if (positionals.length !== 2) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      `Usage: agent-id define revert <id|path> <version> --author user|agent --expect-version <n> [--reason <text>]\n${USAGE}`
+      `Usage: wakefile define revert <id|path> <version> --author user|agent --expect-version <n> [--reason <text>]\n${USAGE}`
     );
   }
   const dir = resolveDir(positionals[0]!);

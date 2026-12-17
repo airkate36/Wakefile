@@ -15,23 +15,23 @@ import {
 } from "../choice.js";
 import { opt, parseArgs } from "../util/args.js";
 
-const USAGE = `Usage: agent-id choice <subcommand> [args] [--identities-dir <dir>] [--state-dir <dir>]
+const USAGE = `Usage: wakefile choice <subcommand> [args] [--identities-dir <dir>] [--state-dir <dir>]
 
-  agent-id choice state <session-id> [--workspace <identity-id>]
+  wakefile choice state <session-id> [--workspace <identity-id>]
       Show the resolved selection state for a new session (JSON).
-  agent-id choice identities
+  wakefile choice identities
       List identities available for selection, including invalid ones with a reason.
-  agent-id choice anchors [--limit <n>]
+  wakefile choice anchors [--limit <n>]
       List recent identity-bound sessions usable as --anchor.
-  agent-id choice set <session-id> identity <identity-id> [--anchor <old-session-id>] [--persona-pack <slug>]
-  agent-id choice set <session-id> none
+  wakefile choice set <session-id> identity <identity-id> [--anchor <old-session-id>] [--persona-pack <slug>]
+  wakefile choice set <session-id> none
       Validate and write (or replace) the pending selection for a session that
       has not been locked yet. --persona-pack picks a persona pack for the new
       session; omitted = default (with --anchor: inherit the anchor's pack).
-  agent-id choice pack <session-id> <pack-slug> [--by <source>]
+  wakefile choice pack <session-id> <pack-slug> [--by <source>]
       Switch the persona pack of a locked identity session (identity and
       anchor are unchanged; the switch is appended to the lock history).
-  agent-id choice clear <session-id>
+  wakefile choice clear <session-id>
       Drop the pending selection (back to the workspace default).`;
 
 export async function run(argv: string[]): Promise<number | void> {

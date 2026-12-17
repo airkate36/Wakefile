@@ -11,16 +11,16 @@ import {
   statSync,
   writeFileSync
 } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { AgentIdentityError } from "./errors.js";
 import { DEFINITION_HISTORY_FILENAME } from "./definition.js";
 import { parseJsonText, stripBom } from "./util/fs.js";
+import { resolveHome } from "./config.js";
 
 /**
  * Minimal path resolution shared by T3's export/import/trust.
- * Mainline (T1) will later provide the unified `config.ts` resolver; until it is
- * merged, these helpers are self-contained and only touch `AGENT_IDENTITY_HOME`.
+ * Delegates to `config.ts`'s `resolveHome` so the WAKEFILE_HOME /
+ * AGENT_IDENTITY_HOME precedence and legacy-dir fallback stay consistent.
  */
 
 export type Env = Record<string, string | undefined>;
@@ -68,7 +68,7 @@ const FIXED_FILES = [
 ];
 
 export function identityHome(env: Env = process.env): string {
-  return env.AGENT_IDENTITY_HOME || join(homedir(), ".agent-identity");
+  return resolveHome(env);
 }
 
 export function identitiesRoot(env: Env = process.env): string {

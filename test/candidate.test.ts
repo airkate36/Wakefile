@@ -597,13 +597,13 @@ test("A-8 candidates ingest reads items from a file / stdin; the envelope is val
   assert.match(stdin.stdout, /added=1/);
 });
 
-test("A-8 `agent-id candidates --help` and the top-level usage list the subcommands", async () => {
+test("A-8 `wakefile candidates --help` and the top-level usage list the subcommands", async () => {
   const out = await captureOutput(() => runCandidatesCli(["--help"]));
   assert.match(out.stdout, /candidates list <id\|path>/);
   assert.match(out.stdout, /candidates ingest <id\|path>/);
   const top = spawnSync(process.execPath, [CLI], { encoding: "utf8", timeout: 30000 });
-  assert.match(top.stdout, /agent-id candidates list <id\|path>/);
-  assert.match(top.stdout, /agent-id candidate <id\|path> <cid>|agent-id candidates show/);
+  assert.match(top.stdout, /wakefile candidates list <id\|path>/);
+  assert.match(top.stdout, /wakefile candidate <id\|path> <cid>|wakefile candidates show/);
 });
 
 test("A-8 define suggest verifies source=transcript evidence against --transcript", async (t) => {

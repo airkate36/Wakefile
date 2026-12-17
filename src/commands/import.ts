@@ -23,7 +23,7 @@ export async function run(argv: string[]): Promise<number> {
   if (positional.length !== 1) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      "用法: agent-id import <dir> [--as <id>] [--keep-uid]"
+      "用法: wakefile import <dir> [--as <id>] [--keep-uid]"
     );
   }
 

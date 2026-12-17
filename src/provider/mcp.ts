@@ -137,13 +137,13 @@ export class McpProvider implements MemoryProvider {
     if (trustState === "untrusted") {
       throw new AgentIdentityError(
         "PROVIDER_UNTRUSTED",
-        `mcp provider "${name}" is not trusted; run \`agent-id trust <id> ${name}\` first`
+        `mcp provider "${name}" is not trusted; run \`wakefile trust <id> ${name}\` first`
       );
     }
     if (trustState === "config_changed") {
       throw new AgentIdentityError(
         "PROVIDER_UNTRUSTED",
-        `mcp provider "${name}" config changed or was never confirmed (trusted_fingerprint missing or stale); run \`agent-id trust <id> ${name}\` to review and confirm the current config`
+        `mcp provider "${name}" config changed or was never confirmed (trusted_fingerprint missing or stale); run \`wakefile trust <id> ${name}\` to review and confirm the current config`
       );
     }
 

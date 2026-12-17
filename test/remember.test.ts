@@ -363,7 +363,7 @@ test("facade: selected default mcp without remember binding → clear PROVIDER_E
 });
 
 // ---------------------------------------------------------------------------
-// CLI `agent-id remember` and `--version`
+// CLI `wakefile remember` and `--version`
 // ---------------------------------------------------------------------------
 
 function runCliProcess(
@@ -533,5 +533,5 @@ test("version: --version matches package.json and VERSION, and help lists rememb
 
   const help = runCliProcess(["--help"], home);
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /agent-id remember <id\|path>/);
+  assert.match(help.stdout, /wakefile remember <id\|path>/);
 });

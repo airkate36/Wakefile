@@ -12,7 +12,7 @@ export async function run(argv: string[]): Promise<number | void> {
   if (positionals.length !== 1) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      "Usage: agent-id show <id|path>"
+      "Usage: wakefile show <id|path>"
     );
   }
   const paths = resolvePaths();

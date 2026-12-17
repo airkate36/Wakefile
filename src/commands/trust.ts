@@ -9,7 +9,7 @@ import { parseJsonText } from "../util/fs.js";
 export async function run(argv: string[]): Promise<number> {
   const positional = argv.filter((a) => !a.startsWith("--"));
   if (positional.length === 0 || positional.length > 2) {
-    throw new AgentIdentityError("INVALID_ARGS", "用法: agent-id trust <id> [provider]");
+    throw new AgentIdentityError("INVALID_ARGS", "用法: wakefile trust <id> [provider]");
   }
   const id = positional[0] as string;
   const provider = positional[1];

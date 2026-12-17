@@ -27,7 +27,7 @@ export async function run(argv: string[]): Promise<number | void> {
   if (positionals.length !== 1) {
     throw new AgentIdentityError(
       "INVALID_ARGS",
-      "Usage: agent-id init <id> [--dir <path>] [--definition <text> | --definition-file <path>]"
+      "Usage: wakefile init <id> [--dir <path>] [--definition <text> | --definition-file <path>]"
     );
   }
   const id = positionals[0]!;

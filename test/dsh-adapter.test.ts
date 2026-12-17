@@ -353,7 +353,7 @@ test("resume with a visible wake for another identity is skipped with a warning"
     }
     assert.equal(injected.length, 0);
     assert.equal(readSessionLock(stateDir, "session-resume-other"), null);
-    assert.ok(warnings.some((line) => line.startsWith("[agent-identity]")));
+    assert.ok(warnings.some((line) => line.startsWith("[wakefile]")));
     ctx.dispose();
   } finally {
     rmrf(home);
