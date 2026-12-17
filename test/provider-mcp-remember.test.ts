@@ -122,7 +122,7 @@ test("mcp remember: tools/call memory_remember receives the mapped text, and cli
   const init = JSON.parse(readLines(initPath)[0]!) as { name: string; version: string };
   assert.equal(init.name, "agent-identity");
   assert.equal(init.version, VERSION);
-  assert.equal(VERSION, "1.0.0");
+  assert.equal(VERSION, "1.1.0");
 });
 
 test("mcp remember: recall still works when a remember binding is configured (and vice versa)", async (t) => {

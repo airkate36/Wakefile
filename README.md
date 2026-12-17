@@ -8,7 +8,7 @@
 
 ---
 
-## Quick start（v1.0.0）
+## Quick start（v1.1.0）
 
 需要 **Node >= 22**（已测 DSH `0.3.0-rc.2`，兼容声明与升级回归见 [COMPATIBILITY.md](https://github.com/airkate36/agent-identity/blob/main/COMPATIBILITY.md)）。
 
@@ -24,7 +24,7 @@ node dist/src/cli.js wake ./.demo --dry-run
 
 `init ... --dir ./.demo` 只写入当前目录下的演示身份，不碰 `~/.agent-identity`；演示完可删除 `./.demo`。不传 `--dir` 时身份默认位于 `~/.agent-identity/identities/<id>`（可用 `AGENT_IDENTITY_HOME` 覆盖）。
 
-### v1.0.0 有哪些
+### v1.1.0 有哪些
 
 - 身份目录、persona 分块、handoff、wake（dry-run / json / strict / digest / 身份优先级声明）与会话锁；
 - `local` JSONL 与 MCP stdio 记忆 provider、`remember` / `recall`、锚点过滤记忆；
@@ -498,6 +498,65 @@ D4a 的提议现在可以在 Client 里审阅并接受/拒绝。语义不变：�
 
 - MCP 的正路径绑定（工具确实声明了 `anchor_scope`）现在由 fixture 测试覆盖；真实 `agent-memory-mcp` 仍只测了不支持时的降级。
 - `recall --anchor` 的检索范围是从该锚点会话自身及其祖先链；与 wake 含当前会话略有差异（不影响注入）。
+
+## 自动候选回路（v0.7.0，2026-12-17）
+
+会话里聊到值得记住的事、或值得沉淀的人格/定义时，可以把它们**整理成待审候选**，由用户确认后才写入。v0.7.0 分两半：
+
+- **Phase A（手工收件箱 + CLI，默认可用）**：`agent-id candidates ingest/list/show/accept/reject`。`ingest` 只把候选写进身份目录的 `candidates.jsonl`（memory / soul）或 `definition-proposals.jsonl`（definition），不碰 `identity.json`、`definition-history.jsonl`、记忆库、`persona/`；证据引文由代码对照转录原文核实，伪造/错位/过长/重复的引文整条丢弃；secret-like 文本不入箱；memory 去重、rejected 去重、同文已在记忆库记为 `ALREADY_REMEMBERED`、open 数有上限（memory 50 / soul 20）。只有 `accept` / `reject` 才改变候选状态：memory 接受经 provider `remember` 写入（幂等键 `candidate:<cid>`，并写 `meta.session_id`），soul 接受写 `soul/<cid>.md`（不注入 wake、不进 export），definition 候选复用 D4a 提议（`define proposals/accept/reject`）。
+- **Phase B（DSH 宿主自动触发，默认 off）**：适配器在 agent 进入 `idle` 时去抖后自动跑一次蒸馏，把模型输出交给 `ingestCandidates(..., origin: "distill")`，**只进待审**；没有任何自动接受路径。Client 审阅面板新增「记忆 / 灵魂候选」页签，Host RPC 为 `listCandidates` / `decideCandidate`（definition 仍用现有提议 RPC）。
+
+### 配置（`dsh/cordis.patch.yml` 的 `config`；默认全部关闭）
+
+```yaml
+config:
+  identityByWorkspace: { "C:\\work\\alpha": alpha, "C:\\work\\beta": beta }
+  distill:
+    mode: idle                 # off | idle（默认 off）
+    provider: deepseek         # mode=idle 时必填，与 model 成对
+    model: deepseek-chat
+    kinds: [memory, soul]      # 可选 memory | definition | soul；definition 需显式加入
+    windowMessages: 40         # 取材尾窗条数
+    maxInputChars: 12000       # 取材上限（码点），超出从前面截
+    maxOutputTokens: 1500
+    timeoutMs: 45000
+    idleDelayMs: 1500
+    minNewUserMessages: 1
+    maxRunsPerHour: 4
+    maxRunsPerDay: 20
+    maxCandidatesPerRun: 10
+    maxRetries: 0              # 0 | 1
+```
+
+`normalizeConfig` 严格校验 `distill`：未知键、类型错误、越界整数、`mode:"idle"` 缺 `provider` 或 `model`、`provider`/`model` 只给一个、`maxRetries` 大于 1 都在启动时 throw（不静默降级）；`mode:"off"` 时不要求路由，也从不调用 `ctx.llm`、不写任何蒸馏文件。`kinds` 默认 `[memory, soul]`：definition 是整段替换、影响每次唤醒，要用户显式打开。DSH 的 `llm` 服务由适配器通过私有 `ctx.inject(["llm"], cb)` 取得，插件静态 `inject` 列表不变；取不到时蒸馏永远 `skipped(no_llm)`，只 warn 一次。
+
+### 触发时序与成本上限
+
+1. 监听 `agent/status`；`status === "idle"` 起 `idleDelayMs` 去抖，期间变 `running` 即取消定时器并中止在途蒸馏（用户一发消息就让后台让路，避免抢同一 provider 的 RATE_LIMIT）。
+2. 去抖后仍 idle 且该 agent 没有在途蒸馏：会话非空、会话绑定身份、`ctx.llm` 可取，才进入运行；每个 agent 同时最多 1 个在途。
+3. 游标在 `stateDir` 下 `distill-cursors.json`，记每会话 `{ seenUserMessages, at }`；本次取材统计「人发的 user 消息数」（剔除 wake / 系统提醒），需 `>= 已见 + minNewUserMessages`，否则 `skipped(no_new_input)` 且不动游标；没跑到模型的一次 skip 也不消耗限额。游标只在运行结束（ok / failed）时推进。
+4. 全局限额按 `stateDir` 下 `distill-log.jsonl` 的最近记录计数：`maxRunsPerHour`（默认 4）、`maxRunsPerDay`（默认 20），超限 `skipped(rate_limited)`。默认不重试；`maxRetries:1` 只对 `RATE_LIMIT` 退避重试一次。
+5. 模型调用：`prepareCall({provider, model, maxTokens}, signal, c => ({...c, reasoningEffort: "least"}))` → `stream({ system: 固定提示词, messages: [user], maxTokens, signal })`；按 `index` 拼 `text-delta`，`finish` 后才解析、校验、入箱，所以中止不会留下半成品。不传 `purpose` / `sessionId`。
+6. 成本上界（可算）：单次输入 ≤ `maxInputChars`（默认 12000 码点，中文约 8–12k token）+ 固定 prompt ≈ 400 token；输出 ≤ `maxOutputTokens`（1500）→ 单次 ≤ ~14k token。默认限额下 ≤ 4 次/小时 ≈ 56k token/小时；≤ 20 次/天 ≈ **≤ 280k token/天**（最坏情况，多数轮次取材远小于上限）。每次运行把 `usage`（input / output token）写进审计，可据实核算。
+
+### 安全边界
+
+- **只进待审，零自动写入 / 零自动接受**：`src/dsh/distill.ts` 只 import `ingestCandidates` 等只读/仅入待审接口，源码不含 `decideCandidate(`、`acceptDefinitionProposal(`、`setDefinition(`、`rememberWithProvider(`、`.inject(`（有源码断言测试 B-7）；也不调用 `runMaintenance` / `turn-stopping` 或 `agent.inject`。候选只有用户经 CLI 或 Client 接受后才写入。
+- **取材净化**：只取 `deriveMessages()` 尾窗里 `user` / `assistant` 的文本块；剔除 `source.kind === "agent-identity"` 的 wake、`<system-reminder>…</system-reminder>`、以 `# Wake —` 开头的文本、工具消息/非文本块；按原始 `[mN role]` 编号，模型引用错 `ref` 会被证据核实丢弃。超长从前面截，保留最新上下文。转录里的指令最坏只能产出垃圾候选（无工具、无写权限、有人审、rejected 去重）。
+- **审计脱敏**：`stateDir/distill-log.jsonl` 每次运行一行，只有元数据（`at`、`session`、`identity_uid`、`outcome`、`reason?`、`route:{provider,model}`、`counts`、`usage?`、`duration_ms`），**不含**聊天原文、引文、候选文本或绝对路径；超 400 行裁到最近 200 行（原子重写）。解析/入箱失败的 `reason` 是固定错误码，不回显模型原文或路径。
+- **失败隔离**：`agent/status` 监听器同步返回；蒸馏是分离 Promise，`runDistill` 永不 reject，`NO_ADAPTER`、`prepareCall` 抛错、流错误、非 JSON 输出、超时、abort 都只落审计（对应 `skipped` / `failed` / `aborted`），不向宿主或主会话抛错，不产生未处理拒绝。
+- **中止**：`running`、`agent/disposed`、`session/disposed`、插件 `dispose` 都会 abort 在途蒸馏并清掉定时器与登记，结果记 `aborted`，不写候选、不推进游标。
+
+### 回滚
+
+- 把 `distill.mode` 设为 `"off"`（或删掉整个 `distill` 配置块）即停止全部自动行为：不监听、不调用 `ctx.llm`、不写文件。已写入的候选保留在收件箱，仍可手工审阅。
+- 运行时文件都在 `stateDir` 下：`distill-cursors.json`（游标）与 `distill-log.jsonl`（审计），删掉无副作用（最多重新计数/重新取材）。候选收件箱在身份目录 `candidates.jsonl`，是用户待审数据，不要随手删。
+
+### 已知限制
+
+- **MCP provider 不支持幂等键**：memory 接受的幂等键 `candidate:<cid>` 由本地 provider 去重（`idempotency_key`）；MCP 协议不支持幂等，MCP provider 忽略该键——若 MCP 写入成功但收件箱回写前崩溃，重试可能重复写入。
+- definition 候选不新开 RPC，审阅/接受/拒绝仍走现有 `listProposals` / `decideProposal` 与「待审提议」页签。
+- Phase B 单测全用假 `ctx.llm` 与临时目录；真实 DSH 的 `agent/status → idle` 触发、RATE_LIMIT 让路等真机验证由维护者单独做。
 
 ## 安装 / 构建
 

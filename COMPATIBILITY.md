@@ -2,7 +2,7 @@
 
 agent-identity 依赖 DSH 的宿主接口（bundle patch、client slot、Host RPC、`agent/created`、`agent/pre-step`、sessionQuery 等）。DSH 更新频繁，本文件按「只记实测组合、未测不沿用旧结论」维护。
 
-## 当前兼容声明（v1.0.0）
+## 当前兼容声明（v1.1.0）
 
 | 项 | 实测 / 声明 |
 |---|---|
@@ -20,6 +20,7 @@ agent-identity 依赖 DSH 的宿主接口（bundle patch、client slot、Host RP
 | v0.4.3 | 0.3.0-rc.2 | 24.x | 422 / 418 / 4 / 0（tag 重打后记录） | 2026-12-17 02:27 完全重启后通过（新会话即时候选/入口、5s+ 无新 crash） | 5 条 S3 记 backlog（删除保护依赖 stateDir 完整、rmSync 非原子、gist reason 透传、anchorDetail 双读无缓存、归档后行标题暂回落） |
 | v0.6.1 | 0.3.0-rc.2 | 24.x | —（以各提交记录为准） | 沿用 0.3.0-rc.2 真机环境；无独立升级记录 | — |
 | **v1.0.0** | **0.3.0-rc.2（声明/历史实测）** | **24.22.1（本次实测）** | **571 / 567 / 4 / 0（本次实测）** | 干净目录 + pack 冒烟通过；DSH 真机 4 项冒烟待发布后补记 | 无新增已知差异 |
+| v1.1.0 | 0.3.0-rc.2（声明/历史实测） | 24.22.1 | 612 / 608 / 4 / 0（本次实测） | DSH Phase B 真机 R-1~R-7 待验 | Phase B 需 `distill.mode: idle` 才启用，默认 off |
 
 > 表中「—」表示该次发布准备未重新量测，不沿用旧数字。4 条 skip 为 Windows 符号链接权限受限的既有用例，非新增跳过。
 

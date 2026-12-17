@@ -2,5 +2,18 @@
   "meta": {
     "title": "Agent identity",
     "description": "Injects a portable agent identity wake into each new DSH session."
+  },
+  "candidate": {
+    "tab": "Memory / Soul candidates",
+    "empty": "No pending candidates",
+    "loading": "Loading pending candidates…",
+    "accept": "Accept",
+    "reject": "Reject",
+    "noProvider": "No provider configured",
+    "verifiedTranscript": "Verified · transcript",
+    "verifiedMemory": "Verified · memory store",
+    "unverified": "Unverified",
+    "confirmAccept": "Confirm accept",
+    "confirmReject": "Confirm reject"
   }
 }

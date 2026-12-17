@@ -187,6 +187,10 @@
           if (code === 'IDENTITY_MISSING') return '这个身份已不存在'
           if (code === 'DEFINITION_PROPOSAL_NOT_FOUND') return '提议不存在'
           if (code === 'DEFINITION_PROPOSAL_INVALID') return '提议状态不可操作'
+          if (code === 'CANDIDATE_NOT_FOUND') return '候选不存在'
+          if (code === 'CANDIDATE_ALREADY_DECIDED') return '候选已处理'
+          if (code === 'CANDIDATE_INVALID' || code === 'CANDIDATE_APPLY_CONFLICT') return '候选状态不可操作'
+          if (code === 'PROVIDER_ERROR' || code === 'PROVIDER_TIMEOUT' || code === 'PROVIDER_DEFAULT_MISSING' || code === 'PROVIDER_UNTRUSTED') return '记忆写入失败'
           if (code === 'INVALID_ARGS') return '请求未通过校验'
           return '身份不可用'
         }
@@ -214,6 +218,11 @@
           if (code === 'IDENTITY_MISSING') return '该身份已被删除，无法保存定义；请关闭后重新打开。'
           if (code === 'DEFINITION_PROPOSAL_NOT_FOUND') return '这条提议已不存在，请返回列表刷新。'
           if (code === 'DEFINITION_PROPOSAL_INVALID') return err && err.message ? String(err.message) : '这条提议已被处理，无法重复操作。'
+          if (code === 'CANDIDATE_NOT_FOUND') return '这条候选已不存在，请返回列表刷新。'
+          if (code === 'CANDIDATE_ALREADY_DECIDED') return '这条候选已被处理，请返回列表刷新。'
+          if (code === 'CANDIDATE_INVALID' || code === 'CANDIDATE_APPLY_CONFLICT' || code === 'PROVIDER_ERROR' || code === 'PROVIDER_TIMEOUT' || code === 'PROVIDER_DEFAULT_MISSING' || code === 'PROVIDER_UNTRUSTED') {
+            return err && err.message ? String(err.message) : '这条候选暂时无法处理，请稍后重试。'
+          }
           if (code === 'DEFINITION_INVALID' || code === 'DEFINITION_OVER_BUDGET' || code === 'SCHEMA_INVALID') return err && err.message ? String(err.message) : '定义内容不合法，请检查后重试。'
           if (code === 'INVALID_ARGS') return err && err.message ? String(err.message) : '请求参数不合法，请检查后重试。'
           if (field === 'workspace') return '本工作区默认身份不可用，请改选其他身份或点「不启用」。'
@@ -775,6 +784,22 @@
           '.ai-idp-prop-text{margin:0;max-height:200px;overflow:auto;padding:7px 9px;border:1px solid rgba(157,181,205,.14);border-radius:7px;background:#0c151e;color:#e8eff6;font:inherit;font-size:10.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word}',
           '.ai-idp-prop-section{margin-top:10px;font-size:10.5px;color:#a9b8c6;line-height:1.55;word-break:break-word}.ai-idp-prop-section ul{margin:4px 0 0;padding-left:16px}',
           '.ai-idp-prop-ok{color:#8fe3a4}.ai-idp-prop-warn{color:#f0c987}',
+          '.ai-idp-prop-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:11px}',
+          '.ai-idp-prop-tabs .ai-idp-prop-open{margin-top:0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+          '.ai-idp-review-tabs{display:flex;gap:6px;margin:0 0 8px}',
+          '.ai-idp-review-tab{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:7px;border:1px solid rgba(157,181,205,.14);color:#8fa1b3;font:inherit;font-size:10.5px;background:transparent}',
+          '.ai-idp-review-tab.is-active{border-color:rgba(126,166,229,.45);background:rgba(100,149,237,.12);color:#dbe5ee}',
+          '.ai-idp-tab-count{display:inline-block;min-width:14px;padding:0 4px;border-radius:7px;background:rgba(131,173,233,.25);color:#bcd3f2;font-size:9px;line-height:14px;text-align:center}',
+          '.ai-idp-cand-list{display:flex;flex-direction:column;gap:8px;margin:8px 0 0;padding:0 8px;list-style:none}',
+          '.ai-idp-cand-row{padding:9px 10px;border:1px solid rgba(157,181,205,.14);border-radius:8px;background:rgba(145,174,205,.03);color:#c9d6e2;font-size:11px}',
+          '.ai-idp-cand-head{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}',
+          '.ai-idp-cand-kind{display:inline-block;padding:0 6px;border-radius:6px;font-size:9.5px;font-weight:600;line-height:16px}',
+          '.ai-idp-cand-kind-memory{background:rgba(131,173,233,.18);color:#a9c8f0}',
+          '.ai-idp-cand-kind-soul{background:rgba(214,168,240,.18);color:#d9b6ee}',
+          '.ai-idp-cand-text{margin-top:4px;color:#e2ebf3;font-size:11px;line-height:1.55;white-space:pre-wrap;word-break:break-word}',
+          '.ai-idp-cand-ev{margin:6px 0 0;padding-left:16px;color:#a9b8c6;font-size:10.5px;line-height:1.55;word-break:break-word}',
+          '.ai-idp-cand-row .ai-idp-actions{margin-top:8px;justify-content:flex-start}',
+          '.ai-idp-cand-row .ai-idp-confirm{margin:8px 0 0}',
           '@media (prefers-reduced-motion: reduce){.ai-idp-pop{animation:none}.ai-idp-chip,.ai-idp-item{transition:none}}',
         ].join('\n')
 
@@ -809,6 +834,41 @@
         // RPC
         // ------------------------------------------------------------------
         var EMPTY_PROP = { id: null, listStatus: 'idle', openCount: null, list: [], listError: null, detail: null, detailStatus: 'idle', detailError: null, note: '', confirming: null, busy: false, decideError: null, notice: '' }
+        // v0.7.0: 记忆 / 灵魂候选 review state. Mirrors the locale `candidate`
+        // subtree so the i18n keys shipped in dsh/locale stay real (the DSH
+        // client bundle has no locale loader, so zh strings live here too).
+        var CANDIDATE_TEXT = {
+          tab: '记忆 / 灵魂候选',
+          empty: '暂无待审候选',
+          loading: '正在读取待审候选…',
+          accept: '接受',
+          reject: '拒绝',
+          noProvider: '未配置 provider',
+          verifiedTranscript: '已核对·会话原文',
+          verifiedMemory: '已核对·记忆库',
+          unverified: '未核实',
+          confirmAccept: '确认接受',
+          confirmReject: '确认拒绝',
+        }
+        var EMPTY_CAND = { id: null, status: 'idle', openCount: null, list: [], error: null, memoryProviderAvailable: true, confirming: null, busy: false, decideError: null, notice: '' }
+
+        function evidenceLabel(ev) {
+          if (!ev || ev.verified !== true) return CANDIDATE_TEXT.unverified
+          return ev.source === 'transcript' ? CANDIDATE_TEXT.verifiedTranscript : CANDIDATE_TEXT.verifiedMemory
+        }
+
+        function candidateKindLabel(kind) {
+          if (kind === 'memory') return '记忆'
+          if (kind === 'soul') return '灵魂'
+          return kind ? String(kind) : '未知'
+        }
+
+        function candidateErrorDetail(err) {
+          if (err && err.code === 'SESSION_IDENTITY_LOCKED' && err.message && /候选|不一致/.test(String(err.message))) {
+            return String(err.message)
+          }
+          return errorDetail(err)
+        }
 
         function proposalTime(at) {
           return typeof at === 'string' ? at.replace('T', ' ').slice(0, 16) : ''
@@ -905,6 +965,10 @@
           var propState = useState(EMPTY_PROP)
           var prop = propState[0]
           var setProp = propState[1]
+          // v0.7.0: memory / soul candidates for the identity open in the editor.
+          var candState = useState(EMPTY_CAND)
+          var cand = candState[0]
+          var setCand = candState[1]
           // P4-D3.2: persona pack manager (list + form) state.
           var packMgrState = useState({ status: 'idle', list: null, error: null, notice: '', confirming: null })
           var packMgr = packMgrState[0]
@@ -1281,6 +1345,8 @@
               backToProposalList()
             } else if (ui.view === 'proposals') {
               backToEditFromProposals()
+            } else if (ui.view === 'candidates') {
+              backToEditFromCandidates()
             } else if (ui.view === 'packform') {
               if (packForm.busy) return
               setUi(function (u) { return Object.assign({}, u, { view: 'packs' }) })
@@ -1450,6 +1516,8 @@
             setUi(function (u) { return Object.assign({}, u, { view: 'edit', formErr: null, saveError: null, busy: null, savedNotice: '', notice: '' }) })
             setProp(Object.assign({}, EMPTY_PROP, { id: it.id }))
             loadProposals(it.id, true)
+            setCand(Object.assign({}, EMPTY_CAND, { id: it.id }))
+            loadCandidates(it.id, true)
           }
 
           // D4b: proposal list. quiet=true (opening the editor) never shows an
@@ -1575,6 +1643,91 @@
 
           function backToMainFromEdit() {
             setUi(function (u) { return Object.assign({}, u, { view: 'main', formErr: null, saveError: null, busy: null }) })
+          }
+
+          // ----------------------------------------------------------------
+          // v0.7.0: 记忆 / 灵魂候选 (read-only list; decide is the only write
+          // path and requires an explicit second click).
+          // ----------------------------------------------------------------
+          // quiet=true (opening the editor) never shows an error: the badge
+          // simply stays absent when the Host cannot list.
+          function loadCandidates(identityId, quiet) {
+            if (!sessionId || !identityId) return
+            if (!quiet) setCand(function (c) { return c.id === identityId ? Object.assign({}, c, { status: 'loading', error: null }) : c })
+            rpcCall(rpc, 'listCandidates', { sessionId: sessionId }).then(function (res) {
+              if (!mountedRef.current) return
+              setCand(function (c) {
+                if (c.id !== identityId) return c
+                if (res && res.ok && res.value) {
+                  if (res.value.identityId !== identityId) {
+                    return Object.assign({}, c, { status: 'error', openCount: null, list: [], error: { code: 'SESSION_IDENTITY_LOCKED', message: '当前会话未绑定该身份，无法审阅候选。', details: { field: 'identityId' } } })
+                  }
+                  var list = Array.isArray(res.value.candidates) ? res.value.candidates : []
+                  return Object.assign({}, c, {
+                    status: 'ready',
+                    list: list,
+                    openCount: typeof res.value.openCount === 'number' ? res.value.openCount : list.length,
+                    memoryProviderAvailable: res.value.memoryProviderAvailable !== false,
+                    error: null,
+                  })
+                }
+                if (res && res.aborted) return c
+                return quiet ? Object.assign({}, c, { status: 'idle' }) : Object.assign({}, c, { status: 'error', error: (res && res.error) || null })
+              })
+            })
+          }
+
+          function openCandidates() {
+            if (ui.busy || sending || !edit.id) return
+            setCand(function (c) { return Object.assign({}, c, { confirming: null, decideError: null, notice: '' }) })
+            setUi(function (u) { return Object.assign({}, u, { view: 'candidates', formErr: null, saveError: null, busy: null }) })
+            loadCandidates(edit.id, false)
+          }
+
+          function backToEditFromCandidates() {
+            if (cand.busy) return
+            setUi(function (u) { return Object.assign({}, u, { view: 'edit', formErr: null, saveError: null, busy: null }) })
+          }
+
+          function armCandidateDecision(candidateId, action) {
+            if (cand.busy || cand.confirming) return
+            setCand(function (c) { return Object.assign({}, c, { confirming: { candidateId: candidateId, action: action }, decideError: null }) })
+          }
+
+          function disarmCandidateDecision() {
+            if (cand.busy) return
+            setCand(function (c) { return Object.assign({}, c, { confirming: null, decideError: null }) })
+          }
+
+          function confirmCandidateDecision() {
+            var c0 = cand.confirming
+            if (!c0 || cand.busy || sending || !sessionId || !edit.id) return
+            var cid = edit.id
+            var name = edit.name
+            var payload = { sessionId: sessionId, identityId: cid, candidateId: c0.candidateId, action: c0.action }
+            setCand(function (c) { return Object.assign({}, c, { busy: true, decideError: null }) })
+            rpcCall(rpc, 'decideCandidate', payload).then(function (res) {
+              if (!mountedRef.current) return
+              if (res && res.ok) {
+                var v = res.value || {}
+                var notice
+                if (c0.action === 'accept') {
+                  notice = '已接受候选并写入「' + name + '」'
+                  if (typeof v.warning === 'string' && v.warning) notice += '。' + v.warning
+                } else {
+                  notice = '已拒绝该候选，未写入任何内容'
+                }
+                setCand(function (c) { return c.id === cid ? Object.assign({}, c, { busy: false, confirming: null, decideError: null, notice: notice }) : c })
+                loadCandidates(cid, false)
+              } else if (res && !res.aborted) {
+                setCand(function (c) { return c.id === cid ? Object.assign({}, c, { busy: false, confirming: null, decideError: res.error || null }) : c })
+                // The candidate was decided elsewhere or is gone: re-read the list
+                // so the rows reflect Host truth.
+                loadCandidates(cid, false)
+              } else {
+                setCand(function (c) { return Object.assign({}, c, { busy: false }) })
+              }
+            })
           }
 
           // v0.4.4: from the edit view, ask the Host what would block deletion,
@@ -2867,6 +3020,9 @@
                   h('div', { className: 'ai-idp-subtitle' }, edit.name + ' · 当前 v' + edit.version)
                 )
               )
+              var editPropOpen = prop.id === edit.id && typeof prop.openCount === 'number' ? prop.openCount : 0
+              var editCandOpen = cand.id === edit.id && typeof cand.openCount === 'number' ? cand.openCount : 0
+              var editTotalOpen = editPropOpen + editCandOpen
               body = h(
                 'form',
                 { className: 'ai-idp-form', onSubmit: submitDefinition, noValidate: true },
@@ -2888,18 +3044,35 @@
                   h('span', { className: 'ai-idp-hint' }, '保存会新增定义版本（作者：用户）；若别处已改动需重新打开表单')
                 ),
                 h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'ai-idp-btn ai-idp-prop-open',
-                    'data-action': 'proposals-open',
-                    disabled: ui.busy !== null || sending,
-                    onClick: openProposals,
-                  },
-                  h('span', {}, '待审提议'),
-                  prop.id === edit.id && typeof prop.openCount === 'number' && prop.openCount > 0
-                    ? h('span', { className: 'ai-idp-prop-badge', 'aria-label': prop.openCount + ' 条待审' }, String(prop.openCount))
-                    : null
+                  'div',
+                  { className: 'ai-idp-prop-tabs', role: 'tablist', 'aria-label': '待审内容' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      role: 'tab',
+                      className: 'ai-idp-btn ai-idp-prop-open',
+                      'data-action': 'proposals-open',
+                      disabled: ui.busy !== null || sending,
+                      onClick: openProposals,
+                    },
+                    h('span', {}, '待审提议'),
+                    editTotalOpen > 0
+                      ? h('span', { className: 'ai-idp-prop-badge', 'aria-label': editTotalOpen + ' 条待审' }, String(editTotalOpen))
+                      : null
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      role: 'tab',
+                      className: 'ai-idp-btn ai-idp-prop-open',
+                      'data-action': 'candidates-open',
+                      disabled: ui.busy !== null || sending,
+                      onClick: openCandidates,
+                    },
+                    h('span', {}, CANDIDATE_TEXT.tab)
+                  )
                 ),
                 ui.formErr
                   ? h('div', { className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(ui.formErr))
@@ -2958,6 +3131,14 @@
                 )
               )
               var propBodyEls = []
+              propBodyEls.push(
+                h(
+                  'div',
+                  { key: 'tabs', className: 'ai-idp-review-tabs', role: 'tablist', 'aria-label': '待审内容' },
+                  h('button', { type: 'button', role: 'tab', 'aria-selected': 'true', className: 'ai-idp-review-tab is-active', 'data-action': 'proposals-tab' }, '待审提议'),
+                  h('button', { type: 'button', role: 'tab', 'aria-selected': 'false', className: 'ai-idp-review-tab', 'data-action': 'candidates-tab', disabled: prop.busy, onClick: openCandidates }, CANDIDATE_TEXT.tab)
+                )
+              )
               if (prop.notice) propBodyEls.push(h('div', { key: 'notice', className: 'ai-idp-note-ok', role: 'status', 'aria-live': 'polite' }, prop.notice))
               if (prop.listStatus === 'loading' && !prop.list.length) {
                 propBodyEls.push(h('div', { key: 'loading', className: 'ai-idp-loading', role: 'status' }, '正在读取待审提议…'))
@@ -3039,7 +3220,7 @@
                             return h(
                               'li',
                               { key: i },
-                              h('span', { className: ev.verified ? 'ai-idp-prop-ok' : 'ai-idp-prop-warn' }, ev.verified ? '已核实' : '未核实'),
+                              h('span', { className: ev.verified === true ? 'ai-idp-prop-ok' : 'ai-idp-prop-warn' }, evidenceLabel(ev)),
                               '：' + (ev.quote || '') + (ev.ref ? '（' + ev.ref + '）' : '')
                             )
                           })
@@ -3095,6 +3276,100 @@
               }
               body = h('div', { className: 'ai-idp-form' }, pdEls)
               footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '接受会新增一个定义版本；取消或返回不会写入任何内容。'))
+            } else if (ui.view === 'candidates') {
+              var cvList = Array.isArray(cand.list) ? cand.list : []
+              header = h(
+                'header',
+                { className: 'ai-idp-header' },
+                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回编辑身份定义', disabled: cand.busy, onClick: backToEditFromCandidates }, h(Icon, { name: 'back', size: 14 })),
+                h(
+                  'div',
+                  { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, CANDIDATE_TEXT.tab),
+                  h('div', { className: 'ai-idp-subtitle' }, edit.name + ' · 当前 v' + edit.version)
+                )
+              )
+              var cvEls = []
+              cvEls.push(
+                h(
+                  'div',
+                  { key: 'tabs', className: 'ai-idp-review-tabs', role: 'tablist', 'aria-label': '待审内容' },
+                  h('button', { type: 'button', role: 'tab', 'aria-selected': 'false', className: 'ai-idp-review-tab', 'data-action': 'proposals-tab', disabled: cand.busy, onClick: openProposals }, '待审提议'),
+                  h('button', { type: 'button', role: 'tab', 'aria-selected': 'true', className: 'ai-idp-review-tab is-active', 'data-action': 'candidates-tab' }, CANDIDATE_TEXT.tab)
+                )
+              )
+              if (cand.notice) cvEls.push(h('div', { key: 'notice', className: 'ai-idp-note-ok', role: 'status', 'aria-live': 'polite' }, cand.notice))
+              if (cand.status === 'loading' && !cvList.length) {
+                cvEls.push(h('div', { key: 'loading', className: 'ai-idp-loading', role: 'status' }, CANDIDATE_TEXT.loading))
+              } else if (cand.status === 'error') {
+                cvEls.push(h('div', { key: 'err', className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, candidateErrorDetail(cand.error)))
+              } else if (!cvList.length) {
+                cvEls.push(h('div', { key: 'empty', className: 'ai-idp-loading', 'data-state': 'candidates-empty' }, CANDIDATE_TEXT.empty))
+              } else {
+                cvEls.push(
+                  h(
+                    'ul',
+                    { key: 'list', className: 'ai-idp-cand-list' },
+                    cvList.map(function (cd) {
+                      var cvIsMemory = cd.kind === 'memory'
+                      var cvIsSoul = cd.kind === 'soul'
+                      var cvKindClass = cvIsMemory ? 'memory' : cvIsSoul ? 'soul' : 'other'
+                      var cvProviderBlocked = cvIsMemory && cand.memoryProviderAvailable === false
+                      var cvConfirming = cand.confirming && cand.confirming.candidateId === cd.id ? cand.confirming.action : null
+                      var cvEvs = Array.isArray(cd.evidence) ? cd.evidence : []
+                      var cvRow = []
+                      cvRow.push(
+                        h(
+                          'div',
+                          { key: 'head', className: 'ai-idp-cand-head' },
+                          h('span', { className: 'ai-idp-cand-kind ai-idp-cand-kind-' + cvKindClass, 'data-kind': cd.kind }, candidateKindLabel(cd.kind)),
+                          h('span', { className: 'ai-idp-prop-meta' }, proposalTime(cd.at) + (cd.author ? ' · 提议者：' + cd.author : ''))
+                        )
+                      )
+                      cvRow.push(h('div', { key: 'text', className: 'ai-idp-cand-text', 'data-section': 'candidate-text' }, cd.text || ''))
+                      if (cd.reason) cvRow.push(h('div', { key: 'reason', className: 'ai-idp-prop-reason', 'data-section': 'candidate-reason' }, '理由：' + cd.reason))
+                      if (cvEvs.length) {
+                        cvRow.push(
+                          h(
+                            'ul',
+                            { key: 'ev', className: 'ai-idp-cand-ev', 'data-section': 'candidate-evidence' },
+                            cvEvs.map(function (ev, i) {
+                              return h('li', { key: i }, h('span', { className: ev && ev.verified === true ? 'ai-idp-prop-ok' : 'ai-idp-prop-warn' }, evidenceLabel(ev)), '：' + ((ev && ev.quote) || '') + (ev && ev.ref ? '（' + ev.ref + '）' : ''))
+                            })
+                          )
+                        )
+                      }
+                      if (cvConfirming) {
+                        cvRow.push(
+                          h(
+                            'div',
+                            { key: 'confirm', className: 'ai-idp-confirm', role: 'alertdialog', 'data-confirm': cvConfirming, 'data-candidate-confirm': cd.id },
+                            h('div', { className: 'ai-idp-confirm-text' }, cvConfirming === 'accept' ? '确认接受？将把这条' + (cvIsSoul ? '灵魂' : '记忆') + '候选写入「' + edit.name + '」。' + (cvProviderBlocked ? '未配置 provider，无法写入记忆。' : '该操作只在确认后发生。') : '确认拒绝？该候选将标记为已拒绝，不会写入任何内容。'),
+                            h(
+                              'div',
+                              { className: 'ai-idp-trail' },
+                              h('button', { type: 'button', className: 'ai-idp-btn', 'data-action': 'candidate-confirm-cancel', disabled: cand.busy, onClick: disarmCandidateDecision }, '取消'),
+                              h('button', { type: 'button', className: 'ai-idp-btn ai-idp-btn-primary', 'data-action': 'candidate-confirm-yes', disabled: cand.busy || sending, onClick: confirmCandidateDecision }, cand.busy ? '处理中…' : cvConfirming === 'accept' ? CANDIDATE_TEXT.confirmAccept : CANDIDATE_TEXT.confirmReject)
+                            )
+                          )
+                        )
+                      }
+                      cvRow.push(
+                        h(
+                          'div',
+                          { key: 'actions', className: 'ai-idp-actions' },
+                          h('button', { type: 'button', className: 'ai-idp-btn', 'data-action': 'candidate-reject', 'data-candidate': cd.id, disabled: cand.busy || sending || !!cand.confirming, onClick: function () { armCandidateDecision(cd.id, 'reject') } }, CANDIDATE_TEXT.reject),
+                          h('button', { type: 'button', className: 'ai-idp-btn ai-idp-btn-primary', 'data-action': 'candidate-accept', 'data-candidate': cd.id, disabled: cand.busy || sending || !!cand.confirming || cvProviderBlocked, title: cvProviderBlocked ? CANDIDATE_TEXT.noProvider : undefined, onClick: function () { armCandidateDecision(cd.id, 'accept') } }, cvProviderBlocked ? CANDIDATE_TEXT.noProvider : CANDIDATE_TEXT.accept)
+                        )
+                      )
+                      return h('li', { key: cd.id, className: 'ai-idp-cand-row', 'data-candidate-row': cd.id, 'data-kind': cd.kind }, cvRow)
+                    })
+                  )
+                )
+              }
+              if (cand.decideError) cvEls.push(h('div', { key: 'decide-err', className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, candidateErrorDetail(cand.decideError)))
+              body = h('div', { className: 'ai-idp-form' }, cvEls)
+              footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '候选只有在你接受后才会写入；拒绝不会改动身份定义或记忆库。'))
             } else if (ui.view === 'deleteIdentity') {
               var delPreview = deleteUi.preview
               var delReasons = delPreview && Array.isArray(delPreview.reasons) ? delPreview.reasons : []
@@ -3586,6 +3861,10 @@
             deriveChip: deriveChip,
               errorTitle: errorTitle,
               errorDetail: errorDetail,
+              candidateText: CANDIDATE_TEXT,
+              evidenceLabel: evidenceLabel,
+              candidateKindLabel: candidateKindLabel,
+              candidateErrorDetail: candidateErrorDetail,
               formatTime: formatTime,
               firstChar: firstChar,
               computePos: computePos,

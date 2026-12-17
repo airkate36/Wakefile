@@ -2,6 +2,15 @@
 
 本文件只记录对外可感知的能力变化；完整历史见 git log 与各版本 tag。
 
+## v1.1.0（2026-12-17）
+
+自动候选回路补全（Phase B）。新增默认关闭的 DSH 空闲蒸馏：会话空闲后经用户配置的 `ctx.llm` 路由从可见对话提炼 memory / definition / soul 候选，逐字核对引文后只写入待审收件箱；`running` 即中止、限额/游标/审计日志、RPC 与 Client「记忆 / 灵魂候选」审阅页签齐全。不会自动接受或自动改记忆、人格、定义。
+
+- 新增 `src/dsh/distill.ts`、RPC `listCandidates` / `decideCandidate`、Client 审阅页签与 locale 键。
+- 配置 `distill.mode: "idle"` + 成对 `provider/model` 才启用；默认 `off`。
+- `npm test` 612 tests = 608 pass / 4 skip / 0 fail。
+- DSH 真机 R-1~R-7 尚未补验（需完全重启配置好 distill 的 profile）。
+
 ## v1.0.0（2026-12-17）
 
 首个正式版。把 v0.1 到 v0.6 的能力收束为一个可推送、可打包、可安装的发布线：**代码不替用户做身份决定，所有身份写入都必须经人显式确认**。

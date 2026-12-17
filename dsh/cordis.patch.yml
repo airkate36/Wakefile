@@ -3,3 +3,24 @@
     - id: agent-identity
       name: agent-identity
       config: {}
+      # v0.7.0 自动候选回路（默认关闭）：取消注释并补上 provider / model 才会启用。
+      # 详见 README「自动候选回路（v0.7.0）」。
+      # config:
+      #   identityByWorkspace:
+      #     "C:\\work\\alpha": alpha
+      #     "C:\\work\\beta": beta
+      #   distill:
+      #     mode: idle              # off | idle（默认 off）
+      #     provider: deepseek      # mode=idle 时必填，与 model 成对
+      #     model: deepseek-chat
+      #     kinds: [memory, soul]   # 可选 memory | definition | soul；definition 需显式加入
+      #     windowMessages: 40
+      #     maxInputChars: 12000
+      #     maxOutputTokens: 1500
+      #     timeoutMs: 45000
+      #     idleDelayMs: 1500
+      #     minNewUserMessages: 1
+      #     maxRunsPerHour: 4
+      #     maxRunsPerDay: 20
+      #     maxCandidatesPerRun: 10
+      #     maxRetries: 0           # 0 | 1

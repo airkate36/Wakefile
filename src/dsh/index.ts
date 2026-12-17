@@ -26,6 +26,14 @@ import { recallForWake } from "../provider/index.js";
 import type { WakeResult } from "../types.js";
 import { IdentityRpcService, mountIdentityRpc } from "./identity-rpc.js";
 import { HostSessionsAdapter, type HostSessionServices } from "./host-sessions.js";
+import {
+  DEFAULT_DISTILL_CONFIG,
+  normalizeDistillConfig,
+  runDistill,
+  type DistillConfig,
+  type DistillLlmLike,
+  type RunDistillResult,
+} from "./distill.js";
 
 /**
  * DSH host adapter (v0.2.0).
@@ -72,6 +80,14 @@ export interface AgentIdentityPluginConfig {
    * (rollback switch).
    */
   newSessionSelector?: boolean;
+  /**
+   * Automatic candidate distillation (v0.7.0). Default `mode: "off"`: no LLM
+   * call, no file write. With `mode: "idle"` the adapter listens to
+   * `agent/status` and after a session goes idle asks `ctx.llm` (through a
+   * private `ctx.inject(["llm"], ...)`) for candidates; candidates only enter
+   * the review inbox and are never accepted or written automatically.
+   */
+  distill?: DistillConfig;
 }
 
 export interface HostContextLike {
@@ -87,6 +103,12 @@ export interface HostContextLike {
    * services keeps its wake/adapter behavior unchanged.
    */
   inject?(services: string[], callback: (sub: any) => unknown): unknown;
+  /**
+   * DSH LLM runtime (`ctx.llm`), only consulted when `distill.mode === "idle"`.
+   * Reached through a private `ctx.inject(["llm"], ...)` so the static `inject`
+   * list stays unchanged for hosts without the `llm` service.
+   */
+  llm?: unknown;
   /** DSH agent registry (`ctx.agents.get(sessionId)`); optional in tests. */
   agents?: { get(id: string): unknown };
   /** v0.4.2: optional Host services for the "接续旧对话" list (all tolerated missing). */
@@ -186,6 +208,7 @@ const CONFIG_KEYS = new Set([
   "stateDir",
   "identityByWorkspace",
   "newSessionSelector",
+  "distill",
 ]);
 
 function errorMessage(error: unknown): string {
@@ -209,6 +232,10 @@ function normalizeConfig(raw: unknown): AgentIdentityPluginConfig {
         throw new Error("agent-identity config.newSessionSelector must be a boolean.");
       }
       out.newSessionSelector = value;
+      continue;
+    }
+    if (key === "distill") {
+      out.distill = normalizeDistillConfig(value);
       continue;
     }
     if (key === "identityByWorkspace") {
@@ -581,6 +608,8 @@ interface LiveAgentEntry {
   effectiveConfig: AgentIdentityPluginConfig;
   identityUid: string;
   busy: boolean;
+  /** True while one automatic distillation run is in flight for this agent. */
+  distilling: boolean;
 }
 
 /**
@@ -596,6 +625,94 @@ export function apply(
   const liveAgents = new Map<string, LiveAgentEntry>();
   const disposedAgents = new WeakSet<object>();
   const disposedSessions = new WeakSet<object>();
+  const distillConfig: DistillConfig = config.distill ?? {
+    ...DEFAULT_DISTILL_CONFIG,
+    kinds: [...DEFAULT_DISTILL_CONFIG.kinds],
+  };
+  /** LLM runtime reached privately via `ctx.inject(["llm"], ...)`; never touched when mode is off. */
+  let llmService: DistillLlmLike | undefined;
+  let llmMissingWarned = false;
+  const distillTimers = new Map<AgentLike, ReturnType<typeof setTimeout>>();
+  const activeDistills = new Map<AgentLike, AbortController>();
+
+  const resolveLlmFrom = (source: any): DistillLlmLike | undefined => {
+    if (!source) return undefined;
+    try {
+      const direct = source.llm;
+      if (direct && typeof direct.prepareCall === "function") {
+        return direct as DistillLlmLike;
+      }
+    } catch {
+      /* service not declared on this context: fall through to get() */
+    }
+    try {
+      if (typeof source.get === "function") {
+        const viaGet = source.get("llm");
+        if (viaGet && typeof viaGet.prepareCall === "function") {
+          return viaGet as DistillLlmLike;
+        }
+      }
+    } catch {
+      /* optional service */
+    }
+    return undefined;
+  };
+
+  const clearDistillTimer = (agent: AgentLike): void => {
+    const timer = distillTimers.get(agent);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      distillTimers.delete(agent);
+    }
+  };
+
+  const abortDistill = (agent: AgentLike, reason: string): void => {
+    const controller = activeDistills.get(agent);
+    if (!controller || controller.signal.aborted) return;
+    try {
+      controller.abort(reason);
+    } catch {
+      try {
+        controller.abort();
+      } catch {
+        /* already aborted */
+      }
+    }
+  };
+
+  const stopAllDistills = (reason: string): void => {
+    for (const agent of [...distillTimers.keys()]) clearDistillTimer(agent);
+    for (const controller of [...activeDistills.values()]) {
+      if (controller.signal.aborted) continue;
+      try {
+        controller.abort(reason);
+      } catch {
+        try {
+          controller.abort();
+        } catch {
+          /* already aborted */
+        }
+      }
+    }
+  };
+
+  if (distillConfig.mode === "idle") {
+    // Private, optional injection: the static `inject` list stays unchanged.
+    llmService = resolveLlmFrom(ctx);
+    try {
+      if (typeof ctx.inject === "function") {
+        ctx.inject(["llm"], (sub: any) => {
+          const resolved = resolveLlmFrom(sub);
+          if (resolved) {
+            llmService = resolved;
+            llmMissingWarned = false;
+          }
+        });
+      }
+    } catch (error) {
+      console.warn(`${LOG_PREFIX} llm service injection failed: ${errorMessage(error)}`);
+    }
+  }
 
   const effectiveStateDir = (effectiveConfig: AgentIdentityPluginConfig): string =>
     resolvePaths({
@@ -644,6 +761,7 @@ export function apply(
       effectiveConfig,
       identityUid,
       busy: false,
+      distilling: false,
     };
     liveAgents.set(key, entry);
     return entry;
@@ -684,6 +802,132 @@ export function apply(
     return undefined;
   };
 
+  // -------------------------------------------------------------------------
+  // v0.7.0 Phase B: automatic candidate distillation on idle (default off).
+  // Only reads the session snapshot and writes into the review inbox through
+  // `runDistill`; never auto-accepts or writes definitions/memory.
+  // -------------------------------------------------------------------------
+  const resolveEntryIdentityDir = (entry: LiveAgentEntry): string | undefined => {
+    try {
+      return resolveAdapterIdentityDir(entry.effectiveConfig);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const startDistill = async (agent: AgentLike): Promise<void> => {
+    let entry: LiveAgentEntry | undefined;
+    let controller: AbortController | undefined;
+    let claimed = false;
+    try {
+      if (distillConfig.mode !== "idle") return;
+      if (isDisposed(agent)) return;
+      for (const candidate of liveAgents.values()) {
+        if (candidate.agent === agent) {
+          entry = candidate;
+          break;
+        }
+      }
+      if (!entry || entry.distilling) return;
+      const reportedStatus = (agent as { status?: unknown }).status;
+      if (reportedStatus !== undefined && reportedStatus !== "idle") return;
+      entry.distilling = true;
+      claimed = true;
+      controller = new AbortController();
+      activeDistills.set(agent, controller);
+      const effectiveConfig = entry.effectiveConfig;
+      const stateDir = effectiveStateDir(effectiveConfig);
+      const identityDir = resolveEntryIdentityDir(entry);
+      const session = agent.session ?? entry.session;
+      let messages: readonly unknown[] = [];
+      if (session && typeof session === "object") {
+        const derive = (session as { deriveMessages?: unknown }).deriveMessages;
+        if (typeof derive === "function") {
+          try {
+            const derived = (derive as () => unknown).call(session);
+            if (Array.isArray(derived)) messages = derived;
+          } catch {
+            messages = [];
+          }
+        }
+      }
+      let result: RunDistillResult | undefined;
+      try {
+        result = await runDistill({
+          llm: llmService,
+          config: distillConfig,
+          stateDir,
+          identityDir,
+          identityUid: entry.identityUid,
+          sessionId: liveKeyFor(agent),
+          messages,
+          signal: controller.signal,
+          warn: (message) => console.warn(`${LOG_PREFIX} distill: ${message}`),
+        });
+      } catch (error) {
+        console.warn(
+          `${LOG_PREFIX} distill run failed for session ${liveKeyFor(agent)}: ${errorMessage(error)}`
+        );
+      }
+      if (
+        result &&
+        result.outcome === "skipped" &&
+        result.reason === "no_llm" &&
+        !llmMissingWarned
+      ) {
+        llmMissingWarned = true;
+        console.warn(
+          `${LOG_PREFIX} distill skipped (no_llm): the llm service is unavailable; automatic distillation stays skipped until it is injected.`
+        );
+      }
+    } catch (error) {
+      console.warn(`${LOG_PREFIX} distill start failed: ${errorMessage(error)}`);
+    } finally {
+      if (controller && activeDistills.get(agent) === controller) {
+        activeDistills.delete(agent);
+      }
+      if (claimed && entry) entry.distilling = false;
+    }
+  };
+
+  const onAgentStatus = (payload: unknown): void => {
+    try {
+      if (!payload || typeof payload !== "object") return;
+      const record = payload as { agent?: unknown; status?: unknown };
+      const agent = record.agent as AgentLike | undefined;
+      if (!agent || typeof agent !== "object") return;
+      const status = record.status;
+      if (status === "running") {
+        // Turn started: cancel a debounced run and abort one in flight.
+        clearDistillTimer(agent);
+        abortDistill(agent, "running");
+        return;
+      }
+      if (status !== "idle") return;
+      if (distillConfig.mode !== "idle") return;
+      if (distillTimers.has(agent)) return;
+      if (activeDistills.has(agent)) return;
+      if (isDisposed(agent)) return;
+      let entry: LiveAgentEntry | undefined;
+      for (const candidate of liveAgents.values()) {
+        if (candidate.agent === agent) {
+          entry = candidate;
+          break;
+        }
+      }
+      if (!entry || entry.distilling) return;
+      const timer = setTimeout(() => {
+        distillTimers.delete(agent);
+        void startDistill(agent);
+      }, distillConfig.idleDelayMs);
+      distillTimers.set(agent, timer);
+    } catch (error) {
+      console.warn(
+        `${LOG_PREFIX} distill status handling failed: ${errorMessage(error)}`
+      );
+    }
+  };
+
   const onAgentDisposed = (payload: unknown): void => {
     try {
       const candidate =
@@ -692,6 +936,8 @@ export function apply(
           : payload;
       if (!candidate || typeof candidate !== "object") return;
       disposedAgents.add(candidate);
+      clearDistillTimer(candidate as AgentLike);
+      abortDistill(candidate as AgentLike, "disposed");
       // Object identity only: a stale dispose for a replaced agent must not
       // drop the newly registered entry for the same session id.
       for (const [key, entry] of liveAgents) {
@@ -715,6 +961,8 @@ export function apply(
       const sid = (candidate as { id?: unknown }).id;
       for (const [key, entry] of liveAgents) {
         if (entry.session === candidate) {
+          clearDistillTimer(entry.agent);
+          abortDistill(entry.agent, "disposed");
           liveAgents.delete(key);
           continue;
         }
@@ -724,11 +972,15 @@ export function apply(
           typeof agentSession === "object" &&
           agentSession === candidate
         ) {
+          clearDistillTimer(entry.agent);
+          abortDistill(entry.agent, "disposed");
           liveAgents.delete(key);
           continue;
         }
         if (typeof sid === "string" && sid.length > 0) {
           if (key === sid) {
+            clearDistillTimer(entry.agent);
+            abortDistill(entry.agent, "disposed");
             liveAgents.delete(key);
             continue;
           }
@@ -737,6 +989,8 @@ export function apply(
             typeof agentSession === "object" &&
             agentSession.id === sid
           ) {
+            clearDistillTimer(entry.agent);
+            abortDistill(entry.agent, "disposed");
             liveAgents.delete(key);
           }
         }
@@ -1386,6 +1640,20 @@ export function apply(
   ctx.effect(() => ctx.on("agent/created", handler));
   ctx.effect(() => ctx.on("agent/disposed", onAgentDisposed));
   ctx.effect(() => ctx.on("session/disposed", onSessionDisposed));
+  ctx.effect(() => {
+    const disposeStatus = ctx.on("agent/status", onAgentStatus);
+    return () => {
+      try {
+        stopAllDistills("disposed");
+      } finally {
+        try {
+          if (typeof disposeStatus === "function") disposeStatus();
+        } catch {
+          /* listener already gone */
+        }
+      }
+    };
+  });
   if (selectorEnabled) {
     // P3: first-step resolution. Registered plain (not prepended): DSH
     // listeners that run outside us call next() first and post-process the
@@ -1401,9 +1669,13 @@ export function apply(
     const dispose = ctx.on("session/event", onSessionEvent);
     return () => {
       try {
-        if (typeof dispose === "function") dispose();
+        stopAllDistills("disposed");
       } finally {
-        liveAgents.clear();
+        try {
+          if (typeof dispose === "function") dispose();
+        } finally {
+          liveAgents.clear();
+        }
       }
     };
   });

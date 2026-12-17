@@ -2,5 +2,18 @@
   "meta": {
     "title": "Agent 身份",
     "description": "在每个新建的 DSH 会话中注入可携带的身份唤醒。"
+  },
+  "candidate": {
+    "tab": "记忆 / 灵魂候选",
+    "empty": "暂无待审候选",
+    "loading": "正在读取待审候选…",
+    "accept": "接受",
+    "reject": "拒绝",
+    "noProvider": "未配置 provider",
+    "verifiedTranscript": "已核对·会话原文",
+    "verifiedMemory": "已核对·记忆库",
+    "unverified": "未核实",
+    "confirmAccept": "确认接受",
+    "confirmReject": "确认拒绝"
   }
 }

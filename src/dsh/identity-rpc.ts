@@ -38,8 +38,15 @@ import {
   rejectDefinitionProposal,
   type ProposalView,
 } from "../definition-proposal.js";
+import {
+  decideCandidate,
+  listCandidates,
+  type Candidate,
+} from "../candidate.js";
 import { isValidSlug, loadIdentity } from "../identity.js";
 import { loadPersona } from "../persona.js";
+import { loadProvidersFile, selectProviderName } from "../provider/registry.js";
+import { readSessionLock } from "../session.js";
 import {
   PERSONA_PACK_LIMITS,
   createPersonaPack,
@@ -91,6 +98,8 @@ export const RPC_ENDPOINTS = [
   "listDefinitionProposals",
   "getDefinitionProposal",
   "decideDefinitionProposal",
+  "listCandidates",
+  "decideCandidate",
   "switchPersona",
   "listPersonaPacks",
   "getPersonaPack",
@@ -386,6 +395,47 @@ export interface ClientDefinitionProposalDecision {
   warning: string | null;
 }
 
+/**
+ * v0.7.0: read-side candidate DTO (camelCase). Evidence is always
+ * `source: "transcript"` and verified by the store; the Client never writes it.
+ */
+export interface ClientCandidate {
+  id: string;
+  at: string;
+  kind: "memory" | "soul";
+  author: "agent" | "user";
+  text: string;
+  reason: string | null;
+  evidence: ClientProposalEvidence[];
+  window: { from: number; to: number; digest: string } | null;
+  originSession: string | null;
+  origin: "distill" | "manual";
+  status: "open" | "accepted" | "rejected";
+  decidedBy: "user";
+  decidedAt: string | null;
+  note: string | null;
+  applied: { provider: string; id?: string } | { path: string } | null;
+}
+
+export interface ClientCandidateList {
+  identityId: string;
+  /** Open memory + soul candidates for this identity (unfiltered by `kind`). */
+  openCount: number;
+  candidates: ClientCandidate[];
+  /**
+   * Whether a memory provider is configured on the Host. The Client disables
+   * memory-accept with a fixed "未配置 provider" hint when false. Optional in
+   * the DTO so older fixtures remain accepted; absent means "assume available".
+   */
+  memoryProviderAvailable?: boolean;
+}
+
+export interface ClientCandidateDecision {
+  action: "accept" | "reject";
+  candidate: ClientCandidate;
+  warning: string | null;
+}
+
 /** Successful `setDefinition` result: the freshly written definition and its version. */
 export interface ClientDefinition {
   identityId: string;
@@ -676,6 +726,9 @@ const PATH_LIKE_MESSAGE_RE = /[A-Za-z]:[\\/]|\\\\|No identity\.json in |Cannot (
 function safeRpcMessage(code: string, rawMessage: string): string {
   if (code === "IDENTITY_MISSING") return "该身份不存在或已被删除。";
   if (code === "DEFINITION_INVALID") return "身份定义或历史记录无法读取或格式不合法。";
+  if (code === "CANDIDATE_INVALID" && PATH_LIKE_MESSAGE_RE.test(rawMessage)) {
+    return "候选记录暂时无法读写，请稍后重试。";
+  }
   if (code === "STATE_IO_ERROR" && PATH_LIKE_MESSAGE_RE.test(rawMessage)) {
     return "身份记录暂时无法读写，请稍后重试。";
   }
@@ -889,6 +942,8 @@ export class IdentityRpcService {
       if (endpoint === "listDefinitionProposals") return await this.handleListDefinitionProposals(payload, signal);
       if (endpoint === "getDefinitionProposal") return await this.handleGetDefinitionProposal(payload, signal);
       if (endpoint === "decideDefinitionProposal") return await this.handleDecideDefinitionProposal(payload, signal);
+      if (endpoint === "listCandidates") return await this.handleListCandidates(payload, signal);
+      if (endpoint === "decideCandidate") return await this.handleDecideCandidate(payload, signal);
       return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
@@ -2115,6 +2170,152 @@ export class IdentityRpcService {
       warning,
     });
   }
+
+  // -------------------------------------------------------------------------
+  // v0.7.0: candidate inbox (list / decide)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Resolve the identity a session is bound to. A session lock written by the
+   * adapter is authoritative; sessions without a lock (legacy single-identity
+   * setups) fall back to the same workspace default the picker uses. Never
+   * accepts a path from the Client, and every failure message is path-free.
+   */
+  private async candidateSessionIdentity(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<{ sessionId: string; identityId: string }> {
+    const sessionId = requireSessionId(payload);
+    let agent: unknown;
+    try {
+      agent = this.getAgent(sessionId);
+    } catch {
+      agent = undefined;
+    }
+    if (agent === undefined || agent === null) {
+      throw invalidArgs(`Unknown session: ${sessionId}`);
+    }
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    const { stateDir } = this.dirs();
+    let lock: ReturnType<typeof readSessionLock>;
+    try {
+      lock = readSessionLock(stateDir, sessionId);
+    } catch {
+      throw new AgentIdentityError("STATE_IO_ERROR", "会话状态暂时无法读取，请稍后重试。");
+    }
+    if (lock !== null) {
+      if (lock.mode !== "identity" || typeof lock.identity_id !== "string" || lock.identity_id === "") {
+        throw new AgentIdentityError("SESSION_IDENTITY_LOCKED", "当前会话未绑定身份，无法审阅候选。");
+      }
+      if (!isValidSlug(lock.identity_id)) {
+        throw new AgentIdentityError("SESSION_IDENTITY_LOCKED", "当前会话绑定的身份无效。");
+      }
+      return { sessionId, identityId: lock.identity_id };
+    }
+    let resolved: { mapped: boolean; slug: string | null; path: string | null };
+    try {
+      resolved = await this.workspaceDefaultFor(sessionId, signal);
+    } catch (error) {
+      if (isAgentIdentityError(error) && error.code === "STATE_IO_ERROR") {
+        throw new AgentIdentityError("STATE_IO_ERROR", "会话状态暂时无法读取，请稍后重试。");
+      }
+      throw error;
+    }
+    const slug = resolved.slug;
+    if (slug === null || !isValidSlug(slug)) {
+      throw new AgentIdentityError("SESSION_IDENTITY_LOCKED", "当前会话未绑定身份，无法审阅候选。");
+    }
+    return { sessionId, identityId: slug };
+  }
+
+  /**
+   * Read-only inbox listing for the session's bound identity. `kind` only
+   * filters the returned rows; `openCount` always counts every open candidate
+   * (memory + soul) so badges agree regardless of the active tab filter.
+   */
+  private async handleListCandidates(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientCandidateList>> {
+    assertOnlyKeys(payload, ["sessionId", "kind"], "listCandidates payload");
+    const kindRaw = payload["kind"];
+    let kind: "memory" | "soul" | undefined;
+    if (kindRaw !== undefined) {
+      if (kindRaw !== "memory" && kindRaw !== "soul") {
+        throw invalidArgs('kind must be "memory" or "soul" when given.');
+      }
+      kind = kindRaw;
+    }
+    const { identityId } = await this.candidateSessionIdentity(payload, signal);
+    const { identitiesDir } = this.dirs();
+    const dir = path.join(identitiesDir, identityId);
+    const open = await listCandidates(dir, {});
+    const listed = kind === undefined ? open : open.filter((c) => c.kind === kind);
+    let memoryProviderAvailable = false;
+    try {
+      const providersConfig = loadProvidersFile(dir);
+      memoryProviderAvailable =
+        providersConfig !== null && selectProviderName(providersConfig) !== null;
+    } catch {
+      memoryProviderAvailable = false;
+    }
+    return this.ok({
+      identityId,
+      openCount: open.length,
+      candidates: listed.map(toClientCandidate),
+      memoryProviderAvailable,
+    });
+  }
+
+  /**
+   * User-only decision on a candidate. `sessionId` must resolve to the same
+   * identity as `identityId`; the candidate store itself re-checks that the
+   * candidate is still open (duplicate decisions are errors, never silent).
+   * Provider failures are re-raised as fixed, path-free copy.
+   */
+  private async handleDecideCandidate(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientCandidateDecision>> {
+    assertOnlyKeys(
+      payload,
+      ["sessionId", "identityId", "candidateId", "action", "note"],
+      "decideCandidate payload"
+    );
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    const candidateId = requireCandidateId(payload["candidateId"]);
+    const action = payload["action"];
+    if (action !== "accept" && action !== "reject") {
+      throw invalidArgs('action must be "accept" or "reject".');
+    }
+    const note = optionalNote(payload["note"]);
+    const binding = await this.candidateSessionIdentity({ sessionId: payload["sessionId"] }, signal);
+    if (binding.identityId !== identityId) {
+      throw new AgentIdentityError(
+        "SESSION_IDENTITY_LOCKED",
+        "会话绑定的身份与所请求的身份不一致。"
+      );
+    }
+    const { identitiesDir } = this.dirs();
+    const dir = path.join(identitiesDir, identityId);
+    let result;
+    try {
+      result = await decideCandidate(
+        dir,
+        candidateId,
+        note !== undefined ? { action, note } : { action }
+      );
+    } catch (error) {
+      throw sanitizeCandidateFailure(error);
+    }
+    return this.ok({
+      action: result.action,
+      candidate: toClientCandidate(result.candidate),
+      warning: result.warnings.length > 0 ? result.warnings.join("；") : null,
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2154,6 +2355,71 @@ function proposalDecidability(
     return { canAccept: false, canReject: true, blockedReason: "定义已变化，请重新提议；此提议只能拒绝。" };
   }
   return { canAccept: true, canReject: true, blockedReason: null };
+}
+
+/** v0.7.0: candidateId is an opaque UUIDv7; reject path-like or oversized input early. */
+function requireCandidateId(value: unknown): string {
+  if (typeof value !== "string" || value.trim() === "" || value.length > 128) {
+    throw invalidArgs("candidateId must be a non-empty string of at most 128 characters.");
+  }
+  if (/[/\\\0]/.test(value)) throw invalidArgs("candidateId must not contain path separators.");
+  return value;
+}
+
+function toClientCandidate(c: Candidate): ClientCandidate {
+  return {
+    id: c.id,
+    at: c.at,
+    kind: c.kind,
+    author: c.author,
+    text: c.text,
+    reason: c.reason ?? null,
+    evidence: c.evidence.map((e) => ({
+      quote: e.quote,
+      ref: e.ref ?? null,
+      source: e.source ?? null,
+      at: e.at ?? null,
+      verified: e.verified === true,
+    })),
+    window: c.window
+      ? { from: c.window.from, to: c.window.to, digest: c.window.digest }
+      : null,
+    originSession: c.origin_session ?? null,
+    origin: c.origin,
+    status: c.status,
+    decidedBy: c.decided_by,
+    decidedAt: c.decided_at ?? null,
+    note: c.note ?? null,
+    applied: c.applied ? { ...c.applied } : null,
+  };
+}
+
+/**
+ * Provider failures can embed a provider name, command line or directory from
+ * the Host config. The Client only ever receives fixed, readable copy.
+ */
+function sanitizeCandidateFailure(error: unknown): unknown {
+  if (!isAgentIdentityError(error)) return error;
+  const code = error.code;
+  if (code === "PROVIDER_ERROR") {
+    if (/未配置 provider|cannot remember/i.test(error.message)) {
+      return new AgentIdentityError("PROVIDER_ERROR", "未配置 provider，无法写入记忆。");
+    }
+    return new AgentIdentityError("PROVIDER_ERROR", "provider 调用失败，未能写入记忆。");
+  }
+  if (code === "PROVIDER_TIMEOUT") {
+    return new AgentIdentityError("PROVIDER_TIMEOUT", "provider 超时，未能写入记忆，请稍后重试。");
+  }
+  if (code === "PROVIDER_DEFAULT_MISSING") {
+    return new AgentIdentityError("PROVIDER_DEFAULT_MISSING", "未配置默认 provider，无法写入记忆。");
+  }
+  if (code === "PROVIDER_UNTRUSTED") {
+    return new AgentIdentityError("PROVIDER_UNTRUSTED", "provider 不可信，已拒绝写入记忆。");
+  }
+  if (code === "CANDIDATE_INVALID" && PATH_LIKE_MESSAGE_RE.test(error.message)) {
+    return new AgentIdentityError("CANDIDATE_INVALID", "候选记录暂时无法读写，请稍后重试。");
+  }
+  return error;
 }
 
 // ---------------------------------------------------------------------------

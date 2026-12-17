@@ -466,8 +466,12 @@ test("d4b client: list rows show author, base version, reason and an expired tag
   assert.ok(textOf(rows[1]).includes("已过期") && textOf(rows[1]).includes("未写理由"));
 });
 
-test("d4b client: detail shows current vs proposed text, reason, evidence verified/unverified, and opening it writes nothing", async () => {
-  const ev = [{ quote: "用户说要简洁", ref: "msg-1", source: "session", at: null, verified: true }, { quote: "模型自述", ref: "", source: "mcp", at: null, verified: false }];
+test("d4b client: detail shows current vs proposed text, reason, tri-state evidence labels, and opening it writes nothing", async () => {
+  const ev = [
+    { quote: "用户说要简洁", ref: "msg-1", source: "local-memory", at: null, verified: true },
+    { quote: "对话里的原话", ref: "m3", source: "transcript", at: null, verified: true },
+    { quote: "模型自述", ref: "", source: "mcp", at: null, verified: false },
+  ];
   const fx: Fx = { open: [proposal("p1", { evidence: ev })], decided: [] };
   const rpc = proposalRpc(fx);
   const rt = await mountPicker(rpc);
@@ -481,7 +485,12 @@ test("d4b client: detail shows current vs proposed text, reason, evidence verifi
   assert.ok(textOf(panes[1]).includes("新定义文本"));
   assert.ok(textOf(pop).includes("理由：对话里用户要求更简洁"));
   const evText = textOf(all(pop, (el) => el.props["data-section"] === "evidence")[0]);
-  assert.ok(evText.includes("已核实：用户说要简洁（msg-1）") && evText.includes("未核实：模型自述"), evText);
+  assert.ok(
+    evText.includes("已核对·记忆库：用户说要简洁（msg-1）") &&
+      evText.includes("已核对·会话原文：对话里的原话（m3）") &&
+      evText.includes("未核实：模型自述"),
+    evText
+  );
   assert.ok(textOf(pop).includes("自称，未验证"));
   assert.equal(rpc.calls.filter((c) => c.endpoint === "decideDefinitionProposal").length, 0);
 });
@@ -621,4 +630,231 @@ test("d4b client: a proposal with all evidence verified shows no unverified-evid
   await settle(rt);
   const pop = popover(rt.tree)!;
   assert.ok(textOf(pop).includes("已接受提议并应用到「远」（v3）") && !textOf(pop).includes("未核实证据"), textOf(pop));
+});
+
+// ---------------------------------------------------------------------------
+// v0.7.0 Phase B: 记忆 / 灵魂候选 review tab
+// ---------------------------------------------------------------------------
+
+function candidate(id: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id,
+    at: "2026-12-17T03:04:05.000Z",
+    kind: "memory",
+    author: "agent:alpha",
+    text: "用户喜欢简洁的回答",
+    reason: "对话里多次提到",
+    evidence: [{ quote: "用户说别啰嗦", ref: "m3", source: "transcript", at: null, verified: true }],
+    window: null,
+    originSession: "s1",
+    origin: "distill",
+    status: "open",
+    decidedBy: null,
+    decidedAt: null,
+    note: null,
+    applied: null,
+    ...over,
+  };
+}
+
+interface CandFx {
+  proposals?: Record<string, unknown>[];
+  candidates: Record<string, unknown>[];
+  providerAvailable?: boolean;
+  decideResult?: unknown;
+  decided?: Record<string, unknown>[];
+}
+
+function candidateRpc(fx: CandFx) {
+  return makeRpc((endpoint, payload) => {
+    if (endpoint === "state") return { ok: true, value: makeState([item("alpha", "远", "旧定义文本", 2)]) };
+    if (endpoint === "listDefinitionProposals") {
+      const open = fx.proposals ?? [];
+      return { ok: true, value: { identityId: "alpha", currentVersion: 2, openCount: open.length, proposals: open } };
+    }
+    if (endpoint === "listCandidates") {
+      return { ok: true, value: { identityId: "alpha", openCount: fx.candidates.length, candidates: fx.candidates, memoryProviderAvailable: fx.providerAvailable !== false } };
+    }
+    if (endpoint === "decideCandidate") {
+      (fx.decided ??= []).push(plain(payload) as Record<string, unknown>);
+      if (fx.decideResult) return fx.decideResult;
+      const target = fx.candidates.find((c) => c["id"] === payload["candidateId"]);
+      fx.candidates = fx.candidates.filter((c) => c["id"] !== payload["candidateId"]);
+      return {
+        ok: true,
+        value: { action: payload["action"], candidate: { ...(target ?? {}), status: payload["action"] === "accept" ? "accepted" : "rejected" }, warning: null },
+      };
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`);
+  });
+}
+
+async function openCandidateList(rt: Runtime): Promise<void> {
+  await openPicker(rt);
+  await openEdit(rt, "远");
+  click(rt, byAction(rt, "candidates-open"), "candidates entry");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "candidates");
+}
+
+test("v0.7.0 client: the edit badge sums open proposals and open candidates", async () => {
+  const fx: CandFx = { proposals: [proposal("p1"), proposal("p2")], candidates: [candidate("c1"), candidate("c2", { kind: "soul" }), candidate("c3")] };
+  const rpc = candidateRpc(fx);
+  const rt = await mountPicker(rpc);
+  await openPicker(rt);
+  await openEdit(rt, "远");
+  await settle(rt);
+  const badges = classesOf(popover(rt.tree), "ai-idp-prop-badge");
+  assert.equal(badges.length, 1);
+  assert.equal(textOf(badges[0]), "5");
+  assert.equal(badges[0]!.props["aria-label"], "5 条待审");
+  assert.deepEqual(plain(rpc.calls.find((c) => c.endpoint === "listCandidates")!.payload), { sessionId: "s1" });
+});
+
+test("v0.7.0 client: candidates tab registers, lists kind badge/text/reason/transcript-verified evidence, and writes nothing", async () => {
+  const fx: CandFx = {
+    candidates: [
+      candidate("c1"),
+      candidate("c2", {
+        kind: "soul",
+        text: "说话直接",
+        reason: null,
+        evidence: [
+          { quote: "别绕弯子", ref: "m7", source: "transcript", at: null, verified: true },
+          { quote: "直接说", ref: "m9", source: "transcript", at: null, verified: true },
+        ],
+      }),
+    ],
+  };
+  const rpc = candidateRpc(fx);
+  const rt = await mountPicker(rpc);
+  await openCandidateList(rt);
+  const pop = popover(rt.tree)!;
+  const activeTabs = all(pop, (el) => el.props["data-action"] === "candidates-tab" && el.props["aria-selected"] === "true");
+  assert.equal(activeTabs.length, 1, "candidates tab must be marked active");
+  assert.ok(all(pop, (el) => el.props["data-action"] === "proposals-tab").length === 1, "proposals tab must sit next to it");
+  const rows = classesOf(pop, "ai-idp-cand-row");
+  assert.equal(rows.length, 2);
+  const row0 = rows[0]!;
+  assert.equal(classesOf(row0, "ai-idp-cand-kind")[0]!.props["data-kind"], "memory");
+  assert.ok(textOf(row0).includes("记忆"));
+  assert.ok(textOf(row0).includes("用户喜欢简洁的回答"));
+  assert.ok(textOf(row0).includes("理由：对话里多次提到"));
+  assert.ok(textOf(row0).includes("已核对·会话原文：用户说别啰嗦（m3）"), textOf(row0));
+  const row1 = rows[1]!;
+  assert.equal(classesOf(row1, "ai-idp-cand-kind")[0]!.props["data-kind"], "soul");
+  assert.ok(textOf(row1).includes("灵魂") && textOf(row1).includes("说话直接"));
+  assert.equal(rpc.calls.filter((c) => c.endpoint === "decideCandidate").length, 0, "just opening the tab must not decide anything");
+});
+
+test("v0.7.0 client: candidate accept needs a second confirm, sends the exact payload, and refreshes the list", async () => {
+  const fx: CandFx = { candidates: [candidate("c1")] };
+  const rpc = candidateRpc(fx);
+  const rt = await mountPicker(rpc);
+  await openCandidateList(rt);
+  click(rt, byAction(rt, "candidate-accept"), "candidate accept");
+  assert.equal(rpc.calls.filter((c) => c.endpoint === "decideCandidate").length, 0, "first click only arms the confirm");
+  assert.ok(textOf(popover(rt.tree)).includes("确认接受？"));
+  click(rt, byAction(rt, "candidate-confirm-cancel"), "cancel confirm");
+  assert.equal(rpc.calls.filter((c) => c.endpoint === "decideCandidate").length, 0);
+  assert.equal(classesOf(popover(rt.tree), "ai-idp-confirm").length, 0);
+  click(rt, byAction(rt, "candidate-accept"), "candidate accept");
+  click(rt, byAction(rt, "candidate-confirm-yes"), "confirm");
+  await settle(rt);
+  await settle(rt);
+  const calls = rpc.calls.filter((c) => c.endpoint === "decideCandidate");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(plain(calls[0]!.payload), { sessionId: "s1", identityId: "alpha", candidateId: "c1", action: "accept" });
+  const pop = popover(rt.tree)!;
+  assert.equal(pop.props["data-view"], "candidates");
+  assert.ok(textOf(pop).includes("已接受候选并写入「远」"));
+  assert.ok(textOf(pop).includes("暂无待审候选"));
+});
+
+test("v0.7.0 client: candidate reject needs a confirm and leaves the list refreshed", async () => {
+  const fx: CandFx = { candidates: [candidate("c1")] };
+  const rpc = candidateRpc(fx);
+  const rt = await mountPicker(rpc);
+  await openCandidateList(rt);
+  click(rt, byAction(rt, "candidate-reject"), "candidate reject");
+  assert.equal(rpc.calls.filter((c) => c.endpoint === "decideCandidate").length, 0);
+  assert.ok(textOf(popover(rt.tree)).includes("确认拒绝？"));
+  click(rt, byAction(rt, "candidate-confirm-yes"), "confirm reject");
+  await settle(rt);
+  await settle(rt);
+  const calls = rpc.calls.filter((c) => c.endpoint === "decideCandidate");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(plain(calls[0]!.payload), { sessionId: "s1", identityId: "alpha", candidateId: "c1", action: "reject" });
+  assert.ok(textOf(popover(rt.tree)).includes("已拒绝该候选，未写入任何内容"));
+});
+
+test("v0.7.0 client: without a provider the memory accept button is disabled with 未配置 provider while soul stays acceptable", async () => {
+  const soulEv = [
+    { quote: "别绕弯子", ref: "m7", source: "transcript", at: null, verified: true },
+    { quote: "直接说", ref: "m9", source: "transcript", at: null, verified: true },
+  ];
+  const fx: CandFx = {
+    candidates: [candidate("c1"), candidate("c2", { kind: "soul", text: "更强的自我", evidence: soulEv })],
+    providerAvailable: false,
+  };
+  const rt = await mountPicker(candidateRpc(fx));
+  await openCandidateList(rt);
+  const accepts = all(popover(rt.tree), (el) => el.props["data-action"] === "candidate-accept");
+  assert.equal(accepts.length, 2);
+  assert.equal(accepts[0]!.props["disabled"], true);
+  assert.equal(textOf(accepts[0]), "未配置 provider");
+  assert.equal(accepts[1]!.props["disabled"], false);
+  assert.equal(textOf(accepts[1]), "接受");
+});
+
+test("v0.7.0 client: candidates empty state, tab switch and Escape back to the editor", async () => {
+  const fx: CandFx = { proposals: [proposal("p1")], candidates: [] };
+  const rpc = candidateRpc(fx);
+  const rt = await mountPicker(rpc);
+  await openCandidateList(rt);
+  const empty = classesOf(popover(rt.tree), "ai-idp-loading").find((el) => el.props["data-state"] === "candidates-empty");
+  assert.ok(empty, "empty state must be shown");
+  assert.equal(textOf(empty), "暂无待审候选");
+  click(rt, byAction(rt, "proposals-tab"), "proposals tab");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "proposals");
+  click(rt, byAction(rt, "candidates-tab"), "candidates tab");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "candidates");
+  popover(rt.tree)!.props["onKeyDown"]({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+  rt.render();
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "edit");
+  assert.equal(rpc.calls.filter((c) => c.endpoint === "decideCandidate").length, 0);
+});
+
+test("v0.7.0 client: a failed candidate decision keeps the tab open and shows the host's readable error", async () => {
+  const fx: CandFx = {
+    candidates: [candidate("c1")],
+    decideResult: { ok: false, error: { code: "PROVIDER_ERROR", message: "provider 调用失败，未能写入记忆。", details: { field: "provider" } } },
+  };
+  const rpc = candidateRpc(fx);
+  const rt = await mountPicker(rpc);
+  await openCandidateList(rt);
+  click(rt, byAction(rt, "candidate-accept"), "candidate accept");
+  click(rt, byAction(rt, "candidate-confirm-yes"), "confirm");
+  await settle(rt);
+  await settle(rt);
+  const pop = popover(rt.tree)!;
+  assert.equal(pop.props["data-view"], "candidates");
+  assert.ok(alertText(rt).includes("provider 调用失败，未能写入记忆。"), alertText(rt));
+  assert.equal(classesOf(pop, "ai-idp-cand-row").length, 1, "the row is still there after the refresh");
+});
+
+test("v0.7.0 client: zh and en locale candidate keys match and mirror the client i18n table", () => {
+  const zh = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../../dsh/locale/zh.json", import.meta.url)), "utf8"));
+  const en = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../../dsh/locale/en.json", import.meta.url)), "utf8"));
+  const keys = (o: Record<string, unknown>) => Object.keys(o).sort();
+  assert.deepEqual(keys(zh), keys(en));
+  assert.deepEqual(keys(zh["meta"] as Record<string, unknown>), keys(en["meta"] as Record<string, unknown>));
+  assert.deepEqual(keys(zh["candidate"] as Record<string, unknown>), keys(en["candidate"] as Record<string, unknown>));
+  const text = bundle.__test["candidateText"] as Record<string, unknown>;
+  assert.deepEqual(zh["candidate"], plain(text));
+  assert.deepEqual(keys(en["candidate"] as Record<string, unknown>), keys(text));
+  for (const [k, v] of Object.entries(en["candidate"] as Record<string, unknown>)) assert.equal(typeof v, "string", k);
 });
