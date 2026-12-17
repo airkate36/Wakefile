@@ -93,6 +93,8 @@ interface TestHooks {
   slotId: string;
   headerSlot: string;
   headerId: string;
+  settingsSlot: string;
+  settingsId: string;
   rpcChannel: string;
   styleId: string;
 }
@@ -174,7 +176,7 @@ test("apply() registers the picker on conversation.hero.options", () => {
     },
   };
   assert.doesNotThrow(() => bundle.module.apply(ctx));
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
   assert.equal(calls[0]![0], "inject");
   assert.equal(calls[0]![1], "conversation.hero.options");
   assert.equal(calls[0]![1], T.slot);
@@ -195,6 +197,18 @@ test("apply() registers the picker on conversation.hero.options", () => {
   assert.equal(headerDef.name, "conversation.session.header.utilities");
   assert.equal(headerDef.id, T.headerId);
   assert.deepEqual(plain(headerDef.inject("session-1")), { sessionId: "session-1", rpc: {} });
+
+  assert.equal(calls[4]![0], "inject");
+  assert.equal(calls[4]![1], "settings.section");
+  assert.equal(calls[4]![1], T.settingsSlot);
+  const settingsDef = calls[5]![1] as { name: string; id: string; order: number; label: string };
+  assert.equal(calls[5]![0], "register");
+  assert.equal(settingsDef.name, "settings.section");
+  assert.equal(settingsDef.id, T.settingsId);
+  assert.equal(settingsDef.id, "wakefile-settings");
+  assert.equal(settingsDef.order, 101);
+  assert.equal(settingsDef.label, "Wakefile 设置");
+  assert.equal(typeof calls[5]![2], "function");
 });
 
 test("apply() degrades gracefully without the slots service", () => {
@@ -224,7 +238,7 @@ test("package manifest declares the web client module and ships it", () => {
       bundle?: { patch?: string };
     };
   };
-  assert.equal(pkg.version, "1.2.2");
+  assert.equal(pkg.version, "1.2.3");
   assert.equal(pkg.exports["./client"], "./client/client.js");
   assert.ok(fs.existsSync(fileURLToPath(new URL("../../client/client.js", import.meta.url))));
   assert.ok(pkg.files.includes("client"), "client/ must be in the npm files whitelist");
@@ -534,6 +548,82 @@ test("IdentityPicker renders a loading chip for a session and nothing without on
   assert.ok(classes.includes("ai-idp-chip"), `expected a chip; classes=${classes.join(",")} texts=${texts.join("|")}`);
   assert.ok(texts.includes("身份"));
   assert.ok(texts.includes("…"), "initial chip shows the loading ellipsis");
+});
+
+test("settings.section entry resolves the main session and mounts the picker embedded", () => {
+  let settingsComp: ((props: Record<string, unknown>) => unknown) | null = null;
+  bundle.module.apply({
+    connection: { rpc: { call: async () => ({ ok: true, value: {} }) } },
+    slots: {
+      inject: (slot: string, cb: () => unknown) => (slot === "settings.section" ? cb() : () => {}),
+      register: (def: unknown, comp: unknown) => {
+        if ((def as { name?: string }).name === "settings.section") settingsComp = comp as (props: Record<string, unknown>) => unknown;
+        return () => {};
+      },
+    },
+  });
+  assert.ok(settingsComp, "settings.section component must be registered");
+
+  // The wrapper forwards standardProps (incl. useSessions) plus the captured rpc into SettingsSection.
+  const render = (props: Record<string, unknown>) => {
+    const wrapperEl = settingsComp!(props) as { type?: unknown; props?: Record<string, unknown> };
+    assert.equal(typeof wrapperEl.type, "function");
+    return (wrapperEl.type as (p: Record<string, unknown>) => unknown)(wrapperEl.props as Record<string, unknown>) as {
+      type?: unknown;
+      props?: Record<string, unknown>;
+      children?: unknown[];
+    };
+  };
+
+  // Without a resolvable session the section renders a hint, not the picker.
+  bundle.hooks.reset();
+  const empty = render({});
+  assert.equal(empty.type, "div");
+  assert.equal(empty.props?.className, "ai-idp-pop ai-idp-pop-embedded");
+  const hintTexts: string[] = [];
+  for (const k of empty.children ?? []) {
+    if (typeof k === "string") hintTexts.push(k);
+    else {
+      const el = k as { children?: unknown[] };
+      for (const c of el.children ?? []) if (typeof c === "string") hintTexts.push(c);
+    }
+  }
+  assert.ok(hintTexts.some((t) => t.includes("打开一个会话")), `expected hint; got ${hintTexts.join("|")}`);
+
+  // With a main-retained session the section delegates to IdentityPicker in embedded mode.
+  bundle.hooks.reset();
+  const snap = { ids: ["main-1"], byId: { "main-1": { id: "main-1", retainedBy: { mainView: 1 } } }, phase: "ready" };
+  const picker = render({ useSessions: (sel: (s: unknown) => unknown) => sel(snap) });
+  assert.equal(typeof picker.type, "function");
+  assert.equal(picker.props?.sessionId, "main-1");
+  assert.equal(picker.props?.embedded, true);
+});
+
+test("v1.2.3: embedded settings picker stays open after its initial load effect", () => {
+  let picked: ((props: Record<string, unknown>) => unknown) | null = null;
+  bundle.module.apply({
+    connection: { rpc: { call: async () => ({ ok: false, error: { code: "TEST", message: "no" } }) } },
+    slots: {
+      inject: (slot: string, cb: () => unknown) => (slot === "conversation.hero.options" ? cb() : () => {}),
+      register: (def: unknown, comp: unknown) => {
+        if ((def as { name?: string }).name === "conversation.hero.options") {
+          picked = comp as (props: Record<string, unknown>) => unknown;
+        }
+        return () => {};
+      },
+    },
+  });
+  assert.ok(picked);
+  const comp = picked as (props: Record<string, unknown>) => unknown;
+  bundle.hooks.reset();
+  const props = { sessionId: "session-1", rpc: { call: async () => ({ ok: false, error: { code: "TEST", message: "no" } }) }, embedded: true };
+  const first = comp(props) as { props?: Record<string, unknown> } | null;
+  assert.ok(first, "embedded picker renders an inline panel on first render");
+  assert.ok(String(first.props?.className).includes("ai-idp-pop-embedded"));
+  bundle.hooks.runEffects();
+  const second = comp(props) as { props?: Record<string, unknown> } | null;
+  assert.ok(second, "initial load effect must not close the embedded settings panel");
+  assert.ok(String(second.props?.className).includes("ai-idp-pop-embedded"));
 });
 
 test("v0.4.4: stateCache keeps newest 50 sessions and forgetState drops snapshots listing a deleted identity", () => {

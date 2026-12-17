@@ -38,6 +38,8 @@
         var RPC_CHANNEL = '/wakefile'
         var STYLE_ID = 'wakefile-picker-style'
         var POPOVER_ID = 'wakefile-popover'
+        var SETTINGS_SLOT = 'settings.section'
+        var SETTINGS_ID = 'wakefile-settings'
 
         function warn(msg, err) {
           try {
@@ -812,6 +814,8 @@
           '.ai-idp-cand-row .ai-idp-actions{margin-top:8px;justify-content:flex-start}',
           '.ai-idp-cand-row .ai-idp-confirm{margin:8px 0 0}',
           '@media (prefers-reduced-motion: reduce){.ai-idp-pop{animation:none}.ai-idp-chip,.ai-idp-item{transition:none}}',
+          '.ai-idp-pop-embedded{position:static;z-index:auto;width:100%;max-width:100%;max-height:none;overflow:visible;border:0;border-radius:0;background:transparent;box-shadow:none;backdrop-filter:none;animation:none}',
+          '.ai-idp-page-empty{padding:28px 20px;text-align:center;color:#8fa1b3;font-size:12px;line-height:1.6}',
         ].join('\n')
 
         function acquireStyle() {
@@ -953,11 +957,16 @@
         function IdentityPicker(props) {
           var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
           var rpc = props && props.rpc
+          // v1.2.3: embedded=true 时以内联面板方式挂在 DSH 设置页（settings.section），
+          // 初始即打开 settings 视图、不渲染齿轮 wrapper，关闭面板退回 settings 而非收起。
+          var embedded = !!(props && props.embedded)
 
           var snapState = useState({ status: 'loading', data: null, error: null })
           var snap = snapState[0]
           var setSnap = snapState[1]
-          var uiState = useState({ open: false, view: 'main', busy: null, saveError: null, notice: '', creating: false, formErr: null, savedNotice: '' })
+          var uiState = useState(embedded
+            ? { open: true, view: 'settings', busy: null, saveError: null, notice: '', creating: false, formErr: null, savedNotice: '' }
+            : { open: false, view: 'main', busy: null, saveError: null, notice: '', creating: false, formErr: null, savedNotice: '' })
           var ui = uiState[0]
           var setUi = uiState[1]
           var posState = useState({ left: 12, top: 12, width: 380 })
@@ -1090,7 +1099,7 @@
           useEffect(
             function () {
               if (!sessionId) return
-              setUi(function (u) { return { open: false, view: 'main', busy: null, saveError: null, notice: '', creating: false, formErr: null, savedNotice: '' } })
+              if (!embedded) setUi(function (u) { return { open: false, view: 'main', busy: null, saveError: null, notice: '', creating: false, formErr: null, savedNotice: '' } })
               // v0.4.4: first frame from the shared per-session state cache (or
               // the workspace catalog seed); a background refresh always follows.
               var cached = cachedState(sessionId)
@@ -1145,7 +1154,7 @@
           // Close on outside pointerdown / scroll / resize while open.
           useEffect(
             function () {
-              if (!ui.open || typeof document === 'undefined') return undefined
+              if (!ui.open || embedded || typeof document === 'undefined') return undefined
               function onDown(e) {
                 var t = e && e.target
                 if (popRef.current && t && popRef.current.contains(t)) return
@@ -1258,6 +1267,10 @@
           }
 
           function closePopover(returnFocus) {
+            if (embedded) {
+              setUi(function (u) { return Object.assign({}, u, { view: 'settings', busy: null, saveError: null, formErr: null }) })
+              return
+            }
             setUi(function (u) { return Object.assign({}, u, { open: false, view: 'main', busy: null, saveError: null, formErr: null }) })
             if (returnFocus) focusChip()
           }
@@ -3431,7 +3444,7 @@
               footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '候选只有在你接受后才会写入；拒绝不会改动身份定义或记忆库。'))
             } else if (ui.view === 'settings') {
               header = h('header', { className: 'ai-idp-header' },
-                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '关闭设置', onClick: function () { closePopover(true) } }, h(Icon, { name: 'back', size: 14 })),
+                embedded ? null : h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '关闭设置', onClick: function () { closePopover(true) } }, h(Icon, { name: 'back', size: 14 })),
                 h('div', { className: 'ai-idp-heading' },
                   h('div', { className: 'ai-idp-title' }, '设置'),
                   h('div', { className: 'ai-idp-subtitle' }, '管理身份、人格包与候选整理')
@@ -3716,12 +3729,12 @@
               {
                 id: POPOVER_ID,
                 ref: popRef,
-                className: 'ai-idp-pop',
+                className: embedded ? 'ai-idp-pop ai-idp-pop-embedded' : 'ai-idp-pop',
                 role: 'dialog',
-                'aria-label': '选择对话身份',
+                'aria-label': embedded ? 'Wakefile 设置' : '选择对话身份',
                 'aria-modal': 'false',
                 'data-view': ui.view,
-                style: { left: pos.left + 'px', top: pos.top + 'px', width: pos.width + 'px' },
+                style: embedded ? undefined : { left: pos.left + 'px', top: pos.top + 'px', width: pos.width + 'px' },
                 onKeyDown: onPopKeyDown,
               },
               popChildren
@@ -3731,14 +3744,46 @@
           var portalTarget = typeof document !== 'undefined' && document.body ? document.body : null
           var popRendered = null
           if (popEl) {
-            if (portalTarget && ReactDOM && typeof ReactDOM.createPortal === 'function') {
+            if (embedded) {
+              popRendered = popEl
+            } else if (portalTarget && ReactDOM && typeof ReactDOM.createPortal === 'function') {
               popRendered = ReactDOM.createPortal(popEl, portalTarget)
             } else {
               popRendered = popEl
             }
           }
 
+          if (embedded) return popRendered
           return h(React.Fragment, null, wrapper, popRendered)
+        }
+
+        function SettingsSection(props) {
+          var useSessions = props && typeof props.useSessions === 'function' ? props.useSessions : null
+          var sessionId = ''
+          try {
+            if (useSessions) {
+              var snap = useSessions(function (s) { return s })
+              var byId = snap && snap.byId
+              var ids = snap && snap.ids
+              var ordered = Array.isArray(ids) && ids.length
+                ? ids.map(function (k) { return byId ? byId[k] : undefined })
+                : (byId ? Object.keys(byId).map(function (k) { return byId[k] }) : [])
+              for (var i = 0; i < ordered.length; i++) {
+                var row = ordered[i]
+                if (row && row.retainedBy && (row.retainedBy.mainView || 0) > 0) {
+                  sessionId = row.id
+                  break
+                }
+              }
+            }
+          } catch (ignored) {
+            sessionId = ''
+          }
+          if (!sessionId) {
+            return h('div', { className: 'ai-idp-pop ai-idp-pop-embedded' },
+              h('div', { className: 'ai-idp-page-empty' }, '打开一个会话后，可在这里管理身份、人格包与候选整理。'))
+          }
+          return h(IdentityPicker, { sessionId: sessionId, rpc: props && props.rpc, embedded: true })
         }
 
         function recapKey(data) {
@@ -4075,6 +4120,40 @@
             } catch (error) {
               warn('cannot wait for ' + HEADER_SLOT, error)
             }
+            try {
+              ctx.slots.inject(SETTINGS_SLOT, function () {
+                try {
+                  var rpc = null
+                  try {
+                    if (ctx.connection && ctx.connection.rpc) rpc = ctx.connection.rpc
+                  } catch (ignored) {
+                    rpc = null
+                  }
+                  return ctx.slots.register(
+                    {
+                      name: SETTINGS_SLOT,
+                      id: SETTINGS_ID,
+                      order: 101,
+                      label: 'Wakefile 设置',
+                    },
+                    function (props) {
+                      var liveRpc = rpc
+                      try {
+                        if (!liveRpc && ctx.connection && ctx.connection.rpc) liveRpc = ctx.connection.rpc
+                      } catch (ignored) {
+                        liveRpc = null
+                      }
+                      return h(SettingsSection, Object.assign({}, props || {}, { rpc: liveRpc }))
+                    }
+                  )
+                } catch (error) {
+                  warn('settings section registration failed', error)
+                  return function () {}
+                }
+              })
+            } catch (error) {
+              warn('cannot wait for ' + SETTINGS_SLOT, error)
+            }
           },
         }
         try {
@@ -4117,6 +4196,8 @@
               slotId: SLOT_ID,
               headerSlot: HEADER_SLOT,
               headerId: HEADER_ID,
+              settingsSlot: SETTINGS_SLOT,
+              settingsId: SETTINGS_ID,
               rpcChannel: RPC_CHANNEL,
               styleId: STYLE_ID,
             },
