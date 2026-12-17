@@ -9,7 +9,7 @@ import type {
 } from "../types.js";
 import { LocalProvider } from "./local.js";
 import { McpProvider } from "./mcp.js";
-import { parseJsonText } from "../util/fs.js";
+import { parseJsonText, writeTextFileAtomic } from "../util/fs.js";
 
 export const DEFAULT_PROVIDERS_FILE = "providers.json";
 export const DEFAULT_DATA_DIR = "memory";
@@ -34,6 +34,51 @@ export function loadProvidersFile(identityDir: string): ProvidersConfig | null {
     return null;
   }
   return parseProvidersConfig(text);
+}
+
+/** Atomically persist a providers config back to `identityDir/providers.json`. */
+export function saveProvidersFile(
+  identityDir: string,
+  config: ProvidersConfig
+): void {
+  writeTextFileAtomic(
+    join(identityDir, DEFAULT_PROVIDERS_FILE),
+    `${JSON.stringify(config, null, 2)}\n`
+  );
+}
+
+/**
+ * Set the default provider for an identity. Reads, mutates and atomically
+ * writes `providers.json`. A single provider needs no `default` (it is
+ * resolved implicitly); the flag is only persisted when there is a real
+ * choice. Returns the updated config.
+ */
+export function setProviderDefault(
+  identityDir: string,
+  name: string
+): ProvidersConfig {
+  const config = loadProvidersFile(identityDir);
+  if (config === null) {
+    throw new AgentIdentityError(
+      "PROVIDER_DEFAULT_MISSING",
+      `No providers.json in ${identityDir}.`
+    );
+  }
+  if (!(name in config.providers)) {
+    throw new AgentIdentityError(
+      "INVALID_ARGS",
+      `provider "${name}" is not defined in providers.json.`
+    );
+  }
+  const next: ProvidersConfig = {
+    schema: 1,
+    providers: config.providers,
+  };
+  if (Object.keys(config.providers).length > 1) {
+    next.default = name;
+  }
+  saveProvidersFile(identityDir, next);
+  return next;
 }
 
 export function parseProvidersConfig(text: string): ProvidersConfig {

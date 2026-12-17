@@ -575,28 +575,29 @@ test("settings.section entry resolves the main session and mounts the picker emb
     };
   };
 
-  // Without a resolvable session the section renders a hint, not the picker.
+  // v1.3.0: the section is a global settings page; it must not resolve a main
+  // session or fall back to the old "open a conversation first" hint.
   bundle.hooks.reset();
-  const empty = render({});
-  assert.equal(empty.type, "div");
-  assert.equal(empty.props?.className, "ai-idp-pop ai-idp-pop-embedded");
-  const hintTexts: string[] = [];
-  for (const k of empty.children ?? []) {
-    if (typeof k === "string") hintTexts.push(k);
-    else {
-      const el = k as { children?: unknown[] };
-      for (const c of el.children ?? []) if (typeof c === "string") hintTexts.push(c);
+  const view = render({});
+  assert.equal(view.type, "div");
+  assert.ok(String(view.props?.className ?? "").includes("ai-idp-pop-embedded"));
+  const texts: string[] = [];
+  const walk = (node: unknown): void => {
+    if (node === null || node === undefined) return;
+    if (Array.isArray(node)) { for (const n of node) walk(n); return; }
+    if (typeof node !== "object") return;
+    const el = node as { type?: unknown; props?: Record<string, unknown>; children?: unknown[] };
+    if (typeof el.type === "function") return;
+    const kids = el.children ?? [];
+    for (const k of kids) {
+      if (typeof k === "string" || typeof k === "number") texts.push(String(k));
+      else walk(k);
     }
-  }
-  assert.ok(hintTexts.some((t) => t.includes("打开一个会话")), `expected hint; got ${hintTexts.join("|")}`);
-
-  // With a main-retained session the section delegates to IdentityPicker in embedded mode.
-  bundle.hooks.reset();
-  const snap = { ids: ["main-1"], byId: { "main-1": { id: "main-1", retainedBy: { mainView: 1 } } }, phase: "ready" };
-  const picker = render({ useSessions: (sel: (s: unknown) => unknown) => sel(snap) });
-  assert.equal(typeof picker.type, "function");
-  assert.equal(picker.props?.sessionId, "main-1");
-  assert.equal(picker.props?.embedded, true);
+  };
+  walk(view);
+  assert.ok(texts.includes("Wakefile 设置"), `expected global settings title; got ${texts.join("|")}`);
+  assert.ok(texts.includes("全局设置 · 不绑定任何会话"));
+  assert.ok(!texts.some((t) => t.includes("打开一个会话")), "global settings must not depend on a session");
 });
 
 test("v1.2.3: embedded settings picker stays open after its initial load effect", () => {

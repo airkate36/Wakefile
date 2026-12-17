@@ -3757,34 +3757,842 @@
           return h(React.Fragment, null, wrapper, popRendered)
         }
 
-        function SettingsSection(props) {
-          var useSessions = props && typeof props.useSessions === 'function' ? props.useSessions : null
-          var sessionId = ''
-          try {
-            if (useSessions) {
-              var snap = useSessions(function (s) { return s })
-              var byId = snap && snap.byId
-              var ids = snap && snap.ids
-              var ordered = Array.isArray(ids) && ids.length
-                ? ids.map(function (k) { return byId ? byId[k] : undefined })
-                : (byId ? Object.keys(byId).map(function (k) { return byId[k] }) : [])
-              for (var i = 0; i < ordered.length; i++) {
-                var row = ordered[i]
-                if (row && row.retainedBy && (row.retainedBy.mainView || 0) > 0) {
-                  sessionId = row.id
-                  break
-                }
-              }
-            }
-          } catch (ignored) {
-            sessionId = ''
+        // ------------------------------------------------------------------
+        // v1.3.0: global settings page (no session). Replaces the old
+        // session-bound SettingsSection. Prefetches `settingsSnapshot` once
+        // into a module-scoped singleton store; the seven tabs render from
+        // that snapshot and never re-issue an RPC on tab switch. Safe writes
+        // go through the Host and refresh the store from the returned (or
+        // re-fetched) snapshot.
+        // ------------------------------------------------------------------
+        var GLOBAL_SNAPSHOT_STORE = { status: 'idle', snapshot: null, error: null, inflight: null, listeners: [] }
+        var GLOBAL_ACTIVE_ID_KEY = 'wakefile.globalActiveIdentity.v1'
+        var GLOBAL_TAB_KEY = 'wakefile.globalTab.v1'
+        var GLOBAL_TABS = [
+          { id: 'identity', label: '身份' },
+          { id: 'persona', label: '人格' },
+          { id: 'memory', label: '记忆' },
+          { id: 'distill', label: '整理' },
+          { id: 'session', label: '会话' },
+          { id: 'connection', label: '连接' },
+          { id: 'system', label: '系统' },
+        ]
+
+        function globalSubscribe(fn) {
+          GLOBAL_SNAPSHOT_STORE.listeners.push(fn)
+          return function () {
+            var list = GLOBAL_SNAPSHOT_STORE.listeners
+            for (var i = 0; i < list.length; i++) if (list[i] === fn) { list.splice(i, 1); break }
           }
-          if (!sessionId) {
-            return h('div', { className: 'ai-idp-pop ai-idp-pop-embedded' },
-              h('div', { className: 'ai-idp-page-empty' }, '打开一个会话后，可在这里管理身份、人格包与候选整理。'))
-          }
-          return h(IdentityPicker, { sessionId: sessionId, rpc: props && props.rpc, embedded: true })
         }
+        function globalPublish() {
+          var list = GLOBAL_SNAPSHOT_STORE.listeners.slice()
+          for (var i = 0; i < list.length; i++) { try { list[i]() } catch (ignored) {} }
+        }
+        function globalSet(status, snapshot, error) {
+          GLOBAL_SNAPSHOT_STORE.status = status
+          GLOBAL_SNAPSHOT_STORE.snapshot = snapshot
+          GLOBAL_SNAPSHOT_STORE.error = error
+          globalPublish()
+        }
+        function fetchGlobalSnapshot(rpc) {
+          if (GLOBAL_SNAPSHOT_STORE.status === 'ready') return Promise.resolve(GLOBAL_SNAPSHOT_STORE.snapshot)
+          if (GLOBAL_SNAPSHOT_STORE.inflight) return GLOBAL_SNAPSHOT_STORE.inflight
+          var p = rpcCall(rpc, 'settingsSnapshot', {}).then(function (res) {
+            GLOBAL_SNAPSHOT_STORE.inflight = null
+            if (res && res.ok) globalSet('ready', res.value, null)
+            else globalSet('error', null, (res && res.error) || { code: 'STATE_IO_ERROR', message: '无法读取设置' })
+            return GLOBAL_SNAPSHOT_STORE.snapshot
+          }, function (e) {
+            GLOBAL_SNAPSHOT_STORE.inflight = null
+            globalSet('error', null, { code: 'STATE_IO_ERROR', message: String((e && e.message) || e || '无法读取设置') })
+            return null
+          })
+          GLOBAL_SNAPSHOT_STORE.inflight = p
+          return p
+        }
+        function invalidateGlobalSnapshot() {
+          GLOBAL_SNAPSHOT_STORE.status = 'idle'
+          GLOBAL_SNAPSHOT_STORE.snapshot = null
+          GLOBAL_SNAPSHOT_STORE.error = null
+        }
+        function refreshGlobalSnapshot(rpc) {
+          invalidateGlobalSnapshot()
+          return fetchGlobalSnapshot(rpc)
+        }
+
+        function gsRead(key) {
+          var ls = catalogStorage()
+          if (!ls) return null
+          try { return ls.getItem(key) } catch (ignored) { return null }
+        }
+        function gsWrite(key, value) {
+          var ls = catalogStorage()
+          if (!ls) return
+          try { ls.setItem(key, value) } catch (ignored) { /* quota / privacy mode */ }
+        }
+
+        function snapIdentities(s) { return (s && Array.isArray(s.identities)) ? s.identities : [] }
+        function snapIdentity(s, id) {
+          var list = snapIdentities(s)
+          for (var i = 0; i < list.length; i++) if (list[i] && list[i].id === id) return list[i]
+          return null
+        }
+        function snapDistillCfg(s) { return (s && s.distill && s.distill.config) || {} }
+        function snapDistillSpecs(s) { return (s && s.distill && Array.isArray(s.distill.specs)) ? s.distill.specs : [] }
+        function snapAudit(s) { return (s && s.distill && Array.isArray(s.distill.audit)) ? s.distill.audit : [] }
+        function snapBackups(s) { return (s && Array.isArray(s.backups)) ? s.backups : [] }
+        function snapWakeSpec(s) { return (s && s.wakeSpec) || { includes: [], labels: {}, defaultInclude: [], defaultMaxChars: 2400 } }
+        function snapBili(s) { return (s && s.bili) || { envOff: false, adapterEnabled: true, protectedPatterns: [] } }
+        function snapPaths(s) { return (s && s.paths) || { home: '', identitiesDir: '', stateDir: '' } }
+        function snapIbyWs(s) { return (s && s.identityByWorkspace) || {} }
+        function snapSelector(s) { return !!(s && s.newSessionSelector) }
+
+        function providerTrustLabel(trust) {
+          if (trust === 'trusted') return '已信任'
+          if (trust === 'untrusted') return '未信任'
+          if (trust === 'config_changed') return '配置已变更'
+          return '未知'
+        }
+        function providerTypeLabel(type) {
+          if (type === 'local') return '本地'
+          if (type === 'mcp') return 'MCP'
+          return type ? String(type) : '无'
+        }
+
+        function GlobalSettings(props) {
+          var rpc = props && props.rpc
+          var snapState = useState(function () {
+            var ready = GLOBAL_SNAPSHOT_STORE.status === 'ready'
+            return { status: ready ? 'ready' : 'loading', snapshot: ready ? GLOBAL_SNAPSHOT_STORE.snapshot : null, error: null }
+          })
+          var snap = snapState[0]
+          var setSnap = snapState[1]
+          var uiState = useState(function () {
+            return {
+              tab: gsRead(GLOBAL_TAB_KEY) || 'identity',
+              activeId: gsRead(GLOBAL_ACTIVE_ID_KEY) || '',
+              busy: null,
+              notice: '',
+              error: null,
+              form: null,
+            }
+          })
+          var ui = uiState[0]
+          var setUi = uiState[1]
+          var mountedRef = useRef(true)
+
+          useEffect(function () {
+            mountedRef.current = true
+            acquireStyle()
+            var onSnap = function () {
+              if (!mountedRef.current) return
+              setSnap({ status: GLOBAL_SNAPSHOT_STORE.status, snapshot: GLOBAL_SNAPSHOT_STORE.snapshot, error: GLOBAL_SNAPSHOT_STORE.error })
+            }
+            var off = globalSubscribe(onSnap)
+            fetchGlobalSnapshot(rpc)
+            return function () { mountedRef.current = false; if (off) off(); releaseStyle() }
+          }, [rpc])
+
+          var identities = snapIdentities(snap.snapshot)
+          var activeId = ui.activeId && snapIdentity(snap.snapshot, ui.activeId) ? ui.activeId : (identities.length ? identities[0].id : '')
+          var activeIdentity = activeId ? snapIdentity(snap.snapshot, activeId) : null
+
+          function patchUi(patch) {
+            setUi(function (prev) { return Object.assign({}, prev, patch) })
+          }
+
+          function runAction(key, promiseFactory) {
+            patchUi({ busy: key, error: null })
+            return Promise.resolve()
+              .then(promiseFactory)
+              .then(function () { patchUi({ busy: null }) })
+              .catch(function (e) {
+                patchUi({ busy: null, error: e || { code: 'STATE_IO_ERROR', message: '操作失败' } })
+              })
+          }
+
+          function setTab(id) {
+            gsWrite(GLOBAL_TAB_KEY, id)
+            patchUi({ tab: id, notice: '', error: null, form: null })
+          }
+
+          function chooseIdentity(id) {
+            gsWrite(GLOBAL_ACTIVE_ID_KEY, id)
+            patchUi({ activeId: id, notice: '', error: null, form: null })
+          }
+
+          function saveDefinition(identityId, expectVersion, text) {
+            return runAction('saveDefinition', function () {
+              return rpcCall(rpc, 'setDefinition', { identityId: identityId, definition: text, expectVersion: expectVersion }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '保存定义失败' }
+                patchUi({ notice: '定义已保存（版本 ' + (res.value && res.value.version) + '）', form: null })
+                return refreshGlobalSnapshot(rpc)
+              })
+            })
+          }
+
+          function createIdentity(name, definition) {
+            return runAction('createIdentity', function () {
+              return rpcCall(rpc, 'createIdentity', { name: name, definition: definition || undefined }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '新建身份失败' }
+                var createdId = res.value && res.value.createdIdentityId
+                var nextSnap = res.value && res.value.snapshot ? res.value.snapshot : null
+                if (nextSnap) {
+                  globalSet('ready', nextSnap, null)
+                  if (createdId) gsWrite(GLOBAL_ACTIVE_ID_KEY, createdId)
+                  patchUi({ notice: '已新建身份', form: null, activeId: createdId || '' })
+                } else {
+                  patchUi({ notice: '已新建身份', form: null })
+                  return refreshGlobalSnapshot(rpc)
+                }
+              })
+            })
+          }
+
+          function deleteIdentity(identityId) {
+            return runAction('deleteIdentity', function () {
+              return rpcCall(rpc, 'deleteIdentity', { identityId: identityId, confirm: identityId }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '删除身份失败' }
+                patchUi({ notice: '已删除身份', form: null, activeId: '' })
+                return refreshGlobalSnapshot(rpc)
+              })
+            })
+          }
+
+          function copyDefaultPack(identityId) {
+            return runAction('copyPack', function () {
+              return rpcCall(rpc, 'copyPersonaPack', { identityId: identityId }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '复制人格包失败' }
+                patchUi({ notice: '已复制为自定义人格包', form: null })
+                return refreshGlobalSnapshot(rpc)
+              })
+            })
+          }
+
+          function createPack(identityId, name, description, text) {
+            return runAction('createPack', function () {
+              return rpcCall(rpc, 'createPersonaPack', {
+                identityId: identityId,
+                name: name,
+                description: description || undefined,
+                blocks: [{ file: '00.md', text: text }],
+              }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '新建人格包失败' }
+                patchUi({ notice: '已新建人格包', form: null })
+                return refreshGlobalSnapshot(rpc)
+              })
+            })
+          }
+
+          function deletePack(identityId, slug) {
+            return runAction('deletePack', function () {
+              return rpcCall(rpc, 'deletePersonaPack', { identityId: identityId, slug: slug }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '删除人格包失败' }
+                patchUi({ notice: '已删除人格包', form: null })
+                return refreshGlobalSnapshot(rpc)
+              })
+            })
+          }
+
+          function saveGlobal(patch, notice) {
+            return runAction('saveGlobal', function () {
+              return rpcCall(rpc, 'setGlobalSettings', patch).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '保存设置失败' }
+                if (res.value) globalSet('ready', res.value, null)
+                patchUi({ notice: notice || '已保存', form: null })
+              })
+            })
+          }
+
+          function setDefaultProviderAction(identityId, provider) {
+            return runAction('setDefaultProvider', function () {
+              return rpcCall(rpc, 'setDefaultProvider', { identityId: identityId, provider: provider }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '设置默认 provider 失败' }
+                if (res.value) globalSet('ready', res.value, null)
+                patchUi({ notice: '已设为默认 provider' })
+              })
+            })
+          }
+
+          function setProviderTrustAction(identityId, provider, trusted) {
+            return runAction('setProviderTrust', function () {
+              return rpcCall(rpc, 'setProviderTrust', { identityId: identityId, provider: provider, trusted: trusted }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '更新 provider 信任失败' }
+                if (res.value) globalSet('ready', res.value, null)
+                patchUi({ notice: trusted ? '已信任该 provider' : '已撤销信任' })
+              })
+            })
+          }
+
+          function setAnchorMemoryAction(identityId, anchorMemory) {
+            return runAction('setAnchorMemory', function () {
+              return rpcCall(rpc, 'setAnchorMemory', { identityId: identityId, anchorMemory: anchorMemory }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '更新锚点记忆失败' }
+                if (res.value) globalSet('ready', res.value, null)
+                patchUi({ notice: anchorMemory === 'chain' ? '已开启锚点链记忆' : '已关闭锚点记忆' })
+              })
+            })
+          }
+
+          function decideCandidate(identityId, candidateId, action) {
+            return runAction('decideCandidate', function () {
+              return rpcCall(rpc, 'decideCandidate', { identityId: identityId, candidateId: candidateId, action: action }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '处理候选失败' }
+                patchUi({ notice: action === 'accept' ? '已接受候选' : '已拒绝候选' })
+                return refreshGlobalSnapshot(rpc)
+              })
+            })
+          }
+
+          // ------------------------------------------------------------------
+          // tab bodies (pure render from snapshot + actions)
+          // ------------------------------------------------------------------
+          function renderTabBar() {
+            var tabs = []
+            for (var i = 0; i < GLOBAL_TABS.length; i++) {
+              var t = GLOBAL_TABS[i]
+              tabs.push(h(
+                'button',
+                {
+                  key: t.id,
+                  type: 'button',
+                  className: 'ai-idp-review-tab' + (ui.tab === t.id ? ' is-active' : ''),
+                  'aria-pressed': ui.tab === t.id ? 'true' : 'false',
+                  onClick: function (id) { return function () { setTab(id) } }(t.id),
+                },
+                t.label
+              ))
+            }
+            return h('div', { className: 'ai-idp-review-tabs', role: 'tablist', style: { flexWrap: 'wrap' } }, tabs)
+          }
+
+          function renderIdentityPicker() {
+            if (!identities.length) {
+              return h('div', { className: 'ai-idp-empty' }, '暂无身份。可在下方「新建身份」创建第一个身份。')
+            }
+            var opts = identities.map(function (idn) {
+              return h('option', { key: idn.id, value: idn.id }, (idn.name || idn.id) + (idn.valid === false ? '（无效）' : ''))
+            })
+            return h(
+              'div',
+              { className: 'ai-idp-field' },
+              h('label', { className: 'ai-idp-field-label' }, '作用身份', h('span', {}, '本地记忆 · 默认最近使用')),
+              h(
+                'select',
+                {
+                  className: 'ai-idp-input',
+                  value: activeId,
+                  onChange: function (ev) { chooseIdentity(ev.target.value) },
+                },
+                opts
+              )
+            )
+          }
+
+          function renderIdentityTab() {
+            var rows = identities.map(function (idn) {
+              var prov = idn.provider
+              var provText = prov && prov.name ? (prov.name + ' · ' + providerTypeLabel(prov.type) + ' · ' + providerTrustLabel(prov.trust)) : '未配置 provider'
+              return h(
+                'div',
+                { key: idn.id, className: 'ai-idp-item' },
+                h('div', { className: 'ai-idp-avatar' }, firstChar(idn.name || idn.id)),
+                h(
+                  'div',
+                  { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-line' },
+                    h('span', { className: 'ai-idp-item-title' }, idn.name || idn.id),
+                    idn.valid === false ? h('span', { className: 'ai-idp-tag is-warn' }, '无效') : null),
+                  h('div', { className: 'ai-idp-desc' }, 'uid ' + (idn.uid || '—') + ' · 定义 v' + (idn.definitionVersion || 0)),
+                  h('div', { className: 'ai-idp-desc' }, provText),
+                  h('div', { className: 'ai-idp-desc' }, '人格包 ' + (idn.personaPacks ? idn.personaPacks.length : 0) + ' 个')
+                ),
+                h(
+                  'div',
+                  { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'editDefinition', identityId: idn.id } }) } }, '编辑定义'),
+                  h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'deleteIdentity', identityId: idn.id } }) } }, '删除')
+                )
+              )
+            })
+            return h(
+              'div',
+              null,
+              h('div', { className: 'ai-idp-group' }, '身份列表（' + identities.length + '）'),
+              identities.length ? rows : h('div', { className: 'ai-idp-empty' }, '暂无身份'),
+              h('div', { className: 'ai-idp-sep' }),
+              h(
+                'div',
+                { className: 'ai-idp-actions', style: { justifyContent: 'flex-start', padding: '0 12px 8px' } },
+                h('button', { type: 'button', className: 'ai-idp-btn', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'createIdentity' } }) } }, '新建身份')
+              )
+            )
+          }
+
+          function renderPersonaTab() {
+            if (!activeIdentity) return h('div', { className: 'ai-idp-empty' }, '请先选择一个身份。')
+            var packs = activeIdentity.personaPacks || []
+            var maxChars = activeIdentity.wake ? activeIdentity.wake.maxChars : 2400
+            var rows = packs.map(function (p) {
+              var isDefault = !!p.isDefault
+              return h(
+                'div',
+                { key: p.slug, className: 'ai-idp-item' },
+                h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'persona', size: 14 })),
+                h(
+                  'div',
+                  { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-line' },
+                    h('span', { className: 'ai-idp-item-title' }, p.name || p.slug),
+                    isDefault ? h('span', { className: 'ai-idp-tag' }, '默认') : null),
+                  h('div', { className: 'ai-idp-desc ai-idp-pack-desc' }, p.description || '（无描述）'),
+                  h('div', { className: 'ai-idp-desc' }, p.chars + ' 字 / 上限 ' + maxChars)
+                ),
+                h(
+                  'div',
+                  { className: 'ai-idp-trail' },
+                  isDefault
+                    ? h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { copyDefaultPack(activeId) } }, '复制为自定义人格包')
+                    : h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'deletePack', identityId: activeId, slug: p.slug } }) } }, '删除')
+                )
+              )
+            })
+            return h(
+              'div',
+              null,
+              h('div', { className: 'ai-idp-group' }, '人格包（' + activeIdentity.name + ' · ' + packs.length + '）'),
+              packs.length ? rows : h('div', { className: 'ai-idp-empty' }, '该身份暂无可用人格包'),
+              h('div', { className: 'ai-idp-sep' }),
+              h(
+                'div',
+                { className: 'ai-idp-actions', style: { justifyContent: 'flex-start', padding: '0 12px 8px' } },
+                h('button', { type: 'button', className: 'ai-idp-btn', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'createPack', identityId: activeId } }) } }, '新建人格包')
+              )
+            )
+          }
+
+          function renderMemoryTab() {
+            if (!activeIdentity) return h('div', { className: 'ai-idp-empty' }, '请先选择一个身份。')
+            var prov = activeIdentity.provider
+            var providers = Array.isArray(activeIdentity.providers) ? activeIdentity.providers.filter(function (p) { return p && p.name }) : (prov && prov.name ? [prov] : [])
+            var anchorMemory = activeIdentity.anchorMemory || 'chain'
+            var wake = activeIdentity.wake || { include: [], maxChars: 2400 }
+            var wakeSpec = snapWakeSpec(snap.snapshot)
+            var includeLabels = (wake.include || []).map(function (inc) { return wakeSpec.labels[inc] || inc }).join('、') || '（空）'
+            var providerRows = providers.map(function (p) {
+              return h(
+                'div',
+                { key: p.name, className: 'ai-idp-item' },
+                h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'workspace', size: 14 })),
+                h('div', { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-item-title' }, p.name + (p.isDefault ? '（默认）' : '')),
+                  h('div', { className: 'ai-idp-desc' }, providerTypeLabel(p.type) + ' · ' + providerTrustLabel(p.trust))),
+                h('div', { className: 'ai-idp-trail' },
+                  p.isDefault ? null : h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { setDefaultProviderAction(activeId, p.name) } }, '设为默认'),
+                  p.trust === 'trusted'
+                    ? h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { setProviderTrustAction(activeId, p.name, false) } }, '撤销信任')
+                    : h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { setProviderTrustAction(activeId, p.name, true) } }, '信任'))
+              )
+            })
+            return h(
+              'div',
+              null,
+              h('div', { className: 'ai-idp-group' }, '记忆 provider'),
+              providerRows.length ? providerRows : h('div', { className: 'ai-idp-empty' }, '未配置 provider；请在身份目录配置 providers.json。'),
+              h('div', { className: 'ai-idp-group' }, '锚点记忆'),
+              h('div', { className: 'ai-idp-item' },
+                h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'lock', size: 14 })),
+                h('div', { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-item-title' }, '按接续关系过滤记忆'),
+                  h('div', { className: 'ai-idp-desc' }, anchorMemory === 'chain' ? '已开启：只召回本会话与接续链的记忆' : '已关闭：不按锚点链过滤记忆')),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { setAnchorMemoryAction(activeId, anchorMemory === 'chain' ? 'off' : 'chain') } }, anchorMemory === 'chain' ? '关闭' : '开启'))),
+              h('div', { className: 'ai-idp-group' }, 'Wake 注入'),
+              h('div', { className: 'ai-idp-item' },
+                h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'lock', size: 14 })),
+                h('div', { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-item-title' }, '注入字段'),
+                  h('div', { className: 'ai-idp-desc' }, includeLabels),
+                  h('div', { className: 'ai-idp-desc' }, 'maxChars ' + wake.maxChars + ' · onError ' + wake.onError))),
+              h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), 'provider 密钥与 MCP 命令参数不在本页暴露。')
+            )
+          }
+
+          function distillDraft() {
+            if (ui.form && ui.form.kind === 'distill' && ui.form.draft) return ui.form.draft
+            return snapDistillCfg(snap.snapshot)
+          }
+
+          function renderDistillTab() {
+            var cfg = distillDraft()
+            var specs = snapDistillSpecs(snap.snapshot)
+            var audit = snapAudit(snap.snapshot)
+            var fields = []
+            for (var i = 0; i < specs.length; i++) {
+              var sp = specs[i]
+              var val = cfg[sp.key]
+              var control = null
+              if (sp.kind === 'enum') {
+                var enumOpts = (sp.enum || []).map(function (ev) {
+                  return h('option', { key: String(ev), value: String(ev) }, String(ev))
+                })
+                control = h(
+                  'select',
+                  {
+                    className: 'ai-idp-input',
+                    value: val === undefined || val === null ? '' : String(val),
+                    onChange: function (key) { return function (ev) { patchDistillField(key, ev.target.value) } }(sp.key),
+                  },
+                  enumOpts
+                )
+              } else if (sp.kind === 'kinds') {
+                var kindBoxes = (sp.enum || []).map(function (k) {
+                  var isSoul = String(k) === 'soul'
+                  var on = !isSoul && Array.isArray(val) && val.indexOf(k) !== -1
+                  return h(
+                    'label',
+                    { key: String(k), className: 'ai-idp-anchor-check', style: { marginRight: '12px', opacity: isSoul ? 0.55 : 1 } },
+                    h('input', { type: 'checkbox', checked: on, disabled: isSoul, onChange: isSoul ? undefined : function () { patchDistillKind(String(k), !on) } }),
+                    String(k) + (isSoul ? '（后续版本）' : '')
+                  )
+                })
+                control = h('div', { style: { display: 'flex', flexWrap: 'wrap', paddingTop: '8px' } }, kindBoxes)
+              } else if (sp.kind === 'int') {
+                control = h(
+                  'input',
+                  {
+                    type: 'number',
+                    className: 'ai-idp-input',
+                    min: sp.min,
+                    max: sp.max,
+                    value: val === undefined || val === null ? '' : String(val),
+                    onChange: function (key) { return function (ev) { patchDistillField(key, ev.target.value) } }(sp.key),
+                  }
+                )
+              } else {
+                control = h(
+                  'input',
+                  {
+                    type: 'text',
+                    className: 'ai-idp-input',
+                    placeholder: '（未配置）',
+                    value: val === undefined || val === null ? '' : String(val),
+                    onChange: function (key) { return function (ev) { patchDistillField(key, ev.target.value) } }(sp.key),
+                  }
+                )
+              }
+              fields.push(h(
+                'div',
+                { key: sp.key, className: 'ai-idp-field' },
+                h('label', { className: 'ai-idp-field-label' }, sp.label, h('span', {}, (sp.advanced ? '高级 · ' : '') + (sp.help || ''))),
+                control
+              ))
+            }
+            var auditRows = audit.length
+              ? audit.slice(0, 10).map(function (a, idx) {
+                  var at = a.at ? formatTime(a.at) : ''
+                  return h('div', { key: idx, className: 'ai-idp-item' },
+                    h('div', { className: 'ai-idp-body' },
+                      h('div', { className: 'ai-idp-item-title' }, (a.outcome || '?') + ' · ' + at),
+                      h('div', { className: 'ai-idp-desc' }, a.reason || '')))
+                })
+              : [h('div', { key: 'empty', className: 'ai-idp-empty' }, '暂无整理记录')]
+            return h(
+              'div',
+              null,
+              h('div', { className: 'ai-idp-group' }, '自动整理设置（全部字段）'),
+              h('div', { className: 'ai-idp-form' }, fields),
+              h(
+                'div',
+                { className: 'ai-idp-actions' },
+                h('button', { type: 'button', className: 'ai-idp-btn-primary', disabled: ui.busy !== null, onClick: function () { saveDistill() } }, '保存整理设置')
+              ),
+              h('div', { className: 'ai-idp-sep' }),
+              h('div', { className: 'ai-idp-group' }, '最近整理记录'),
+              auditRows,
+              h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), '手动「现在整理」针对某个会话运行；请到该会话的身份面板触发。')
+            )
+          }
+
+          function patchDistillField(key, raw) {
+            var draft = Object.assign({}, distillDraft())
+            var sp = null
+            var specs = snapDistillSpecs(snap.snapshot)
+            for (var i = 0; i < specs.length; i++) if (specs[i].key === key) sp = specs[i]
+            if (sp && sp.kind === 'int') {
+              var n = raw === '' ? '' : Number(raw)
+              draft[key] = (raw === '' || !isFinite(n)) ? undefined : n
+            } else {
+              draft[key] = raw
+            }
+            patchUi({ form: { kind: 'distill', draft: draft } })
+          }
+
+          function patchDistillKind(kind, on) {
+            if (kind === 'soul') return
+            var draft = Object.assign({}, distillDraft())
+            var kinds = Array.isArray(draft.kinds) ? draft.kinds.slice() : []
+            var idx = kinds.indexOf(kind)
+            if (on && idx === -1) kinds.push(kind)
+            if (!on && idx !== -1) kinds.splice(idx, 1)
+            draft.kinds = kinds
+            patchUi({ form: { kind: 'distill', draft: draft } })
+          }
+
+          function saveDistill() {
+            var draft = distillDraft()
+            // provider/model must be paired; drop unpaired empties before send.
+            var clean = Object.assign({}, draft)
+            if (Array.isArray(clean.kinds)) {
+              clean.kinds = clean.kinds.filter(function (k) { return k !== 'soul' })
+              if (!clean.kinds.length) clean.kinds = ['memory']
+            }
+            if ((clean.provider === '' || clean.provider === undefined) !== (clean.model === '' || clean.model === undefined)) {
+              if (!clean.provider) delete clean.provider
+              if (!clean.model) delete clean.model
+            }
+            Object.keys(clean).forEach(function (k) {
+              if (clean[k] === undefined || clean[k] === '') {
+                if (k === 'provider' || k === 'model') delete clean[k]
+                else if (k === 'mode' || k === 'kinds') { /* keep required */ }
+              }
+            })
+            return saveGlobal({ distill: clean }, '整理设置已保存')
+          }
+
+          function renderSessionTab() {
+            var selector = snapSelector(snap.snapshot)
+            var ibyws = snapIbyWs(snap.snapshot)
+            var entries = Object.keys(ibyws).map(function (dir) {
+              return h('div', { key: dir, className: 'ai-idp-item' },
+                h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'workspace', size: 14 })),
+                h('div', { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-item-title' }, ibyws[dir]),
+                  h('div', { className: 'ai-idp-desc' }, dir)))
+            })
+            return h(
+              'div',
+              null,
+              h('div', { className: 'ai-idp-group' }, '新会话选择器'),
+              h('div', { className: 'ai-idp-item' },
+                h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'plus', size: 14 })),
+                h('div', { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-item-title' }, '新会话身份选择器'),
+                  h('div', { className: 'ai-idp-desc' }, selector ? '已启用' : '已关闭')),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { saveGlobal({ newSessionSelector: !selector }, selector ? '已关闭选择器' : '已启用选择器') } }, selector ? '关闭' : '启用'))),
+              h('div', { className: 'ai-idp-group' }, '工作区 → 身份映射'),
+              entries.length ? entries : h('div', { className: 'ai-idp-empty' }, '暂无工作区映射'),
+              h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), '映射管理请先在下方补充；当前仅展示现有映射。')
+            )
+          }
+
+          function renderConnectionTab() {
+            var bili = snapBili(snap.snapshot)
+            var patterns = bili.protectedPatterns || []
+            return h(
+              'div',
+              null,
+              h('div', { className: 'ai-idp-group' }, 'bili 适配器'),
+              h('div', { className: 'ai-idp-item' },
+                h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'gear', size: 14 })),
+                h('div', { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-item-title' }, '适配器开关'),
+                  h('div', { className: 'ai-idp-desc' }, bili.envOff ? '已被环境变量 WAKEFILE_BILI_ADAPTER=off 强制关闭' : (bili.adapterEnabled ? '已启用' : '已关闭'))),
+                bili.envOff
+                  ? null
+                  : h('div', { className: 'ai-idp-trail' },
+                      h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { saveGlobal({ biliAdapterEnabled: !bili.adapterEnabled }, bili.adapterEnabled ? '已关闭适配器' : '已启用适配器') } }, bili.adapterEnabled ? '关闭' : '启用'))),
+              h('div', { className: 'ai-idp-group' }, '保护标记'),
+              patterns.length
+                ? patterns.map(function (p) { return h('div', { key: p, className: 'ai-idp-item' }, h('div', { className: 'ai-idp-body' }, h('div', { className: 'ai-idp-item-title' }, p))) })
+                : h('div', { className: 'ai-idp-empty' }, '无保护标记')
+            )
+          }
+
+          function renderSystemTab() {
+            var paths = snapPaths(snap.snapshot)
+            var backups = snapBackups(snap.snapshot)
+            var rows = backups.map(function (b) {
+              return h('div', { key: b.backupId, className: 'ai-idp-item' },
+                h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'history', size: 14 })),
+                h('div', { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-item-title' }, b.slug),
+                  h('div', { className: 'ai-idp-desc' }, 'uid ' + b.uid + ' · ' + (b.deletedAt ? formatTime(b.deletedAt) : '') + (b.forced ? ' · 强制' : ''))))
+            })
+            return h(
+              'div',
+              null,
+              h('div', { className: 'ai-idp-group' }, '版本与路径'),
+              h('div', { className: 'ai-idp-item' },
+                h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'info', size: 14 })),
+                h('div', { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-item-title' }, 'wakefile-core v' + (snap.snapshot && snap.snapshot.version ? snap.snapshot.version : '?')),
+                  h('div', { className: 'ai-idp-desc', style: { whiteSpace: 'normal', overflow: 'visible' } }, 'home: ' + paths.home),
+                  h('div', { className: 'ai-idp-desc', style: { whiteSpace: 'normal', overflow: 'visible' } }, 'identities: ' + paths.identitiesDir),
+                  h('div', { className: 'ai-idp-desc', style: { whiteSpace: 'normal', overflow: 'visible' } }, 'state: ' + paths.stateDir))),
+              h('div', { className: 'ai-idp-group' }, '回收站（' + backups.length + '）'),
+              backups.length ? rows : h('div', { className: 'ai-idp-empty' }, '回收站为空'),
+              h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), '回收站恢复、导入导出、定义历史恢复暂为只读，请走 CLI。')
+            )
+          }
+
+          function renderForm() {
+            var form = ui.form
+            if (!form) return null
+            if (form.kind === 'editDefinition') {
+              var idn = snapIdentity(snap.snapshot, form.identityId)
+              if (!idn) return null
+              return h(
+                'div',
+                { className: 'ai-idp-form', style: { borderTop: '1px solid rgba(157,181,205,.12)', marginTop: '8px', paddingTop: '10px' } },
+                h('label', { className: 'ai-idp-field-label' }, '编辑定义 · ' + (idn.name || idn.id) + '（当前 v' + (idn.definitionVersion || 0) + '）'),
+                h('textarea', {
+                  className: 'ai-idp-textarea',
+                  defaultValue: idn.definition || '',
+                  placeholder: '在此输入该身份的定义…',
+                }),
+                h(
+                  'div',
+                  { className: 'ai-idp-actions' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button',
+                    className: 'ai-idp-btn-primary',
+                    disabled: ui.busy !== null,
+                    onClick: function (ev) {
+                      var ta = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form').querySelector('textarea') : null
+                      if (!ta) return
+                      saveDefinition(form.identityId, idn.definitionVersion || 0, ta.value)
+                    },
+                  }, '保存定义')
+                )
+              )
+            }
+            if (form.kind === 'createIdentity') {
+              return h(
+                'div',
+                { className: 'ai-idp-form', style: { borderTop: '1px solid rgba(157,181,205,.12)', marginTop: '8px', paddingTop: '10px' } },
+                h('label', { className: 'ai-idp-field-label' }, '新建身份'),
+                h('input', { className: 'ai-idp-input', placeholder: '名称（如「远」）' }),
+                h('textarea', { className: 'ai-idp-textarea', placeholder: '可选：初始定义', style: { marginTop: '8px' } }),
+                h(
+                  'div',
+                  { className: 'ai-idp-actions' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button',
+                    className: 'ai-idp-btn-primary',
+                    disabled: ui.busy !== null,
+                    onClick: function (ev) {
+                      var box = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form') : null
+                      if (!box) return
+                      var inputs = box.querySelectorAll('input')
+                      var name = inputs && inputs[0] ? inputs[0].value : ''
+                      var tas = box.querySelectorAll('textarea')
+                      var def = tas && tas[0] ? tas[0].value : ''
+                      if (!name || !name.trim()) { patchUi({ error: { code: 'INVALID_ARGS', message: '名称不能为空' } }); return }
+                      createIdentity(name.trim(), def)
+                    },
+                  }, '创建')
+                )
+              )
+            }
+            if (form.kind === 'deleteIdentity') {
+              var didn = snapIdentity(snap.snapshot, form.identityId)
+              return h(
+                'div',
+                { className: 'ai-idp-confirm' },
+                h('div', { className: 'ai-idp-confirm-text' }, '确认删除身份「' + (didn ? (didn.name || didn.id) : form.identityId) + '」？删除前会备份到回收站。'),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', { type: 'button', className: 'ai-idp-btn-danger', disabled: ui.busy !== null, onClick: function () { deleteIdentity(form.identityId) } }, '确认删除'))
+              )
+            }
+            if (form.kind === 'createPack') {
+              return h(
+                'div',
+                { className: 'ai-idp-form', style: { borderTop: '1px solid rgba(157,181,205,.12)', marginTop: '8px', paddingTop: '10px' } },
+                h('label', { className: 'ai-idp-field-label' }, '新建人格包'),
+                h('input', { className: 'ai-idp-input', placeholder: '名称' }),
+                h('input', { className: 'ai-idp-input', placeholder: '描述（可选）', style: { marginTop: '8px' } }),
+                h('textarea', { className: 'ai-idp-textarea', placeholder: '人格文本', style: { marginTop: '8px' } }),
+                h(
+                  'div',
+                  { className: 'ai-idp-actions' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button',
+                    className: 'ai-idp-btn-primary',
+                    disabled: ui.busy !== null,
+                    onClick: function (ev) {
+                      var box = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form') : null
+                      if (!box) return
+                      var inputs = box.querySelectorAll('input')
+                      var name = inputs && inputs[0] ? inputs[0].value : ''
+                      var desc = inputs && inputs[1] ? inputs[1].value : ''
+                      var tas = box.querySelectorAll('textarea')
+                      var text = tas && tas[0] ? tas[0].value : ''
+                      if (!name || !name.trim()) { patchUi({ error: { code: 'INVALID_ARGS', message: '名称不能为空' } }); return }
+                      createPack(form.identityId, name.trim(), desc, text)
+                    },
+                  }, '创建')
+                )
+              )
+            }
+            if (form.kind === 'deletePack') {
+              return h(
+                'div',
+                { className: 'ai-idp-confirm' },
+                h('div', { className: 'ai-idp-confirm-text' }, '确认删除人格包「' + form.slug + '」？默认人格包不可删除。'),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', { type: 'button', className: 'ai-idp-btn-danger', disabled: ui.busy !== null, onClick: function () { deletePack(form.identityId, form.slug) } }, '确认删除'))
+              )
+            }
+            return null
+          }
+
+          var tabBody = null
+          if (ui.tab === 'identity') tabBody = renderIdentityTab()
+          else if (ui.tab === 'persona') tabBody = renderPersonaTab()
+          else if (ui.tab === 'memory') tabBody = renderMemoryTab()
+          else if (ui.tab === 'distill') tabBody = renderDistillTab()
+          else if (ui.tab === 'session') tabBody = renderSessionTab()
+          else if (ui.tab === 'connection') tabBody = renderConnectionTab()
+          else tabBody = renderSystemTab()
+
+          return h(
+            'div',
+            { className: 'ai-idp-pop ai-idp-pop-embedded', style: { maxHeight: 'calc(100vh - 120px)', overflowY: 'auto' } },
+            h(
+              'div',
+              { className: 'ai-idp-header' },
+              h('div', { className: 'ai-idp-heading' },
+                h('div', { className: 'ai-idp-title' }, 'Wakefile 设置'),
+                h('div', { className: 'ai-idp-subtitle' }, '全局设置 · 不绑定任何会话')),
+              snap.snapshot && snap.snapshot.version
+                ? h('span', { className: 'ai-idp-badge' }, 'v' + snap.snapshot.version)
+                : null
+            ),
+            h('div', { className: 'ai-idp-form', style: { paddingBottom: '4px' } }, renderIdentityPicker()),
+            h('div', { className: 'ai-idp-form', style: { paddingTop: '0', paddingBottom: '4px' } }, renderTabBar()),
+            snap.status === 'loading'
+              ? h('div', { className: 'ai-idp-loading' }, '正在读取设置…')
+              : (snap.status === 'error'
+                  ? h(AlertBlock, { error: snap.error, onRetry: function () { refreshGlobalSnapshot(rpc) } })
+                  : h('div', { className: 'ai-idp-body', style: { padding: '2px 4px 10px' } },
+                      ui.error ? h(AlertBlock, { error: ui.error }) : null,
+                      ui.notice ? h('div', { className: 'ai-idp-saved' }, ui.notice) : null,
+                      renderForm(),
+                      tabBody))
+          )
+        }
+
+        // Legacy alias so the settings.section registration and any older
+        // reference keeps resolving; the page itself is now global.
+        var SettingsSection = GlobalSettings
 
         function recapKey(data) {
           return data ? String(data.sessionId || '') + '|' + String(data.selectable) : 'none'
@@ -4153,6 +4961,19 @@
               })
             } catch (error) {
               warn('cannot wait for ' + SETTINGS_SLOT, error)
+            }
+            // v1.3.0: warm the global settings snapshot once when the Web
+            // client starts, so opening 设置 never begins with a spinner.
+            try {
+              var bootRpc = null
+              try {
+                if (ctx.connection && ctx.connection.rpc) bootRpc = ctx.connection.rpc
+              } catch (ignored) {
+                bootRpc = null
+              }
+              if (bootRpc) fetchGlobalSnapshot(bootRpc)
+            } catch (ignored) {
+              /* prefetch is best-effort; the settings page retries on demand */
             }
           },
         }

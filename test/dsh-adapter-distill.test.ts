@@ -434,7 +434,13 @@ test("B-7: static inject list is unchanged and distill.ts only imports read-only
   const specifiers = [...src.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(
     [...new Set(specifiers)].sort(),
-    ["../candidate.js", "../util/text.js", "node:fs", "node:path"].sort()
+    [
+      "../candidate.js",
+      "../settings-schema.js",
+      "../util/text.js",
+      "node:fs",
+      "node:path",
+    ].sort()
   );
   const candidateImport = /import\s*\{([^}]*)\}\s*from\s*"\.\.\/candidate\.js"/.exec(src);
   assert.ok(candidateImport, "distill.ts must import from candidate.ts");

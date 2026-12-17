@@ -13,194 +13,29 @@ import path from "node:path";
 import { codePointLength, sha256Hex } from "../util/text.js";
 import { ingestCandidates } from "../candidate.js";
 
+import type { DistillConfig } from "../settings-schema.js";
+
 // ---------------------------------------------------------------------------
-// Config (design §4.2)
+// Config — moved to src/settings-schema.ts (single source for defaults,
+// ranges, enums). Re-exported so every existing importer keeps working.
 // ---------------------------------------------------------------------------
 
-export type DistillMode = "off" | "idle";
-export const DISTILL_MODES: readonly DistillMode[] = ["off", "idle"];
-export const DISTILL_KINDS = ["memory", "definition", "soul"] as const;
-export type DistillKind = (typeof DISTILL_KINDS)[number];
-
-export interface DistillConfig {
-  mode: DistillMode;
-  /** Required (with `model`) when `mode === "idle"`; always paired when given. */
-  provider?: string;
-  model?: string;
-  /** Candidate kinds the prompt output is allowed to produce. Default [memory]. */
-  kinds: DistillKind[];
-  /** Number of trailing deriveMessages() entries considered (tail window). */
-  windowMessages: number;
-  /** Max code points of transcript material sent as the user message. */
-  maxInputChars: number;
-  maxOutputTokens: number;
-  timeoutMs: number;
-  idleDelayMs: number;
-  minNewUserMessages: number;
-  maxRunsPerHour: number;
-  maxRunsPerDay: number;
-  maxCandidatesPerRun: number;
-  /** 0 or 1: at most one backoff retry, only on RATE_LIMIT. */
-  maxRetries: 0 | 1;
-}
-
-export const DEFAULT_DISTILL_CONFIG: DistillConfig = {
-  mode: "off",
-  kinds: ["memory"],
-  windowMessages: 40,
-  maxInputChars: 12000,
-  maxOutputTokens: 1500,
-  timeoutMs: 45000,
-  idleDelayMs: 1500,
-  minNewUserMessages: 1,
-  maxRunsPerHour: 4,
-  maxRunsPerDay: 20,
-  maxCandidatesPerRun: 10,
-  maxRetries: 0,
-};
-
-const DISTILL_CONFIG_KEYS = new Set([
-  "mode",
-  "provider",
-  "model",
-  "kinds",
-  "windowMessages",
-  "maxInputChars",
-  "maxOutputTokens",
-  "timeoutMs",
-  "idleDelayMs",
-  "minNewUserMessages",
-  "maxRunsPerHour",
-  "maxRunsPerDay",
-  "maxCandidatesPerRun",
-  "maxRetries",
-]);
-
-function readInteger(
-  key: string,
-  value: unknown,
-  min: number,
-  max: number
-): number {
-  if (
-    typeof value !== "number" ||
-    !Number.isInteger(value) ||
-    value < min ||
-    value > max
-  ) {
-    throw new Error(
-      `wakefile config.distill.${key} must be an integer between ${min} and ${max}.`
-    );
-  }
-  return value;
-}
-
-/**
- * Strict validation of the `distill` block. Unknown keys, wrong types,
- * out-of-range integers, unpaired provider/model and a missing route in idle
- * mode all throw at startup so a misconfiguration is never silent.
- */
-export function normalizeDistillConfig(raw: unknown): DistillConfig {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error("wakefile config.distill must be an object.");
-  }
-  const obj = raw as Record<string, unknown>;
-  for (const key of Object.keys(obj)) {
-    if (!DISTILL_CONFIG_KEYS.has(key)) {
-      throw new Error(`wakefile config.distill has unknown field: ${key}`);
-    }
-  }
-  const out: DistillConfig = {
-    ...DEFAULT_DISTILL_CONFIG,
-    kinds: [...DEFAULT_DISTILL_CONFIG.kinds],
-  };
-
-  if (obj["mode"] !== undefined) {
-    if (obj["mode"] !== "off" && obj["mode"] !== "idle") {
-      throw new Error('wakefile config.distill.mode must be "off" or "idle".');
-    }
-    out.mode = obj["mode"];
-  }
-
-  const readRoutePart = (key: "provider" | "model"): string | undefined => {
-    const value = obj[key];
-    if (value === undefined) return undefined;
-    if (typeof value !== "string" || value.trim() === "") {
-      throw new Error(`wakefile config.distill.${key} must be a non-empty string.`);
-    }
-    return value.trim();
-  };
-  const provider = readRoutePart("provider");
-  const model = readRoutePart("model");
-  if ((provider === undefined) !== (model === undefined)) {
-    throw new Error(
-      "wakefile config.distill.provider and config.distill.model must be configured together."
-    );
-  }
-  if (out.mode === "idle" && provider === undefined) {
-    throw new Error(
-      'wakefile config.distill.provider and config.distill.model are required when mode is "idle".'
-    );
-  }
-  if (provider !== undefined) out.provider = provider;
-  if (model !== undefined) out.model = model;
-
-  if (obj["kinds"] !== undefined) {
-    const kinds = obj["kinds"];
-    if (!Array.isArray(kinds)) {
-      throw new Error('wakefile config.distill.kinds must be an array of "memory" | "definition" | "soul".');
-    }
-    const seen = new Set<DistillKind>();
-    for (const kind of kinds) {
-      if (kind !== "memory" && kind !== "definition" && kind !== "soul") {
-        throw new Error(
-          'wakefile config.distill.kinds entries must be "memory", "definition" or "soul".'
-        );
-      }
-      if (seen.has(kind)) {
-        throw new Error(`wakefile config.distill.kinds repeats ${JSON.stringify(kind)}.`);
-      }
-      seen.add(kind);
-    }
-    out.kinds = [...seen];
-  }
-
-  if (obj["windowMessages"] !== undefined) {
-    out.windowMessages = readInteger("windowMessages", obj["windowMessages"], 1, 500);
-  }
-  if (obj["maxInputChars"] !== undefined) {
-    out.maxInputChars = readInteger("maxInputChars", obj["maxInputChars"], 1, 1_000_000);
-  }
-  if (obj["maxOutputTokens"] !== undefined) {
-    out.maxOutputTokens = readInteger("maxOutputTokens", obj["maxOutputTokens"], 1, 100_000);
-  }
-  if (obj["timeoutMs"] !== undefined) {
-    out.timeoutMs = readInteger("timeoutMs", obj["timeoutMs"], 1, 600_000);
-  }
-  if (obj["idleDelayMs"] !== undefined) {
-    out.idleDelayMs = readInteger("idleDelayMs", obj["idleDelayMs"], 0, 600_000);
-  }
-  if (obj["minNewUserMessages"] !== undefined) {
-    out.minNewUserMessages = readInteger("minNewUserMessages", obj["minNewUserMessages"], 1, 1000);
-  }
-  if (obj["maxRunsPerHour"] !== undefined) {
-    out.maxRunsPerHour = readInteger("maxRunsPerHour", obj["maxRunsPerHour"], 1, 1000);
-  }
-  if (obj["maxRunsPerDay"] !== undefined) {
-    out.maxRunsPerDay = readInteger("maxRunsPerDay", obj["maxRunsPerDay"], 1, 10000);
-  }
-  if (obj["maxCandidatesPerRun"] !== undefined) {
-    out.maxCandidatesPerRun = readInteger("maxCandidatesPerRun", obj["maxCandidatesPerRun"], 1, 10);
-  }
-  if (obj["maxRetries"] !== undefined) {
-    const retries = obj["maxRetries"];
-    if (retries !== 0 && retries !== 1) {
-      throw new Error("wakefile config.distill.maxRetries must be 0 or 1.");
-    }
-    out.maxRetries = retries;
-  }
-  return out;
-}
+export {
+  DISTILL_MODES,
+  DISTILL_KINDS,
+  DEFAULT_DISTILL_CONFIG,
+  normalizeDistillConfig,
+  DISTILL_INT_FIELDS,
+  DISTILL_FIELD_SPECS,
+  MAX_RETRIES_DEFAULT,
+} from "../settings-schema.js";
+export type {
+  DistillMode,
+  DistillKind,
+  DistillConfig,
+  DistillIntFieldSpec,
+  DistillFieldRenderSpec,
+} from "../settings-schema.js";
 
 // ---------------------------------------------------------------------------
 // Fixed prompt (design §3.5; a constant on purpose — never configurable)

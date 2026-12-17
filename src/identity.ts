@@ -1,7 +1,12 @@
 import path from "node:path";
 import { AgentIdentityError } from "./errors.js";
 import type { IdentityConfig } from "./types.js";
-import { pathExists, readTextFile, listDirectories } from "./util/fs.js";
+import {
+  pathExists,
+  readTextFile,
+  listDirectories,
+  writeTextFileAtomic,
+} from "./util/fs.js";
 import { resolveWithin } from "./util/paths.js";
 import { isUuid } from "./util/uuid.js";
 import { parseJsonText, stripBom } from "./util/fs.js";
@@ -185,6 +190,34 @@ export function loadIdentity(identityDir: string): IdentityConfig {
   const cfg = parseIdentityJson(readTextFile(file));
   validateIdentityPaths(identityDir, cfg);
   return cfg;
+}
+
+/**
+ * Set the `anchor_memory` field ("chain" | "off") of an identity, persisting
+ * identity.json atomically. The value is validated first; a missing file is
+ * an error. Returns the updated config.
+ */
+export function setAnchorMemory(
+  identityDir: string,
+  value: "chain" | "off"
+): IdentityConfig {
+  if (value !== "chain" && value !== "off") {
+    throw new AgentIdentityError(
+      "SCHEMA_INVALID",
+      'anchor_memory must be "chain" or "off".'
+    );
+  }
+  const file = path.join(identityDir, "identity.json");
+  if (!pathExists(file)) {
+    throw new AgentIdentityError(
+      "IDENTITY_MISSING",
+      `No identity.json in ${identityDir}`
+    );
+  }
+  const cfg = validateIdentity(JSON.parse(stripBom(readTextFile(file))));
+  const next: IdentityConfig = { ...cfg, anchor_memory: value };
+  writeTextFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
+  return next;
 }
 
 /** Sorted slugs of identities (subdirectories containing an identity.json). */

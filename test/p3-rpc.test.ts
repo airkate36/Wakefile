@@ -509,7 +509,7 @@ test("p3 rpc: validateChoiceInput and slugifyName are pure and strict", () => {
   assert.equal(slugifyName("!!!"), null);
   assert.equal(slugifyName("a".repeat(100)), "a".repeat(48));
   assert.match(slugifyName("Name-With-Digits-123")!, /^[a-z0-9][a-z0-9-]{0,47}$/);
-  assert.deepEqual(RPC_ENDPOINTS, ["state", "select", "createIdentity", "setDefinition", "listDefinitionProposals", "getDefinitionProposal", "decideDefinitionProposal", "listCandidates", "decideCandidate", "switchPersona", "listPersonaPacks", "getPersonaPack", "createPersonaPack", "updatePersonaPack", "deletePersonaPack", "archiveAnchor", "unarchiveAnchor", "anchorDetail", "identityDeletePreview", "deleteIdentity", "getDistillSettings", "setDistillSettings", "runDistillNow"]);
+  assert.deepEqual(RPC_ENDPOINTS, ["state", "select", "createIdentity", "setDefinition", "listDefinitionProposals", "getDefinitionProposal", "decideDefinitionProposal", "listCandidates", "decideCandidate", "switchPersona", "listPersonaPacks", "getPersonaPack", "createPersonaPack", "updatePersonaPack", "deletePersonaPack", "archiveAnchor", "unarchiveAnchor", "anchorDetail", "identityDeletePreview", "deleteIdentity", "getDistillSettings", "setDistillSettings", "runDistillNow", "settingsSnapshot", "copyPersonaPack", "setGlobalSettings", "setDefaultProvider", "setProviderTrust", "setAnchorMemory"]);
   assert.equal(RPC_CHANNEL, "/wakefile");
 });
 
@@ -568,7 +568,6 @@ test("p3 rpc: createIdentity rejects bad slugs, missing name and duplicates with
     [{ sessionId: "s1", name: "x", slug: "ok", bio: 42 }, "INVALID_ARGS"],
     [{ sessionId: "s1", name: "x", cwd: "/etc" }, "INVALID_ARGS"],
     [{ sessionId: "s1", name: "x", slug: "-bad" }, "INVALID_ARGS"],
-    [{ name: "x" }, "INVALID_ARGS"],
   ];
   for (const [payload, expected] of bad) {
     const err = mustFail(await call(fx, "createIdentity", payload));
@@ -1120,7 +1119,6 @@ test("p3 rpc: setDefinition rejects unknown identities, unknown sessions, path-l
     [{ sessionId: "s1", identityId: "alpha", definition: "x", expectVersion: 0, author: "agent" }, "INVALID_ARGS"],
     [{ sessionId: "s1", identityId: "alpha", definition: "x", expectVersion: 0, identityDir: fx.root }, "INVALID_ARGS"],
     [{ sessionId: "nope", identityId: "alpha", definition: "x", expectVersion: 0 }, "INVALID_ARGS"],
-    [{ identityId: "alpha", definition: "x", expectVersion: 0 }, "INVALID_ARGS"],
     [{ sessionId: "s1", definition: "x", expectVersion: 0 }, "INVALID_ARGS"],
   ];
   for (const [payload, expected] of bad) {

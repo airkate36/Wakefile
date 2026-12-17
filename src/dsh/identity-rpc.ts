@@ -43,9 +43,18 @@ import {
   listCandidates,
   type Candidate,
 } from "../candidate.js";
-import { isValidSlug, loadIdentity } from "../identity.js";
+import { isValidSlug, loadIdentity, setAnchorMemory } from "../identity.js";
 import { loadPersona } from "../persona.js";
-import { loadProvidersFile, selectProviderName } from "../provider/registry.js";
+import {
+  loadProvidersFile,
+  saveProvidersFile,
+  selectProviderName,
+  setProviderDefault,
+} from "../provider/registry.js";
+import {
+  applyProviderTrust,
+  clearProviderTrust,
+} from "../provider/trust.js";
 import { readSessionLock } from "../session.js";
 import {
   PERSONA_PACK_LIMITS,
@@ -55,7 +64,12 @@ import {
   updatePersonaPack,
   type PersonaPackDetail,
 } from "../persona-pack-write.js";
-import { listPersonaPacks, type PersonaPack } from "../persona-pack.js";
+import {
+  listPersonaPacks,
+  loadPersonaPack,
+  DEFAULT_PERSONA_PACK_SLUG,
+  type PersonaPack,
+} from "../persona-pack.js";
 import { loadWakeConfig, resolveWakeSettings } from "../wake.js";
 import type { IdentityConfig } from "../types.js";
 import { DISTILL_KINDS } from "./distill.js";
@@ -68,6 +82,19 @@ import {
   previewIdentityDelete,
   type IdentityDeletePreview,
 } from "../identity-delete.js";
+import {
+  buildSettingsSnapshot,
+  loadSettingsOverrides,
+  saveSettingsOverrides,
+  type SettingsSnapshot,
+} from "./settings-snapshot.js";
+import {
+  normalizeSettingsOverrides,
+  normalizeDistillConfig,
+  SETTINGS_OVERRIDES_SCHEMA,
+  emptySettingsOverrides,
+  type SettingsOverrides,
+} from "../settings-schema.js";
 
 /**
  * P3-beta Host RPC layer for the new-session Identity Picker.
@@ -115,6 +142,12 @@ export const RPC_ENDPOINTS = [
   "getDistillSettings",
   "setDistillSettings",
   "runDistillNow",
+  "settingsSnapshot",
+  "copyPersonaPack",
+  "setGlobalSettings",
+  "setDefaultProvider",
+  "setProviderTrust",
+  "setAnchorMemory",
 ] as const;
 export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number];
 
@@ -229,6 +262,18 @@ function requireSessionId(payload: Record<string, unknown>): string {
   return sessionId;
 }
 
+/**
+ * v1.3.0: `sessionId` that may be absent. Global-settings endpoints operate on
+ * an explicit `identityId` with no session; legacy session-scoped calls keep
+ * `sessionId` required. Returns null when the key is absent/null/blank so the
+ * caller can branch into the no-session path.
+ */
+function optionalSessionId(payload: Record<string, unknown>): string | null {
+  const v = payload["sessionId"];
+  if (v === undefined || v === null) return null;
+  return requireSessionId(payload);
+}
+
 function requireSlug(value: unknown, field: string): string {
   if (typeof value !== "string" || value.trim() === "") {
     throw invalidArgs(`${field} must be a non-empty slug.`);
@@ -238,6 +283,17 @@ function requireSlug(value: unknown, field: string): string {
     throw invalidArgs(
       `${field} must match [a-z0-9][a-z0-9-]{0,47}; paths and arbitrary strings are not allowed.`
     );
+  }
+  return value;
+}
+
+/** Provider names are config keys: non-empty, no path separators/NUL, bounded. */
+function requireProviderName(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw invalidArgs(`${field} must be a non-empty provider name.`);
+  }
+  if (value.length > 120 || /[/\\\0]/.test(value)) {
+    throw invalidArgs(`${field} must be a valid provider name (no path separators).`);
   }
   return value;
 }
@@ -611,6 +667,12 @@ export interface ClientState {
   createdIdentityId?: string;
 }
 
+/** v1.3.0: global (no-session) createIdentity result — snapshot to refresh the settings store. */
+export interface ClientCreateIdentityGlobal {
+  createdIdentityId: string;
+  snapshot: SettingsSnapshot;
+}
+
 /** P4-D3.2: one row of the persona pack management list. */
 export interface ClientPersonaPackRow {
   slug: string;
@@ -649,17 +711,20 @@ export interface ClientPersonaPackDetail {
 export interface ClientPersonaPackWriteResult {
   pack: ClientPersonaPackDetail;
   list: ClientPersonaPackList;
-  state: ClientState;
+  /** Session state; absent for the global (no-session) `copyPersonaPack` action. */
+  state?: ClientState;
 }
 
 export interface ClientPersonaPackDeleteResult {
   list: ClientPersonaPackList;
-  state: ClientState;
+  /** Session state; absent for the global (no-session) action. */
+  state?: ClientState;
 }
 
 /** v0.4.4: result of deleteIdentity. `backupId` only — never a filesystem path. */
 export interface ClientIdentityDeleteResult {
-  state: ClientState;
+  /** Session state; absent for the global (no-session) action. */
+  state?: ClientState;
   deleted: {
     identityId: string;
     backupId: string;
@@ -986,6 +1051,12 @@ export class IdentityRpcService {
       if (endpoint === "getDistillSettings") return await this.handleGetDistillSettings(payload, signal);
       if (endpoint === "setDistillSettings") return await this.handleSetDistillSettings(payload, signal);
       if (endpoint === "runDistillNow") return await this.handleRunDistillNow(payload, signal);
+      if (endpoint === "settingsSnapshot") return await this.handleSettingsSnapshot(payload, signal);
+      if (endpoint === "copyPersonaPack") return await this.handleCopyPersonaPack(payload, signal);
+      if (endpoint === "setGlobalSettings") return await this.handleSetGlobalSettings(payload, signal);
+      if (endpoint === "setDefaultProvider") return await this.handleSetDefaultProvider(payload, signal);
+      if (endpoint === "setProviderTrust") return await this.handleSetProviderTrust(payload, signal);
+      if (endpoint === "setAnchorMemory") return await this.handleSetAnchorMemory(payload, signal);
       return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
@@ -1605,10 +1676,18 @@ export class IdentityRpcService {
    */
   private async resolvePackIdentity(
     payload: Record<string, unknown>,
-    sessionId: string,
+    sessionId: string | null,
     signal: AbortSignal
   ): Promise<{ identityId: string; identityDir: string; cfg: IdentityConfig }> {
     const { identitiesDir } = this.dirs();
+    if (sessionId === null) {
+      // v1.3.0 no-session mode: the global settings page passes `identityId`
+      // explicitly; there is no selection/lock to resolve against.
+      const identityId = requireSlug(payload["identityId"], "identityId");
+      const identityDir = path.join(identitiesDir, identityId);
+      const cfg = loadChoiceIdentity(identityDir, identityId);
+      return { identityId, identityDir, cfg };
+    }
     const state = await this.buildState(sessionId, signal);
     let identityId: string | null = null;
     if (payload["identityId"] !== undefined && payload["identityId"] !== null) {
@@ -1662,7 +1741,7 @@ export class IdentityRpcService {
     signal: AbortSignal
   ): Promise<RpcResult<ClientPersonaPackList>> {
     assertOnlyKeys(payload, ["sessionId", "identityId"], "listPersonaPacks payload");
-    const sessionId = requireSessionId(payload);
+    const sessionId = optionalSessionId(payload);
     const { identityId, identityDir, cfg } = await this.resolvePackIdentity(payload, sessionId, signal);
     return this.ok(this.packList(identityId, identityDir, cfg));
   }
@@ -1690,7 +1769,7 @@ export class IdentityRpcService {
     signal: AbortSignal
   ): Promise<RpcResult<ClientPersonaPackDetail>> {
     assertOnlyKeys(payload, ["sessionId", "identityId", "personaPack"], "getPersonaPack payload");
-    const sessionId = requireSessionId(payload);
+    const sessionId = optionalSessionId(payload);
     const slug = requireSlug(payload["personaPack"], "personaPack");
     const { identityDir, cfg } = await this.resolvePackIdentity(payload, sessionId, signal);
     const detail = getPersonaPackDetail(identityDir, cfg, slug);
@@ -1708,7 +1787,7 @@ export class IdentityRpcService {
       ["sessionId", "identityId", "slug", "name", "description", "blocks"],
       `${what} payload`
     );
-    const sessionId = requireSessionId(payload);
+    const sessionId = optionalSessionId(payload);
     // v0.4.3: slug is internal — required for update (locates the pack), optional
     // for create (the write layer derives one from the name when absent/empty).
     let slug: string;
@@ -1736,10 +1815,11 @@ export class IdentityRpcService {
     else written = updatePersonaPack(stateDir, identityDir, cfg, input);
     const detail = getPersonaPackDetail(identityDir, cfg, written.slug);
     const maxChars = this.maxCharsFor(identityDir, cfg);
+    const state = sessionId === null ? undefined : await this.buildState(sessionId, signal);
     return this.ok({
       pack: this.packDto(detail, maxChars),
       list: this.packList(identityId, identityDir, cfg),
-      state: await this.buildState(sessionId, signal),
+      ...(state !== undefined ? { state } : {}),
     });
   }
 
@@ -1748,16 +1828,17 @@ export class IdentityRpcService {
     signal: AbortSignal
   ): Promise<RpcResult<ClientPersonaPackDeleteResult>> {
     assertOnlyKeys(payload, ["sessionId", "identityId", "slug"], "deletePersonaPack payload");
-    const sessionId = requireSessionId(payload);
+    const sessionId = optionalSessionId(payload);
     const slug = requireSlug(payload["slug"], "slug");
     const { identityId, identityDir, cfg } = await this.resolvePackIdentity(payload, sessionId, signal);
     // Validate the list BEFORE deleting (same rationale as write).
     this.packList(identityId, identityDir, cfg);
     const { stateDir } = this.dirs();
     deletePersonaPack(stateDir, identityDir, cfg, slug);
+    const state = sessionId === null ? undefined : await this.buildState(sessionId, signal);
     return this.ok({
       list: this.packList(identityId, identityDir, cfg),
-      state: await this.buildState(sessionId, signal),
+      ...(state !== undefined ? { state } : {}),
     });
   }
   // -------------------------------------------------------------------------
@@ -1773,7 +1854,7 @@ export class IdentityRpcService {
     _signal: AbortSignal
   ): Promise<RpcResult<IdentityDeletePreview>> {
     assertOnlyKeys(payload, ["sessionId", "identityId"], "identityDeletePreview payload");
-    requireSessionId(payload);
+    optionalSessionId(payload);
     const identityId = requireSlug(payload["identityId"], "identityId");
     const { stateDir, identitiesDir } = this.dirs();
     return this.ok(previewIdentityDelete({ identitiesDir, stateDir, identityId }));
@@ -1784,7 +1865,7 @@ export class IdentityRpcService {
     signal: AbortSignal
   ): Promise<RpcResult<ClientIdentityDeleteResult>> {
     assertOnlyKeys(payload, ["sessionId", "identityId", "confirm", "force", "detachSessions"], "deleteIdentity payload");
-    const sessionId = requireSessionId(payload);
+    const sessionId = optionalSessionId(payload);
     const identityId = requireSlug(payload["identityId"], "identityId");
     const confirm = payload["confirm"];
     if (typeof confirm !== "string" || confirm !== identityId) {
@@ -1814,9 +1895,9 @@ export class IdentityRpcService {
       confirm,
       now: this.now(),
     });
-    const state = await this.buildState(sessionId, signal);
+    const state = sessionId === null ? undefined : await this.buildState(sessionId, signal);
     return this.ok({
-      state,
+      ...(state !== undefined ? { state } : {}),
       deleted: {
         identityId: result.identityId,
         backupId: result.backupId,
@@ -1882,9 +1963,9 @@ export class IdentityRpcService {
   private async handleCreateIdentity(
     payload: Record<string, unknown>,
     signal: AbortSignal
-  ): Promise<RpcResult<ClientState>> {
+  ): Promise<RpcResult<ClientState | ClientCreateIdentityGlobal>> {
     assertOnlyKeys(payload, ["sessionId", "slug", "name", "bio", "definition"], "createIdentity payload");
-    const sessionId = requireSessionId(payload);
+    const sessionId = optionalSessionId(payload);
     const name = requireName(payload["name"]);
     const bio = optionalBio(payload["bio"]);
     const definition = optionalDefinition(payload["definition"]);
@@ -1902,20 +1983,22 @@ export class IdentityRpcService {
     }
 
     const { stateDir, identitiesDir } = this.dirs();
-    // Lock guard first: never create/attach for a locked session. This also
-    // rejects unknown sessions and unavailable workspaces before any write.
-    const rawDefault = await this.workspaceDefaultFor(sessionId, signal);
-    const before = getSessionChoiceState({
-      stateDir,
-      identitiesDir,
-      sessionId,
-      workspaceIdentity: rawDefault.slug,
-    });
-    if (before.status === "locked") {
-      throw new AgentIdentityError(
-        "SESSION_IDENTITY_LOCKED",
-        "This session is already locked to its identity choice."
-      );
+    if (sessionId !== null) {
+      // Lock guard first: never create/attach for a locked session. This also
+      // rejects unknown sessions and unavailable workspaces before any write.
+      const rawDefault = await this.workspaceDefaultFor(sessionId, signal);
+      const before = getSessionChoiceState({
+        stateDir,
+        identitiesDir,
+        sessionId,
+        workspaceIdentity: rawDefault.slug,
+      });
+      if (before.status === "locked") {
+        throw new AgentIdentityError(
+          "SESSION_IDENTITY_LOCKED",
+          "This session is already locked to its identity choice."
+        );
+      }
     }
 
     const identityDir = path.join(identitiesDir, slug);
@@ -2029,12 +2112,14 @@ export class IdentityRpcService {
       // into the session's pending selection.
       loadChoiceIdentity(identityDir, slug);
 
-      writePendingChoice({
-        stateDir,
-        identitiesDir,
-        sessionId,
-        choice: { mode: "identity", identityId: slug, anchorId: null },
-      });
+      if (sessionId !== null) {
+        writePendingChoice({
+          stateDir,
+          identitiesDir,
+          sessionId,
+          choice: { mode: "identity", identityId: slug, anchorId: null },
+        });
+      }
     } catch (error) {
       rollback();
       if (isAgentIdentityError(error)) throw error;
@@ -2042,6 +2127,12 @@ export class IdentityRpcService {
         "STATE_IO_ERROR",
         `Cannot create identity ${JSON.stringify(slug)}: ${error instanceof Error ? error.message : String(error)}`
       );
+    }
+
+    if (sessionId === null) {
+      // v1.3.0 global mode: no session to wire; return the refreshed snapshot
+      // so the settings page updates its store in one round-trip.
+      return this.ok({ createdIdentityId: slug, snapshot: this.buildSnapshot() });
     }
 
     const value: ClientState = {
@@ -2070,20 +2161,23 @@ export class IdentityRpcService {
       ["sessionId", "identityId", "definition", "expectVersion", "reason"],
       "setDefinition payload"
     );
-    const sessionId = requireSessionId(payload);
+    const sessionId = optionalSessionId(payload);
     const identityId = requireSlug(payload["identityId"], "identityId");
     const definition = requireDefinitionText(payload["definition"]);
     const expectVersion = requireExpectVersion(payload["expectVersion"]);
     const reason = optionalReason(payload["reason"]);
 
-    let agent: unknown;
-    try {
-      agent = this.getAgent(sessionId);
-    } catch {
-      agent = undefined;
-    }
-    if (agent === undefined || agent === null) {
-      throw invalidArgs(`Unknown session: ${sessionId}`);
+    if (sessionId !== null) {
+      // Legacy session-scoped path: an unknown session is an error.
+      let agent: unknown;
+      try {
+        agent = this.getAgent(sessionId);
+      } catch {
+        agent = undefined;
+      }
+      if (agent === undefined || agent === null) {
+        throw invalidArgs(`Unknown session: ${sessionId}`);
+      }
     }
     if (signal?.aborted) {
       throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
@@ -2115,8 +2209,16 @@ export class IdentityRpcService {
 
   /** Shared session + identity gate for the proposal endpoints; never accepts a path. */
   private proposalTarget(payload: Record<string, unknown>, signal: AbortSignal): { identityId: string; dir: string } {
-    const sessionId = requireSessionId(payload);
+    const sessionId = optionalSessionId(payload);
     const identityId = requireSlug(payload["identityId"], "identityId");
+    if (sessionId === null) {
+      // v1.3.0 no-session mode: review proposals for a chosen identity.
+      if (signal?.aborted) {
+        throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+      }
+      const { identitiesDir } = this.dirs();
+      return { identityId, dir: path.join(identitiesDir, identityId) };
+    }
     let agent: unknown;
     try {
       agent = this.getAgent(sessionId);
@@ -2226,8 +2328,23 @@ export class IdentityRpcService {
   private async candidateSessionIdentity(
     payload: Record<string, unknown>,
     signal: AbortSignal
-  ): Promise<{ sessionId: string; identityId: string }> {
-    const sessionId = requireSessionId(payload);
+  ): Promise<{ sessionId: string | null; identityId: string }> {
+    const sessionId = optionalSessionId(payload);
+    const explicit =
+      payload["identityId"] !== undefined && payload["identityId"] !== null
+        ? requireSlug(payload["identityId"], "identityId")
+        : null;
+    if (sessionId === null) {
+      // v1.3.0 no-session mode: the global settings page reviews candidates
+      // for a chosen identity; there is no session lock/workspace to resolve.
+      if (explicit === null) {
+        throw invalidArgs("identityId is required when no sessionId is given.");
+      }
+      if (signal?.aborted) {
+        throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+      }
+      return { sessionId: null, identityId: explicit };
+    }
     let agent: unknown;
     try {
       agent = this.getAgent(sessionId);
@@ -2281,7 +2398,7 @@ export class IdentityRpcService {
     payload: Record<string, unknown>,
     signal: AbortSignal
   ): Promise<RpcResult<ClientCandidateList>> {
-    assertOnlyKeys(payload, ["sessionId", "kind"], "listCandidates payload");
+    assertOnlyKeys(payload, ["sessionId", "identityId", "kind"], "listCandidates payload");
     const kindRaw = payload["kind"];
     let kind: "memory" | "soul" | undefined;
     if (kindRaw !== undefined) {
@@ -2333,8 +2450,8 @@ export class IdentityRpcService {
       throw invalidArgs('action must be "accept" or "reject".');
     }
     const note = optionalNote(payload["note"]);
-    const binding = await this.candidateSessionIdentity({ sessionId: payload["sessionId"] }, signal);
-    if (binding.identityId !== identityId) {
+    const binding = await this.candidateSessionIdentity(payload, signal);
+    if (binding.sessionId !== null && binding.identityId !== identityId) {
       throw new AgentIdentityError(
         "SESSION_IDENTITY_LOCKED",
         "会话绑定的身份与所请求的身份不一致。"
@@ -2429,6 +2546,242 @@ export class IdentityRpcService {
       throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
     }
     return this.ok(await this.requireDistillController().runNow(sessionId));
+  }
+
+  // -------------------------------------------------------------------------
+  // v1.3.0: global settings page (no session)
+  // -------------------------------------------------------------------------
+
+  /** Build the full settings snapshot from the live config + stateDir. */
+  private buildSnapshot(): SettingsSnapshot {
+    return buildSettingsSnapshot({
+      config: {
+        identitiesDir: this.config.identitiesDir,
+        stateDir: this.config.stateDir,
+        identityByWorkspace: this.config.identityByWorkspace,
+        newSessionSelector: this.config.newSessionSelector,
+        distill: this.config.distill,
+      },
+      env: process.env as Record<string, string | undefined>,
+    });
+  }
+
+  /**
+   * v1.3.0: read-only global snapshot. No sessionId, no secrets, never throws.
+   */
+  private async handleSettingsSnapshot(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<SettingsSnapshot>> {
+    assertOnlyKeys(payload, [], "settingsSnapshot payload");
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    return this.ok(this.buildSnapshot());
+  }
+
+  /**
+   * v1.3.0: copy the (read-only) default persona pack into a new custom pack
+   * for the given identity. No session needed — the page passes `identityId`
+   * explicitly. Returns the new pack + refreshed list.
+   */
+  private async handleCopyPersonaPack(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientPersonaPackWriteResult>> {
+    assertOnlyKeys(payload, ["identityId", "name", "description"], "copyPersonaPack payload");
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    const { identitiesDir, stateDir } = this.dirs();
+    const identityDir = path.join(identitiesDir, identityId);
+    const cfg = loadChoiceIdentity(identityDir, identityId);
+
+    // Assemble the current default pack text; a copy is a single-block pack.
+    const loaded = loadPersonaPack(identityDir, cfg, DEFAULT_PERSONA_PACK_SLUG);
+    const name =
+      typeof payload["name"] === "string" && payload["name"].trim() !== ""
+        ? payload["name"].trim()
+        : `${cfg.name ?? identityId} 自定义`;
+    const description =
+      typeof payload["description"] === "string" ? payload["description"] : "从默认人格包复制而来";
+    const written = createPersonaPack(identityDir, cfg, {
+      slug: "",
+      name,
+      description,
+      blocks: [{ file: "00-copy.md", text: loaded.text }],
+    });
+    const detail = getPersonaPackDetail(identityDir, cfg, written.slug);
+    return this.ok({
+      pack: this.packDto(detail, this.maxCharsFor(identityDir, cfg)),
+      list: this.packList(identityId, identityDir, cfg),
+    });
+  }
+
+  /**
+   * v1.3.0: persist global overrides. Accepts a partial overrides object
+   * (`biliAdapterEnabled` / `newSessionSelector` / `identityByWorkspace` /
+   * `distill`); existing fields are preserved unless the client sends a
+   * replacement. Returns the freshly rebuilt snapshot so the store updates
+   * in one round-trip.
+   */
+  private async handleSetGlobalSettings(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<SettingsSnapshot>> {
+    assertOnlyKeys(
+      payload,
+      ["biliAdapterEnabled", "newSessionSelector", "identityByWorkspace", "distill"],
+      "setGlobalSettings payload"
+    );
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    const { stateDir } = this.dirs();
+    const current = loadSettingsOverrides(stateDir) ?? emptySettingsOverrides();
+
+    const raw: Record<string, unknown> = { schema: SETTINGS_OVERRIDES_SCHEMA };
+    if (current.distill !== undefined) raw.distill = current.distill;
+    if (current.biliAdapterEnabled !== undefined) raw.biliAdapterEnabled = current.biliAdapterEnabled;
+    if (current.newSessionSelector !== undefined) raw.newSessionSelector = current.newSessionSelector;
+    if (current.identityByWorkspace !== undefined) raw.identityByWorkspace = current.identityByWorkspace;
+
+    if ("biliAdapterEnabled" in payload) {
+      if (typeof payload["biliAdapterEnabled"] !== "boolean") {
+        throw invalidArgs("biliAdapterEnabled must be a boolean.");
+      }
+      raw.biliAdapterEnabled = payload["biliAdapterEnabled"];
+    }
+    if ("newSessionSelector" in payload) {
+      if (typeof payload["newSessionSelector"] !== "boolean") {
+        throw invalidArgs("newSessionSelector must be a boolean.");
+      }
+      raw.newSessionSelector = payload["newSessionSelector"];
+    }
+    if ("identityByWorkspace" in payload) {
+      const map = payload["identityByWorkspace"];
+      if (map === null || typeof map !== "object" || Array.isArray(map)) {
+        throw invalidArgs("identityByWorkspace must be an object mapping workspace paths to identity slugs.");
+      }
+      const cleaned: Record<string, string> = {};
+      for (const [dir, slug] of Object.entries(map as Record<string, unknown>)) {
+        if (typeof dir !== "string" || dir.trim() === "" || dir.includes("\0")) {
+          throw invalidArgs("identityByWorkspace keys must be non-empty strings.");
+        }
+        if (typeof slug !== "string" || slug.trim() === "") {
+          throw invalidArgs("identityByWorkspace values must be non-empty strings.");
+        }
+        if (/[/\\\0]/.test(slug)) {
+          throw invalidArgs("identityByWorkspace values must be identity slugs (no path separators).");
+        }
+        cleaned[dir] = slug;
+      }
+      raw.identityByWorkspace = cleaned;
+    }
+    if ("distill" in payload) {
+      // The client sends a full effective distill config; validate strictly so
+      // an invalid patch can never be persisted.
+      const d = normalizeDistillConfig(payload["distill"]);
+      raw.distill = d;
+    }
+
+    const normalized = normalizeSettingsOverrides(raw);
+    if (normalized === null) {
+      throw invalidArgs("setGlobalSettings produced invalid overrides.");
+    }
+    saveSettingsOverrides(stateDir, normalized);
+    return this.ok(this.buildSnapshot());
+  }
+
+  /**
+   * v1.3.0: switch the default memory provider for one identity. The provider
+   * name is validated against `providers.json`; nothing else (no env/command/
+   * args) is accepted from the client. Returns the rebuilt snapshot.
+   */
+  private async handleSetDefaultProvider(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<SettingsSnapshot>> {
+    assertOnlyKeys(payload, ["identityId", "provider"], "setDefaultProvider payload");
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    const provider = requireProviderName(payload["provider"], "provider");
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    const { identitiesDir } = this.dirs();
+    const identityDir = path.join(identitiesDir, identityId);
+    loadChoiceIdentity(identityDir, identityId);
+    setProviderDefault(identityDir, provider);
+    return this.ok(this.buildSnapshot());
+  }
+
+  /**
+   * v1.3.0: record (or clear) trust for a provider of one identity. Trust is
+   * pinned to the current provider fingerprint (command/args/env/...), so a
+   * later config change re-arms the prompt. Never accepts config fields from
+   * the client.
+   */
+  private async handleSetProviderTrust(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<SettingsSnapshot>> {
+    assertOnlyKeys(payload, ["identityId", "provider", "trusted"], "setProviderTrust payload");
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    const provider = requireProviderName(payload["provider"], "provider");
+    const trusted = payload["trusted"];
+    if (typeof trusted !== "boolean") {
+      throw invalidArgs("trusted must be a boolean.");
+    }
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    const { identitiesDir } = this.dirs();
+    const identityDir = path.join(identitiesDir, identityId);
+    loadChoiceIdentity(identityDir, identityId);
+    const config = loadProvidersFile(identityDir);
+    if (config === null) {
+      throw new AgentIdentityError(
+        "PROVIDER_DEFAULT_MISSING",
+        `No providers.json in ${identityDir}.`
+      );
+    }
+    const cfg = config.providers[provider];
+    if (!cfg) {
+      throw invalidArgs(`provider "${provider}" is not defined in providers.json.`);
+    }
+    if (trusted) {
+      applyProviderTrust(cfg, true);
+    } else {
+      clearProviderTrust(cfg as unknown as Record<string, unknown>);
+    }
+    saveProvidersFile(identityDir, config);
+    return this.ok(this.buildSnapshot());
+  }
+
+  /**
+   * v1.3.0: toggle the anchor-scoped memory switch ("chain" | "off") of one
+   * identity. Persisted to identity.json atomically; returns the rebuilt
+   * snapshot.
+   */
+  private async handleSetAnchorMemory(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<SettingsSnapshot>> {
+    assertOnlyKeys(payload, ["identityId", "anchorMemory"], "setAnchorMemory payload");
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    const anchorMemory = payload["anchorMemory"];
+    if (anchorMemory !== "chain" && anchorMemory !== "off") {
+      throw invalidArgs('anchorMemory must be "chain" or "off".');
+    }
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    const { identitiesDir } = this.dirs();
+    const identityDir = path.join(identitiesDir, identityId);
+    loadChoiceIdentity(identityDir, identityId);
+    setAnchorMemory(identityDir, anchorMemory);
+    return this.ok(this.buildSnapshot());
   }
 }
 

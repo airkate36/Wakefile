@@ -33,7 +33,6 @@ import type {
 import { HostSessionsAdapter, type HostSessionServices } from "./host-sessions.js";
 import { ensureBiliProtection } from "./bili-adapter.js";
 import {
-  DEFAULT_DISTILL_CONFIG,
   normalizeDistillConfig,
   runDistill,
   type DistillConfig,
@@ -41,10 +40,14 @@ import {
   type RunDistillResult,
 } from "./distill.js";
 import {
-  loadDistillOverride,
   saveDistillOverride,
   type DistillOverride,
 } from "./distill-settings.js";
+import {
+  loadEffectiveDistillConfig,
+  loadSettingsOverrides,
+} from "./settings-snapshot.js";
+import { emptySettingsOverrides, type SettingsOverrides } from "../settings-schema.js";
 
 /**
  * DSH host adapter (v0.2.0).
@@ -639,11 +642,30 @@ export function apply(
   rawConfig?: AgentIdentityPluginConfig
 ): void {
   const config = normalizeConfig(rawConfig);
+  // v1.3.0: persistent global overrides (`settings-overrides.json`), written
+  // by the settings page's `setGlobalSettings`. Re-read lazily so a write
+  // takes effect for subsequently-created sessions without a DSH restart; the
+  // JSON is tiny, so the per-call re-read is bounded and never on a hot path.
+  const globalStateDir = resolvePaths({
+    identitiesDir: config.identitiesDir,
+    stateDir: config.stateDir,
+  }).stateDir;
+  const runtimeOverrides = (): SettingsOverrides =>
+    loadSettingsOverrides(globalStateDir) ?? emptySettingsOverrides();
+
   // Optional bili coexistence: when bili has a config, merge our protected
   // prefixes and ask it to reload. No bili config → no-op; never blocks boot.
-  // Disable with WAKEFILE_BILI_ADAPTER=off. Unit tests import the pure adapter
-  // directly and must not touch a developer machine's real bili config.
-  if (!process.env.NODE_TEST_CONTEXT && process.env.WAKEFILE_BILI_ADAPTER !== "off") {
+  // Disable with WAKEFILE_BILI_ADAPTER=off (env) or the persisted global
+  // `biliAdapterEnabled:false`. Unit tests import the pure adapter directly
+  // and must not touch a developer machine's real bili config. This is a
+  // boot-time gate: the adapter runs once at apply, so the override is read
+  // here rather than lazily.
+  const biliAdapterEnabled = runtimeOverrides().biliAdapterEnabled !== false;
+  if (
+    !process.env.NODE_TEST_CONTEXT &&
+    process.env.WAKEFILE_BILI_ADAPTER !== "off" &&
+    biliAdapterEnabled
+  ) {
     void ensureBiliProtection()
       .then((result) => {
         if (result.changed) {
@@ -662,22 +684,30 @@ export function apply(
   const liveAgents = new Map<string, LiveAgentEntry>();
   const disposedAgents = new WeakSet<object>();
   const disposedSessions = new WeakSet<object>();
-  const distillConfig: DistillConfig = config.distill ?? {
-    ...DEFAULT_DISTILL_CONFIG,
-    kinds: [...DEFAULT_DISTILL_CONFIG.kinds],
-  };
-  /** v1.2.2: runtime override persisted by the Client's 「候选整理」 tool. */
-  const distillStateDir = resolvePaths({
-    identitiesDir: config.identitiesDir,
-    stateDir: config.stateDir,
-  }).stateDir;
-  let distillOverride: DistillOverride | null = loadDistillOverride(distillStateDir);
 
-  /** Effective distill config = persisted override (when valid) over host config. */
+  /**
+   * v1.3.0: effective auto-distill config. Precedence (low→high):
+   * DEFAULT_DISTILL_CONFIG < host config.distill < distill-override.json
+   * (legacy mode/kinds) < settings-overrides.json.distill (full patch). The
+   * settings page's `setGlobalSettings` writes the last layer, so a lazy
+   * re-read here reflects it without a DSH restart.
+   */
   const effectiveDistillConfig = (): DistillConfig =>
-    distillOverride
-      ? { ...distillConfig, mode: distillOverride.mode, kinds: [...distillOverride.kinds] }
-      : distillConfig;
+    loadEffectiveDistillConfig(config.distill, globalStateDir);
+
+  /** Runtime workspace mapping = host config merged with the global override. */
+  const runtimeIdentityByWorkspace = (): Record<string, string> | undefined => {
+    const merged = runtimeOverrides().identityByWorkspace
+      ? { ...config.identityByWorkspace, ...runtimeOverrides().identityByWorkspace }
+      : config.identityByWorkspace;
+    return merged && Object.keys(merged).length > 0 ? merged : undefined;
+  };
+
+  /** Config with the live workspace mapping applied (for per-session resolution). */
+  const effectiveRuntimeConfig = (): AgentIdentityPluginConfig => ({
+    ...config,
+    identityByWorkspace: runtimeIdentityByWorkspace(),
+  });
 
   /** LLM runtime reached privately via `ctx.inject(["llm"], ...)`; never touched when mode is off. */
   let llmService: DistillLlmLike | undefined;
@@ -1039,7 +1069,7 @@ export function apply(
       const timer = setTimeout(() => {
         distillTimers.delete(agent);
         void startDistill(agent);
-      }, distillConfig.idleDelayMs);
+      }, effectiveDistillConfig().idleDelayMs);
       distillTimers.set(agent, timer);
     } catch (error) {
       console.warn(
@@ -1217,7 +1247,13 @@ export function apply(
     }
   };
 
-  const selectorEnabled = config.newSessionSelector !== false;
+  // v1.3.0: `newSessionSelector` may be overridden by the persisted global
+  // settings. The listener registration below is a boot-time decision, but the
+  // per-session `handler` re-reads the override via `isSelectorEnabled()` so a
+  // toggle takes effect for sessions created after the write.
+  const isSelectorEnabled = (): boolean =>
+    (runtimeOverrides().newSessionSelector ?? config.newSessionSelector) !== false;
+  const selectorEnabled = isSelectorEnabled();
 
   const handler = async (payload?: AgentCreatedPayload): Promise<void> => {
     if (!payload) return;
@@ -1341,8 +1377,11 @@ export function apply(
       return;
     }
 
-    let effectiveConfig = config;
-    if (config.identityByWorkspace && Object.keys(config.identityByWorkspace).length > 0) {
+    let effectiveConfig = effectiveRuntimeConfig();
+    if (
+      effectiveConfig.identityByWorkspace &&
+      Object.keys(effectiveConfig.identityByWorkspace).length > 0
+    ) {
       const workingDirectory = ctx.workingDirectory;
       if (!workingDirectory || typeof workingDirectory.ensure !== "function") {
         console.warn(
@@ -1361,7 +1400,7 @@ export function apply(
       }
       let identityDir: string | null;
       try {
-        identityDir = resolveIdentityDirForWorkspace(config, workspacePath);
+        identityDir = resolveIdentityDirForWorkspace(effectiveConfig, workspacePath);
       } catch (error) {
         console.warn(
           `${LOG_PREFIX} workspace identity lookup failed for session ${agent.id}: ${errorMessage(error)}`
@@ -1369,7 +1408,7 @@ export function apply(
         return;
       }
       if (!identityDir) return;
-      effectiveConfig = { ...config, identityDir };
+      effectiveConfig = { ...effectiveConfig, identityDir };
     }
 
     if (!isStartup) {
@@ -1673,7 +1712,7 @@ export function apply(
       let workspaceIdentity: string | null = null;
       if (pending === null) {
         try {
-          workspaceIdentity = await selectorWorkspaceFor(agent, config, payload.signal);
+          workspaceIdentity = await selectorWorkspaceFor(agent, effectiveRuntimeConfig(), payload.signal);
         } catch (error) {
           console.warn(
             `${LOG_PREFIX} session ${sessionId}: workspace identity cannot be resolved; step rejected without fallback: ${errorMessage(error)}`
@@ -1836,8 +1875,9 @@ export function apply(
             mode: settings.mode,
             kinds: [...settings.kinds],
           };
-          saveDistillOverride(distillStateDir, override);
-          distillOverride = override;
+          // Legacy layer (mode/kinds only). `effectiveDistillConfig` re-reads
+          // it via loadEffectiveDistillConfig, so no in-memory copy is kept.
+          saveDistillOverride(globalStateDir, override);
           return { mode: override.mode, kinds: [...override.kinds] };
         },
         runNow: async (sessionId) => {
@@ -1857,9 +1897,11 @@ export function apply(
         config,
         getAgent: (sessionId) => ctx.agents?.get(sessionId),
         resolveWorkspace: {
-          mapped: () =>
-            !!config.identityByWorkspace && Object.keys(config.identityByWorkspace).length > 0,
-          match: (workspacePath) => matchWorkspaceIdentity(config, workspacePath),
+          mapped: () => {
+            const mapping = runtimeIdentityByWorkspace();
+            return !!mapping && Object.keys(mapping).length > 0;
+          },
+          match: (workspacePath) => matchWorkspaceIdentity(effectiveRuntimeConfig(), workspacePath),
           fallbackSlug: () => {
             const paths = selectorPaths(config);
             if (config.identityDir) return path.resolve(config.identityDir);

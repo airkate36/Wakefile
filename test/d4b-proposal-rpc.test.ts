@@ -264,8 +264,12 @@ test("d4b rpc: malformed payloads, unknown ids/sessions and path-like values are
   const pid = await suggest(fx, "alpha", "x");
   const fileBefore = fs.readFileSync(path.join(fx.dirOf("alpha"), DEFINITION_PROPOSALS_FILENAME), "utf8");
   const good = { ...BASE, proposalId: pid };
+  // v1.3.0: the global settings page can review an explicitly chosen identity
+  // without a session; a path-like identityId is still rejected below.
+  const globalList = mustOk(await call(fx, "listDefinitionProposals", { identityId: "alpha" }));
+  assert.equal(globalList.identityId, "alpha");
+  assert.equal(globalList.openCount, 1);
   const bad: Array<[string, unknown, string]> = [
-    ["listDefinitionProposals", { identityId: "alpha" }, "INVALID_ARGS"],
     ["listDefinitionProposals", { sessionId: "nope", identityId: "alpha" }, "INVALID_ARGS"],
     ["listDefinitionProposals", { sessionId: "s1" }, "INVALID_ARGS"],
     ["listDefinitionProposals", { sessionId: "s1", identityId: "../alpha" }, "INVALID_ARGS"],
