@@ -25,6 +25,11 @@ import {
 import { recallForWake } from "../provider/index.js";
 import type { WakeResult } from "../types.js";
 import { IdentityRpcService, mountIdentityRpc } from "./identity-rpc.js";
+import type {
+  ClientDistillRunResult,
+  ClientDistillSettings,
+  DistillController,
+} from "./identity-rpc.js";
 import { HostSessionsAdapter, type HostSessionServices } from "./host-sessions.js";
 import { ensureBiliProtection } from "./bili-adapter.js";
 import {
@@ -35,6 +40,11 @@ import {
   type DistillLlmLike,
   type RunDistillResult,
 } from "./distill.js";
+import {
+  loadDistillOverride,
+  saveDistillOverride,
+  type DistillOverride,
+} from "./distill-settings.js";
 
 /**
  * DSH host adapter (v0.2.0).
@@ -656,6 +666,19 @@ export function apply(
     ...DEFAULT_DISTILL_CONFIG,
     kinds: [...DEFAULT_DISTILL_CONFIG.kinds],
   };
+  /** v1.2.2: runtime override persisted by the Client's 「候选整理」 tool. */
+  const distillStateDir = resolvePaths({
+    identitiesDir: config.identitiesDir,
+    stateDir: config.stateDir,
+  }).stateDir;
+  let distillOverride: DistillOverride | null = loadDistillOverride(distillStateDir);
+
+  /** Effective distill config = persisted override (when valid) over host config. */
+  const effectiveDistillConfig = (): DistillConfig =>
+    distillOverride
+      ? { ...distillConfig, mode: distillOverride.mode, kinds: [...distillOverride.kinds] }
+      : distillConfig;
+
   /** LLM runtime reached privately via `ctx.inject(["llm"], ...)`; never touched when mode is off. */
   let llmService: DistillLlmLike | undefined;
   let llmMissingWarned = false;
@@ -723,7 +746,7 @@ export function apply(
     }
   };
 
-  if (distillConfig.mode === "idle") {
+  if (effectiveDistillConfig().mode === "idle") {
     // Private, optional injection: the static `inject` list stays unchanged.
     llmService = resolveLlmFrom(ctx);
     try {
@@ -740,6 +763,10 @@ export function apply(
       console.warn(`${LOG_PREFIX} llm service injection failed: ${errorMessage(error)}`);
     }
   }
+
+  /** Lazily reach the LLM service: the injected handle first, else re-probe the context. */
+  const getLlmService = (): DistillLlmLike | undefined =>
+    llmService ?? resolveLlmFrom(ctx);
 
   const effectiveStateDir = (effectiveConfig: AgentIdentityPluginConfig): string =>
     resolvePaths({
@@ -884,22 +911,38 @@ export function apply(
     }
   };
 
-  const startDistill = async (agent: AgentLike): Promise<void> => {
+  const DISTILL_RUN_REASONS: Record<string, string> = {
+    no_llm: "未配置模型服务，无法整理。",
+    unbound_identity: "当前会话未绑定身份。",
+    blank_session: "当前会话没有可整理的内容。",
+    no_new_input: "没有新的内容需要整理。",
+    rate_limited: "整理过于频繁，请稍后再试。",
+  };
+
+  const startDistill = async (
+    agent: AgentLike,
+    force = false
+  ): Promise<ClientDistillRunResult> => {
     let entry: LiveAgentEntry | undefined;
     let controller: AbortController | undefined;
     let claimed = false;
     try {
-      if (distillConfig.mode !== "idle") return;
-      if (isDisposed(agent)) return;
+      if (!force && effectiveDistillConfig().mode !== "idle") {
+        return { ok: false, reason: "自动整理未开启。" };
+      }
+      if (isDisposed(agent)) return { ok: false, reason: "会话已结束。" };
       for (const candidate of liveAgents.values()) {
         if (candidate.agent === agent) {
           entry = candidate;
           break;
         }
       }
-      if (!entry || entry.distilling) return;
+      if (!entry) return { ok: false, reason: "当前会话未绑定身份。" };
+      if (entry.distilling) return { ok: false, reason: "正在整理中，请稍候。" };
       const reportedStatus = (agent as { status?: unknown }).status;
-      if (reportedStatus !== undefined && reportedStatus !== "idle") return;
+      if (reportedStatus !== undefined && reportedStatus !== "idle") {
+        return { ok: false, reason: "会话尚未空闲，暂不能整理。" };
+      }
       entry.distilling = true;
       claimed = true;
       controller = new AbortController();
@@ -923,8 +966,8 @@ export function apply(
       let result: RunDistillResult | undefined;
       try {
         result = await runDistill({
-          llm: llmService,
-          config: distillConfig,
+          llm: getLlmService(),
+          config: effectiveDistillConfig(),
           stateDir,
           identityDir,
           identityUid: entry.identityUid,
@@ -937,9 +980,9 @@ export function apply(
         console.warn(
           `${LOG_PREFIX} distill run failed for session ${liveKeyFor(agent)}: ${errorMessage(error)}`
         );
+        return { ok: false, reason: "整理失败，请稍后重试。" };
       }
       if (
-        result &&
         result.outcome === "skipped" &&
         result.reason === "no_llm" &&
         !llmMissingWarned
@@ -949,8 +992,16 @@ export function apply(
           `${LOG_PREFIX} distill skipped (no_llm): the llm service is unavailable; automatic distillation stays skipped until it is injected.`
         );
       }
+      if (result.outcome === "ok") return { ok: true, reason: null };
+      if (result.outcome === "aborted") return { ok: false, reason: "整理已取消。" };
+      if (result.outcome === "failed") return { ok: false, reason: "整理失败，请稍后重试。" };
+      const knownReason =
+        result.reason !== undefined ? DISTILL_RUN_REASONS[result.reason] : undefined;
+      const skippedReason = knownReason ?? "本次没有新的候选。";
+      return { ok: false, reason: skippedReason };
     } catch (error) {
       console.warn(`${LOG_PREFIX} distill start failed: ${errorMessage(error)}`);
+      return { ok: false, reason: "整理失败，请稍后重试。" };
     } finally {
       if (controller && activeDistills.get(agent) === controller) {
         activeDistills.delete(agent);
@@ -973,7 +1024,7 @@ export function apply(
         return;
       }
       if (status !== "idle") return;
-      if (distillConfig.mode !== "idle") return;
+      if (effectiveDistillConfig().mode !== "idle") return;
       if (distillTimers.has(agent)) return;
       if (activeDistills.has(agent)) return;
       if (isDisposed(agent)) return;
@@ -1775,6 +1826,33 @@ export function apply(
           }
         });
       }
+      const distillController: DistillController = {
+        getSettings: () => {
+          const effective = effectiveDistillConfig();
+          return { mode: effective.mode, kinds: [...effective.kinds] };
+        },
+        setSettings: (settings) => {
+          const override: DistillOverride = {
+            mode: settings.mode,
+            kinds: [...settings.kinds],
+          };
+          saveDistillOverride(distillStateDir, override);
+          distillOverride = override;
+          return { mode: override.mode, kinds: [...override.kinds] };
+        },
+        runNow: async (sessionId) => {
+          let agent: unknown;
+          try {
+            agent = ctx.agents?.get(sessionId);
+          } catch {
+            agent = undefined;
+          }
+          if (!agent || typeof agent !== "object") {
+            return { ok: false, reason: "未知会话。" };
+          }
+          return await startDistill(agent as AgentLike, true);
+        },
+      };
       const rpcService = new IdentityRpcService({
         config,
         getAgent: (sessionId) => ctx.agents?.get(sessionId),
@@ -1802,6 +1880,7 @@ export function apply(
           getServices: () => hostSessionServices,
           warn: (message) => console.warn(`${LOG_PREFIX} ${message}`),
         }),
+        distill: distillController,
       });
       ctx.inject(["connection", "webServer"], (sub: any) => {
         try {

@@ -294,11 +294,11 @@ test("B-8: distill config defaults to off and rejects missing, extra or mistyped
   assert.equal(fresh.mode, "off");
   assert.equal(fresh.provider, undefined);
   assert.equal(fresh.model, undefined);
-  assert.deepEqual(fresh.kinds, ["memory", "soul"]);
+  assert.deepEqual(fresh.kinds, ["memory"]);
   // defaults are not shared mutable state
   fresh.kinds.push("definition");
-  assert.deepEqual(DEFAULT_DISTILL_CONFIG.kinds, ["memory", "soul"]);
-  assert.deepEqual(normalizeDistillConfig({}).kinds, ["memory", "soul"]);
+  assert.deepEqual(DEFAULT_DISTILL_CONFIG.kinds, ["memory"]);
+  assert.deepEqual(normalizeDistillConfig({}).kinds, ["memory"]);
 
   // top-level plugin config: distill must be an object
   for (const bad of [null, [], "idle", 42, true]) {

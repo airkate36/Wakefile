@@ -4,7 +4,7 @@
     "description": "在每个新建的 DSH 会话中注入可携带的身份唤醒。"
   },
   "candidate": {
-    "tab": "记忆 / 灵魂候选",
+    "tab": "记忆候选",
     "empty": "暂无待审候选",
     "loading": "正在读取待审候选…",
     "accept": "接受",

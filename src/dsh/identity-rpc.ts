@@ -58,6 +58,7 @@ import {
 import { listPersonaPacks, type PersonaPack } from "../persona-pack.js";
 import { loadWakeConfig, resolveWakeSettings } from "../wake.js";
 import type { IdentityConfig } from "../types.js";
+import { DISTILL_KINDS } from "./distill.js";
 import { uuidv7 } from "../util/uuid.js";
 import type { PersonaSwitch } from "../session.js";
 import type { AgentIdentityPluginConfig } from "./index.js";
@@ -111,6 +112,9 @@ export const RPC_ENDPOINTS = [
   "anchorDetail",
   "identityDeletePreview",
   "deleteIdentity",
+  "getDistillSettings",
+  "setDistillSettings",
+  "runDistillNow",
 ] as const;
 export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number];
 
@@ -155,6 +159,26 @@ export interface IdentityRpcServiceOptions {
   now?: () => Date;
   /** v0.4.2: optional Host session adapter (titles, activity, archive). */
   hostSessions?: HostSessionsAdapter;
+  /** v1.2.2: optional distill settings/run controller (wired by the DSH adapter). */
+  distill?: DistillController;
+}
+
+/**
+ * v1.2.2: runtime controller for the 「候选整理」 tool. The DSH adapter
+ * implements this and passes it to {@link IdentityRpcService}; tests provide a
+ * stub. Absent controller ⇒ the three distill endpoints return a fixed
+ * "候选整理不可用" error instead of throwing.
+ */
+export interface DistillController {
+  /** Effective auto-distill settings: mode (auto switch) + allowed kinds. */
+  getSettings(): ClientDistillSettings;
+  /** Apply and persist a runtime override; returns the normalized settings. */
+  setSettings(settings: ClientDistillSettings): ClientDistillSettings;
+  /**
+   * Run one distill pass immediately for the session's agent, bypassing the
+   * idle/auto gate. Resolves `{ok:false, reason}` when nothing ran.
+   */
+  runNow(sessionId: string): Promise<ClientDistillRunResult>;
 }
 
 // ---------------------------------------------------------------------------
@@ -434,6 +458,19 @@ export interface ClientCandidateDecision {
   action: "accept" | "reject";
   candidate: ClientCandidate;
   warning: string | null;
+}
+
+/** v1.2.2: 「候选整理」自动整理设置（mode = 自动开关，kinds = 整理哪些内容）。 */
+export interface ClientDistillSettings {
+  mode: "off" | "idle";
+  kinds: Array<"memory" | "definition" | "soul">;
+}
+
+/** v1.2.2: 「现在整理」手动触发结果。 */
+export interface ClientDistillRunResult {
+  ok: boolean;
+  /** Human-readable reason when ok is false; null on success. */
+  reason: string | null;
 }
 
 /** Successful `setDefinition` result: the freshly written definition and its version. */
@@ -891,6 +928,7 @@ export class IdentityRpcService {
   private readonly warn: (message: string) => void;
   private readonly now: () => Date;
   private readonly hostSessions: HostSessionsAdapter | undefined;
+  private readonly distill: DistillController | undefined;
 
   constructor(options: IdentityRpcServiceOptions) {
     this.config = options.config;
@@ -899,6 +937,7 @@ export class IdentityRpcService {
     this.warn = options.warn ?? ((message) => console.warn(message));
     this.now = options.now ?? (() => new Date());
     this.hostSessions = options.hostSessions;
+    this.distill = options.distill;
   }
 
   private dirs(): { stateDir: string; identitiesDir: string } {
@@ -944,6 +983,9 @@ export class IdentityRpcService {
       if (endpoint === "decideDefinitionProposal") return await this.handleDecideDefinitionProposal(payload, signal);
       if (endpoint === "listCandidates") return await this.handleListCandidates(payload, signal);
       if (endpoint === "decideCandidate") return await this.handleDecideCandidate(payload, signal);
+      if (endpoint === "getDistillSettings") return await this.handleGetDistillSettings(payload, signal);
+      if (endpoint === "setDistillSettings") return await this.handleSetDistillSettings(payload, signal);
+      if (endpoint === "runDistillNow") return await this.handleRunDistillNow(payload, signal);
       return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
@@ -2315,6 +2357,78 @@ export class IdentityRpcService {
       candidate: toClientCandidate(result.candidate),
       warning: result.warnings.length > 0 ? result.warnings.join("；") : null,
     });
+  }
+
+  private requireDistillController(): DistillController {
+    if (!this.distill) {
+      throw new AgentIdentityError("NOT_IMPLEMENTED", "候选整理暂不可用。");
+    }
+    return this.distill;
+  }
+
+  /**
+   * v1.2.2: read the effective auto-distill settings. Global (no sessionId):
+   * the auto switch and kinds apply plugin-wide.
+   */
+  private async handleGetDistillSettings(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientDistillSettings>> {
+    assertOnlyKeys(payload, [], "getDistillSettings payload");
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    return this.ok(this.requireDistillController().getSettings());
+  }
+
+  /**
+   * v1.2.2: persist the auto switch + allowed kinds. `mode` is "off"/"idle";
+   * `kinds` is a non-empty, deduped subset of memory/definition/soul. The
+   * client only ever sends memory/definition (soul stays reserved); the store
+   * still accepts soul so explicit configs remain expressible.
+   */
+  private async handleSetDistillSettings(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientDistillSettings>> {
+    assertOnlyKeys(payload, ["mode", "kinds"], "setDistillSettings payload");
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    const mode = payload["mode"];
+    if (mode !== "off" && mode !== "idle") {
+      throw invalidArgs('mode must be "off" or "idle".');
+    }
+    const rawKinds = payload["kinds"];
+    if (!Array.isArray(rawKinds) || rawKinds.length === 0) {
+      throw invalidArgs("kinds must be a non-empty array.");
+    }
+    const kinds: Array<"memory" | "definition" | "soul"> = [];
+    for (const entry of rawKinds) {
+      if (typeof entry !== "string" || !DISTILL_KINDS.includes(entry as (typeof DISTILL_KINDS)[number])) {
+        throw invalidArgs('kinds entries must be "memory", "definition" or "soul".');
+      }
+      const kind = entry as "memory" | "definition" | "soul";
+      if (!kinds.includes(kind)) kinds.push(kind);
+    }
+    return this.ok(this.requireDistillController().setSettings({ mode, kinds }));
+  }
+
+  /**
+   * v1.2.2: trigger one distill pass immediately for the session's agent.
+   * Returns `{ok:false, reason}` when nothing ran (unknown agent, already
+   * running, no llm, no new input, …) instead of failing the RPC.
+   */
+  private async handleRunDistillNow(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<ClientDistillRunResult>> {
+    assertOnlyKeys(payload, ["sessionId"], "runDistillNow payload");
+    const sessionId = requireSessionId(payload);
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    return this.ok(await this.requireDistillController().runNow(sessionId));
   }
 }
 

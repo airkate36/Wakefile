@@ -27,7 +27,7 @@ export interface DistillConfig {
   /** Required (with `model`) when `mode === "idle"`; always paired when given. */
   provider?: string;
   model?: string;
-  /** Candidate kinds the prompt output is allowed to produce. Default [memory, soul]. */
+  /** Candidate kinds the prompt output is allowed to produce. Default [memory]. */
   kinds: DistillKind[];
   /** Number of trailing deriveMessages() entries considered (tail window). */
   windowMessages: number;
@@ -46,7 +46,7 @@ export interface DistillConfig {
 
 export const DEFAULT_DISTILL_CONFIG: DistillConfig = {
   mode: "off",
-  kinds: ["memory", "soul"],
+  kinds: ["memory"],
   windowMessages: 40,
   maxInputChars: 12000,
   maxOutputTokens: 1500,

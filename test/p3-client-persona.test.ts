@@ -520,7 +520,6 @@ test("d3b client: persona menu lists default first, shows name+description, chec
   assert.ok(textOf(packRow(rt.tree, "warm")).includes("多共情一点"));
   const headerText = textOf(popover(rt.tree));
   assert.ok(headerText.includes("人格包"));
-  assert.ok(headerText.includes("管理人格包"), "bottom 管理人格包… entry");
   assert.ok(headerText.includes("不改身份与记忆"), "subtitle explains scope");
   assert.ok(headerText.includes("远"), "sub-view header shows the identity name");
   const menu = all(popover(rt.tree), (el) => el.props["role"] === "menu")[0];
@@ -728,7 +727,7 @@ test("d3b client: none state reached inside the persona sub-view refuses to list
   assert.equal(packRows(rt.tree).length, 0);
 });
 
-test("d3b client: an identity with no persona_packs shows an empty persona menu, and invalid identities disable the persona chip", async () => {
+test("d3b client: an identity with no persona_packs hides the persona chip, as does an invalid identity", async () => {
   const emptyState = makeState([item("alpha", "远", [])], {
     selection: { source: "pending", mode: "identity", identityId: "alpha", identityName: "远", personaPack: "default", locked: false },
   });
@@ -737,9 +736,7 @@ test("d3b client: an identity with no persona_packs shows an empty persona menu,
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPersona(rt);
-  assert.equal(packRows(rt.tree).length, 0);
-  assert.ok(textOf(popover(rt.tree)).includes("没有"), "empty menu explains there are no packs");
+  assert.equal(personaChip(rt), null, "no non-default pack → persona chip hidden");
 
   const invalidState = makeState([item("alpha", "远")], {
     selection: { source: "invalid", mode: "identity", identityId: "alpha", identityName: "远", personaPack: "stern", locked: false, error: { code: "IDENTITY_NOT_FOUND", message: "gone", field: "identity", retryable: false } },
@@ -749,10 +746,7 @@ test("d3b client: an identity with no persona_packs shows an empty persona menu,
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt2 = await mountPicker(rpc2);
-  const pc = personaChip(rt2);
-  assert.ok(pc, "persona chip still rendered for explanation");
-  assert.equal(pc!.props["disabled"], true, "invalid identity disables the persona chip");
-  assert.ok(String(pc!.props["title"] || "").includes("不可用"), `disabled reason: ${pc!.props["title"]}`);
+  assert.equal(personaChip(rt2), null, "invalid identity hides the persona chip");
 });
 test("d3b client: locked sessions render no hero selector and no persona UI", async () => {
   const lockedState = makeState([item("alpha", "远")], {
@@ -824,11 +818,21 @@ function type(rt: Runtime, name: string, value: string): void {
   rt.render();
 }
 
+async function openSettings(rt: Runtime): Promise<void> {
+  const gear = classesOf(rt.tree, "ai-idp-gear")[0];
+  assert.ok(gear, "settings gear must be rendered on the new-session hero");
+  click(rt, gear, "settings gear");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "settings");
+}
+
+function menuItem(rt: Runtime, label: string): AnyEl | null {
+  return all(popover(rt.tree), (el) => el.type === "button" && el.props["role"] === "menuitem" && textOf(el).includes(label))[0] ?? null;
+}
+
 async function openManager(rt: Runtime): Promise<void> {
-  await openPersona(rt);
-  const manage = byClass(rt, "ai-idp-pack-manage")[0];
-  assert.ok(manage, "管理人格包… button must exist in the persona menu");
-  click(rt, manage, "manage button");
+  await openSettings(rt);
+  click(rt, menuItem(rt, "管理人格包"), "manage packs entry");
   await settle(rt);
   assert.equal(popover(rt.tree)?.props["data-view"], "packs");
 }
@@ -864,7 +868,7 @@ test("d32 client: manager lists packs, default is read-only without edit, custom
   // Escape walks back one level, then closes.
   keyDown(rt, popover(rt.tree), "Escape");
   await settle(rt);
-  assert.equal(popover(rt.tree)?.props["data-view"], "persona");
+  assert.equal(popover(rt.tree)?.props["data-view"], "settings");
   keyDown(rt, popover(rt.tree), "Escape");
   await settle(rt);
   assert.equal(popover(rt.tree), null);
@@ -1122,13 +1126,13 @@ test("d33 client: clicking an anchor row opens the detail view (no select) and o
   assert.equal(popover(rt.tree), null, "popover closes after a successful anchor save");
 });
 
-test("d32 client: none disables the persona chip; locked sessions show no persona chip", async () => {
+test("d32 client: none hides the persona chip; locked sessions show no persona chip", async () => {
   const none = makeRpc((e) => {
     if (e === "state") return { ok: true, value: makeState([item("alpha", "远")], { selection: { source: "pending", mode: "none", identityId: null, identityName: null, personaPack: "default", locked: false } }) };
     throw new Error(e);
   });
   const rt = await mountPicker(none);
-  assert.equal(personaChip(rt)?.props["disabled"], true);
+  assert.equal(personaChip(rt), null, "none hides the persona chip");
   const locked = makeRpc((e) => {
     if (e === "state") return { ok: true, value: makeState([item("alpha", "远")], { selection: { source: "locked", mode: "identity", identityId: "alpha", identityName: "远", personaPack: "stern", locked: true, lockSource: "send" } }) };
     throw new Error(e);

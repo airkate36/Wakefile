@@ -621,6 +621,7 @@
           info: [['circle', { cx: 12, cy: 12, r: 8.5 }], ['path', { d: 'M12 11v5M12 8h.01' }]],
           lock: [['rect', { x: 5, y: 10, width: 14, height: 10, rx: 2.5 }], ['path', { d: 'M8 10V7a4 4 0 0 1 8 0v3M12 14v2' }]],
           persona: [['path', { d: 'M12 3 4 7l8 4 8-4-8-4Z' }], ['path', { d: 'm4 12 8 4 8-4' }], ['path', { d: 'm4 17 8 4 8-4' }]],
+          gear: [['circle', { cx: 12, cy: 12, r: 3 }], ['path', { d: 'M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1' }]],
         }
 
         function Icon(props) {
@@ -848,7 +849,7 @@
         // subtree so the i18n keys shipped in dsh/locale stay real (the DSH
         // client bundle has no locale loader, so zh strings live here too).
         var CANDIDATE_TEXT = {
-          tab: '记忆 / 灵魂候选',
+          tab: '记忆候选',
           empty: '暂无待审候选',
           loading: '正在读取待审候选…',
           accept: '接受',
@@ -979,6 +980,10 @@
           var candState = useState(EMPTY_CAND)
           var cand = candState[0]
           var setCand = candState[1]
+          // v1.2.2: 候选整理 settings (自动蒸馏开关 / 手动整理 / kinds)。Host 持有真实 distill 配置。
+          var distState = useState({ settings: null, status: 'idle', error: null, saving: false, notice: '', running: false, runNotice: '', runError: null })
+          var distUi = distState[0]
+          var setDistUi = distState[1]
           // P4-D3.2: persona pack manager (list + form) state.
           var packMgrState = useState({ status: 'idle', list: null, error: null, notice: '', confirming: null })
           var packMgr = packMgrState[0]
@@ -1361,7 +1366,11 @@
               if (packForm.busy) return
               setUi(function (u) { return Object.assign({}, u, { view: 'packs' }) })
             } else if (ui.view === 'packs') {
-              setUi(function (u) { return Object.assign({}, u, { view: 'persona' }) })
+              setUi(function (u) { return Object.assign({}, u, { view: 'settings' }) })
+            } else if (ui.view === 'manageIdentities' || ui.view === 'consolidate') {
+              setUi(function (u) { return Object.assign({}, u, { view: 'settings' }) })
+            } else if (ui.view === 'settings') {
+              closePopover(true)
             } else if (ui.view === 'persona') {
               closePopover(true)
             } else if (ui.view !== 'main') {
@@ -1415,6 +1424,85 @@
             if (ui.busy || sending || !mgrIdentityId()) return
             setUi(function (u) { return Object.assign({}, u, { view: 'packs', saveError: null, formErr: null }) })
             loadPackList('')
+          }
+
+          // ----------------------------------------------------------------
+          // v1.2.2: 候选整理 (settings). 自动蒸馏开关 / 手动整理 / kinds。
+          // Host 持有真实 distill 配置，Client 只读/只切换，不自行落盘。
+          // ----------------------------------------------------------------
+          function loadDistillSettings() {
+            setDistUi(function (d) { return Object.assign({}, d, { status: 'loading', error: null }) })
+            rpcCall(rpc, 'getDistillSettings', {}).then(function (res) {
+              if (!mountedRef.current) return
+              if (res && res.ok) {
+                setDistUi({ settings: res.value, status: 'ready', error: null, saving: false, notice: '', running: false, runNotice: '', runError: null })
+              } else if (res && !res.aborted) {
+                setDistUi(function (d) { return Object.assign({}, d, { status: 'error', error: res.error }) })
+              }
+            })
+          }
+
+          function saveDistillSettings(mode, kinds) {
+            if (distUi.saving || sending) return
+            setDistUi(function (d) { return Object.assign({}, d, { saving: true, notice: '', error: null }) })
+            rpcCall(rpc, 'setDistillSettings', { mode: mode, kinds: kinds }).then(function (res) {
+              if (!mountedRef.current) return
+              if (res && res.ok) {
+                setDistUi({ settings: res.value, status: 'ready', error: null, saving: false, notice: '已保存整理设置', running: false, runNotice: '', runError: null })
+              } else if (res && !res.aborted) {
+                setDistUi(function (d) { return Object.assign({}, d, { saving: false, error: res.error }) })
+              } else {
+                setDistUi(function (d) { return Object.assign({}, d, { saving: false }) })
+              }
+            })
+          }
+
+          function runDistillNow() {
+            if (distUi.running || sending || !sessionId) return
+            setDistUi(function (d) { return Object.assign({}, d, { running: true, runNotice: '', runError: null }) })
+            rpcCall(rpc, 'runDistillNow', { sessionId: sessionId }).then(function (res) {
+              if (!mountedRef.current) return
+              if (res && res.ok) {
+                var v = res.value || {}
+                var msg = v.ok ? '整理完成，可在待审列表查看新候选' : (v.reason || '本次没有新的候选')
+                setDistUi(function (d) { return Object.assign({}, d, { running: false, runNotice: msg }) })
+                if (edit.id) { loadCandidates(edit.id, true); loadProposals(edit.id, true) }
+              } else if (res && !res.aborted) {
+                setDistUi(function (d) { return Object.assign({}, d, { running: false, runError: res.error }) })
+              } else {
+                setDistUi(function (d) { return Object.assign({}, d, { running: false }) })
+              }
+            })
+          }
+
+          // 设置齿轮：打开设置视图并读 Host 的 distill 配置。
+          function openSettings() {
+            if (!sessionId || sending) return
+            retryRef.current = null
+            setUi(function (u) { return Object.assign({}, u, { open: true, view: 'settings', busy: null, saveError: null, creating: false, formErr: null, notice: '', savedNotice: '' }) })
+            loadDistillSettings()
+            doFetch(false)
+          }
+
+          // 候选整理：以当前生效身份为审阅对象（无生效身份则只给开关/手动整理）。
+          function openConsolidatedReview() {
+            var c = effectivePackChoice(snap.data)
+            var id = c ? c.identityId : null
+            if (id) {
+              var item = findIdentityItem(snap.data, id)
+              setEdit({
+                id: id,
+                name: item ? (item.name || id) : id,
+                definition: item && typeof item.definition === 'string' ? item.definition : '',
+                version: item && typeof item.definitionVersion === 'number' ? item.definitionVersion : 0,
+                error: item && item.definitionError ? item.definitionError : null,
+              })
+              setProp(Object.assign({}, EMPTY_PROP, { id: id }))
+              loadProposals(id, true)
+              setCand(Object.assign({}, EMPTY_CAND, { id: id }))
+              loadCandidates(id, true)
+            }
+            setUi(function (u) { return Object.assign({}, u, { view: 'consolidate', formErr: null, saveError: null, busy: null }) })
           }
 
           function openPackForm(slug) {
@@ -1557,7 +1645,7 @@
           }
 
           function backToEditFromProposals() {
-            setUi(function (u) { return Object.assign({}, u, { view: 'edit', formErr: null, saveError: null, busy: null }) })
+            setUi(function (u) { return Object.assign({}, u, { view: 'consolidate', formErr: null, saveError: null, busy: null }) })
           }
 
           function openProposalDetail(proposalId) {
@@ -1652,7 +1740,7 @@
           }
 
           function backToMainFromEdit() {
-            setUi(function (u) { return Object.assign({}, u, { view: 'main', formErr: null, saveError: null, busy: null }) })
+            setUi(function (u) { return Object.assign({}, u, { view: 'manageIdentities', formErr: null, saveError: null, busy: null }) })
           }
 
           // ----------------------------------------------------------------
@@ -1696,7 +1784,7 @@
 
           function backToEditFromCandidates() {
             if (cand.busy) return
-            setUi(function (u) { return Object.assign({}, u, { view: 'edit', formErr: null, saveError: null, busy: null }) })
+            setUi(function (u) { return Object.assign({}, u, { view: 'consolidate', formErr: null, saveError: null, busy: null }) })
           }
 
           function armCandidateDecision(candidateId, action) {
@@ -1839,7 +1927,7 @@
                 })
                 var savedText = '已保存「' + edit.name + '」的身份定义（v' + newVersion + '）'
                 if (typeof value.warning === 'string' && value.warning) savedText += '。' + value.warning
-                setUi(function (u) { return Object.assign({}, u, { busy: null, saveError: null, formErr: null, view: 'main', savedNotice: savedText, notice: '身份定义已保存' }) })
+                setUi(function (u) { return Object.assign({}, u, { busy: null, saveError: null, formErr: null, view: 'manageIdentities', savedNotice: savedText, notice: '身份定义已保存' }) })
               } else if (!res.aborted) {
                 setUi(function (u) { return Object.assign({}, u, { busy: null, saveError: res.error }) })
                 // Someone else advanced the version: refresh the cached state in
@@ -2297,9 +2385,11 @@
           )
 
           // P4-D3.2: independent persona chip next to the identity chip.
+          // v1.2.2: only shown when the effective identity has a non-default pack.
           var personaChipEl = null
-          if (!reading && !failed && data && !locked) {
-            var pcChoice = effectivePackChoice(data)
+          var pcChoice = effectivePackChoice(data)
+          var pcHasNonDefault = !!(data && pcChoice && packsOfIdentity(data, pcChoice.identityId).some(function (p) { return !(p.slug === 'default' || p.isDefault) }))
+          if (!reading && !failed && data && !locked && pcHasNonDefault) {
             var pcNone = noneSelected(data)
             var pcSlug = (data.selection && typeof data.selection.personaPack === 'string' && data.selection.personaPack) || 'default'
             var pcLabel = pcChoice ? packDisplayFor(data, pcChoice.identityId, pcSlug) : '不可用'
@@ -2323,11 +2413,25 @@
             )
           }
 
+          // v1.2.2: 设置齿轮（仅新会话页，锁定后隐藏）。
+          var settingsBtnEl = null
+          if (!reading && !failed && data && !locked) {
+            settingsBtnEl = h('button', {
+              type: 'button',
+              className: 'ai-idp-chip ai-idp-gear',
+              'aria-label': '设置',
+              'aria-haspopup': 'dialog',
+              title: '设置',
+              onClick: openSettings,
+            }, h(Icon, { name: 'gear', size: 14 }))
+          }
+
           var wrapper = h(
             'span',
             { className: 'ai-idp-root', ref: rootRef },
             chipEl,
             personaChipEl,
+            settingsBtnEl,
             noteEl,
             retryEl,
             liveEl
@@ -2441,22 +2545,6 @@
                             it.summary ? h('span', { className: 'ai-idp-desc' }, it.summary) : null
                           ),
                           h('span', { className: 'ai-idp-trail' }, active ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
-                        ),
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'ai-idp-edit',
-                            'aria-label': '编辑身份定义：' + (it.name || it.id),
-                            title: '编辑身份定义',
-                            disabled: busy || sending,
-                            'aria-disabled': busy || sending ? 'true' : undefined,
-                            onClick: function (e) {
-                              if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
-                              openEdit(it)
-                            },
-                          },
-                          '编辑'
                         )
                       )
                     )
@@ -2647,16 +2735,6 @@
                         h('span', { className: 'ai-idp-trail' }, checked ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
                       )
                     })
-                    packRows.push(h('div', { key: 'pack-sep', className: 'ai-idp-sep', role: 'presentation' }))
-                    packRows.push(h('button', {
-                      key: 'pack-manage', type: 'button', role: 'menuitem', className: 'ai-idp-item ai-idp-pack-manage',
-                      disabled: busy || sending, 'aria-disabled': busy || sending ? 'true' : undefined,
-                      onClick: openManage,
-                    },
-                      h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'persona', size: 14 })),
-                      h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '管理人格包…'))),
-                      h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
-                    ))
                     body = h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '人格包选项' }, packRows)
                   }
                 }
@@ -3017,7 +3095,7 @@
                   {
                     type: 'button',
                     className: 'ai-idp-back',
-                    'aria-label': '返回身份选项',
+                    'aria-label': '返回管理身份',
                     disabled: ui.busy !== null,
                     onClick: backToMainFromEdit,
                   },
@@ -3030,9 +3108,6 @@
                   h('div', { className: 'ai-idp-subtitle' }, edit.name + ' · 当前 v' + edit.version)
                 )
               )
-              var editPropOpen = prop.id === edit.id && typeof prop.openCount === 'number' ? prop.openCount : 0
-              var editCandOpen = cand.id === edit.id && typeof cand.openCount === 'number' ? cand.openCount : 0
-              var editTotalOpen = editPropOpen + editCandOpen
               body = h(
                 'form',
                 { className: 'ai-idp-form', onSubmit: submitDefinition, noValidate: true },
@@ -3052,37 +3127,6 @@
                     onChange: function (e) { var v = e.target.value; setEdit(function (prev) { return Object.assign({}, prev, { definition: v }) }) },
                   }),
                   h('span', { className: 'ai-idp-hint' }, '保存会新增定义版本（作者：用户）；若别处已改动需重新打开表单')
-                ),
-                h(
-                  'div',
-                  { className: 'ai-idp-prop-tabs', role: 'tablist', 'aria-label': '待审内容' },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      role: 'tab',
-                      className: 'ai-idp-btn ai-idp-prop-open',
-                      'data-action': 'proposals-open',
-                      disabled: ui.busy !== null || sending,
-                      onClick: openProposals,
-                    },
-                    h('span', {}, '待审提议'),
-                    editTotalOpen > 0
-                      ? h('span', { className: 'ai-idp-prop-badge', 'aria-label': editTotalOpen + ' 条待审' }, String(editTotalOpen))
-                      : null
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      role: 'tab',
-                      className: 'ai-idp-btn ai-idp-prop-open',
-                      'data-action': 'candidates-open',
-                      disabled: ui.busy !== null || sending,
-                      onClick: openCandidates,
-                    },
-                    h('span', {}, CANDIDATE_TEXT.tab)
-                  )
                 ),
                 ui.formErr
                   ? h('div', { className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(ui.formErr))
@@ -3132,7 +3176,7 @@
               header = h(
                 'header',
                 { className: 'ai-idp-header' },
-                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回编辑身份定义', onClick: backToEditFromProposals }, h(Icon, { name: 'back', size: 14 })),
+                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回候选整理', onClick: backToEditFromProposals }, h(Icon, { name: 'back', size: 14 })),
                 h(
                   'div',
                   { className: 'ai-idp-heading' },
@@ -3287,11 +3331,13 @@
               body = h('div', { className: 'ai-idp-form' }, pdEls)
               footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '接受会新增一个定义版本；取消或返回不会写入任何内容。'))
             } else if (ui.view === 'candidates') {
-              var cvList = Array.isArray(cand.list) ? cand.list : []
+              var cvAll = Array.isArray(cand.list) ? cand.list : []
+              var cvList = cvAll.filter(function (c) { return c.kind !== 'soul' })
+              var cvSoulCount = cvAll.length - cvList.length
               header = h(
                 'header',
                 { className: 'ai-idp-header' },
-                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回编辑身份定义', disabled: cand.busy, onClick: backToEditFromCandidates }, h(Icon, { name: 'back', size: 14 })),
+                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回候选整理', disabled: cand.busy, onClick: backToEditFromCandidates }, h(Icon, { name: 'back', size: 14 })),
                 h(
                   'div',
                   { className: 'ai-idp-heading' },
@@ -3377,9 +3423,176 @@
                   )
                 )
               }
+              if (cvSoulCount > 0) {
+                cvEls.push(h('div', { key: 'soul-reserved', className: 'ai-idp-empty', role: 'status' }, '灵魂候选 ' + cvSoulCount + ' 条 · 后续版本开放'))
+              }
               if (cand.decideError) cvEls.push(h('div', { key: 'decide-err', className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, candidateErrorDetail(cand.decideError)))
               body = h('div', { className: 'ai-idp-form' }, cvEls)
               footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '候选只有在你接受后才会写入；拒绝不会改动身份定义或记忆库。'))
+            } else if (ui.view === 'settings') {
+              header = h('header', { className: 'ai-idp-header' },
+                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '关闭设置', onClick: function () { closePopover(true) } }, h(Icon, { name: 'back', size: 14 })),
+                h('div', { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '设置'),
+                  h('div', { className: 'ai-idp-subtitle' }, '管理身份、人格包与候选整理')
+                )
+              )
+              var settingsItems = []
+              settingsItems.push(h('div', { key: 'gl', className: 'ai-idp-group', role: 'presentation' }, '管理'))
+              settingsItems.push(h('button', {
+                key: 'manage-identities', type: 'button', role: 'menuitem', className: 'ai-idp-item',
+                onClick: function () { setUi(function (u) { return Object.assign({}, u, { view: 'manageIdentities', saveError: null, formErr: null }) }) },
+              },
+                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'user', size: 14 })),
+                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '管理身份')), h('span', { className: 'ai-idp-desc' }, '编辑身份定义或删除身份')),
+                h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
+              ))
+              settingsItems.push(h('button', {
+                key: 'manage-packs', type: 'button', role: 'menuitem', className: 'ai-idp-item',
+                disabled: !mgrIdentityId(),
+                'aria-disabled': !mgrIdentityId() ? 'true' : undefined,
+                onClick: openManage,
+              },
+                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'persona', size: 14 })),
+                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '管理人格包')), h('span', { className: 'ai-idp-desc' }, '创建、编辑或删除人格包')),
+                h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
+              ))
+              settingsItems.push(h('button', {
+                key: 'consolidate', type: 'button', role: 'menuitem', className: 'ai-idp-item',
+                onClick: openConsolidatedReview,
+              },
+                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'check', size: 14 })),
+                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '候选整理')), h('span', { className: 'ai-idp-desc' }, '自动整理开关、手动整理与待审列表')),
+                h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
+              ))
+              body = h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '设置' }, settingsItems)
+              footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '这些管理操作不影响本次对话已做的身份选择。'))
+            } else if (ui.view === 'manageIdentities') {
+              header = h('header', { className: 'ai-idp-header' },
+                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回设置', onClick: function () { setUi(function (u) { return Object.assign({}, u, { view: 'settings', saveError: null, formErr: null }) }) } }, h(Icon, { name: 'back', size: 14 })),
+                h('div', { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '管理身份'),
+                  h('div', { className: 'ai-idp-subtitle' }, '选择一个身份以编辑定义或删除')
+                )
+              )
+              if (failed || reading) {
+                body = failed
+                  ? h(AlertBlock, { error: snap.error, allowRetry: true, busy: busy, onRetry: function () { doFetch(true) } })
+                  : h('div', { className: 'ai-idp-loading' }, '正在读取身份…')
+              } else if (data) {
+                var miList = (data.identities && data.identities.items) || []
+                var miItems = []
+                for (var mi = 0; mi < miList.length; mi++) {
+                  ;(function (it) {
+                    miItems.push(h('button', {
+                      key: 'mi-' + it.id, type: 'button', role: 'menuitem', className: 'ai-idp-item',
+                      onClick: function () { openEdit(it) },
+                    },
+                      h('span', { className: 'ai-idp-avatar', 'aria-hidden': 'true' }, firstChar(it.name || it.id)),
+                      h('span', { className: 'ai-idp-body' },
+                        h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, it.name || it.id)),
+                        it.summary ? h('span', { className: 'ai-idp-desc' }, it.summary) : null),
+                      h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
+                    ))
+                  })(miList[mi])
+                }
+                if (ui.savedNotice) miItems.push(h('div', { key: 'saved-notice', className: 'ai-idp-saved', role: 'status', 'aria-live': 'polite' }, ui.savedNotice))
+                body = miItems.length
+                  ? h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '管理身份' }, miItems)
+                  : h('div', { className: 'ai-idp-empty', role: 'status' }, '还没有身份，可先在身份菜单里新建一个。')
+              }
+              footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '编辑只改身份定义；删除会移除身份目录（人格/人格包/定义/本地记忆）。'))
+            } else if (ui.view === 'consolidate') {
+              var distSet = distUi.settings
+              var distAutoOn = !!(distSet && distSet.mode && distSet.mode !== 'off')
+              var distKinds = (distSet && Array.isArray(distSet.kinds)) ? distSet.kinds : []
+              var distMem = distKinds.indexOf('memory') >= 0
+              var distDef = distKinds.indexOf('definition') >= 0
+              var memCount = cand.id === edit.id && typeof cand.openCount === 'number' ? cand.openCount : 0
+              var propCount = prop.id === edit.id && typeof prop.openCount === 'number' ? prop.openCount : 0
+              header = h('header', { className: 'ai-idp-header' },
+                h('button', { type: 'button', className: 'ai-idp-back', 'aria-label': '返回设置', disabled: distUi.saving || distUi.running, onClick: goBack }, h(Icon, { name: 'back', size: 14 })),
+                h('div', { className: 'ai-idp-heading' },
+                  h('div', { className: 'ai-idp-title' }, '候选整理'),
+                  h('div', { className: 'ai-idp-subtitle' }, '自动审阅对话，产生记忆与身份定义候选')
+                )
+              )
+              var conEls = []
+              conEls.push(h('div', { key: 'gl', className: 'ai-idp-group', role: 'presentation' }, '自动整理'))
+              conEls.push(h('button', {
+                key: 'auto', type: 'button', role: 'menuitemradio', 'aria-checked': distAutoOn ? 'true' : 'false',
+                className: 'ai-idp-item',
+                disabled: distUi.saving || !distSet,
+                onClick: function () { saveDistillSettings(distAutoOn ? 'off' : 'idle', distKinds) },
+              },
+                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'check', size: 14 })),
+                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '自动整理')), h('span', { className: 'ai-idp-desc' }, distAutoOn ? '已开启：会话空闲时自动审阅' : '已关闭：只在手动整理时审阅')),
+                h('span', { className: 'ai-idp-trail' }, h('span', { className: 'ai-idp-tag' }, distAutoOn ? '开' : '关'))
+              ))
+              conEls.push(h('button', {
+                key: 'run', type: 'button', role: 'menuitem', className: 'ai-idp-item ai-idp-new',
+                disabled: distUi.running || sending,
+                onClick: runDistillNow,
+              },
+                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'history', size: 14 })),
+                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, distUi.running ? '正在整理…' : '现在整理'))),
+                h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
+              ))
+              if (distUi.status === 'loading') conEls.push(h('div', { key: 'dist-loading', className: 'ai-idp-loading', role: 'status' }, '正在读取整理设置…'))
+              if (distUi.status === 'error' && distUi.error) conEls.push(h('div', { key: 'dist-err', className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(distUi.error)))
+              if (distUi.notice) conEls.push(h('div', { key: 'dist-notice', className: 'ai-idp-note-ok', role: 'status', 'aria-live': 'polite' }, distUi.notice))
+              if (distUi.runNotice) conEls.push(h('div', { key: 'dist-run-notice', className: 'ai-idp-note-ok', role: 'status', 'aria-live': 'polite' }, distUi.runNotice))
+              if (distUi.runError) conEls.push(h('div', { key: 'dist-run-err', className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, errorDetail(distUi.runError)))
+              conEls.push(h('div', { key: 'gl2', className: 'ai-idp-group', role: 'presentation' }, '整理哪些内容'))
+              conEls.push(h('button', {
+                key: 'kind-memory', type: 'button', role: 'menuitemradio', 'aria-checked': distMem ? 'true' : 'false',
+                className: 'ai-idp-item',
+                disabled: distUi.saving || !distSet,
+                onClick: function () { saveDistillSettings(distSet ? distSet.mode : 'off', distMem ? distKinds.filter(function (k) { return k !== 'memory' }) : distKinds.concat(['memory'])) },
+              },
+                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'check', size: 14 })),
+                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '记忆')), h('span', { className: 'ai-idp-desc' }, '默认开启：审阅后产生记忆候选')),
+                h('span', { className: 'ai-idp-trail' }, distMem ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
+              ))
+              conEls.push(h('button', {
+                key: 'kind-definition', type: 'button', role: 'menuitemradio', 'aria-checked': distDef ? 'true' : 'false',
+                className: 'ai-idp-item',
+                disabled: distUi.saving || !distSet,
+                onClick: function () { saveDistillSettings(distSet ? distSet.mode : 'off', distDef ? distKinds.filter(function (k) { return k !== 'definition' }) : distKinds.concat(['definition'])) },
+              },
+                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'check', size: 14 })),
+                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '身份定义')), h('span', { className: 'ai-idp-desc' }, '默认关闭：开启后才对身份定义文本提修改建议')),
+                h('span', { className: 'ai-idp-trail' }, distDef ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
+              ))
+              conEls.push(h('button', {
+                key: 'kind-soul', type: 'button', role: 'menuitemradio', 'aria-checked': 'false',
+                className: 'ai-idp-item', disabled: true, 'aria-disabled': 'true',
+              },
+                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'none', size: 14 })),
+                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '灵魂')), h('span', { className: 'ai-idp-desc' }, '后续版本开放')),
+                h('span', { className: 'ai-idp-trail' }, h('span', { className: 'ai-idp-tag' }, '后续版本'))
+              ))
+              conEls.push(h('div', { key: 'gl3', className: 'ai-idp-group', role: 'presentation' }, '待审列表'))
+              conEls.push(h('button', {
+                key: 'review-memory', type: 'button', role: 'menuitem', className: 'ai-idp-item',
+                disabled: !edit.id || busy || sending,
+                onClick: openCandidates,
+              },
+                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'check', size: 14 })),
+                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '记忆候选')), h('span', { className: 'ai-idp-desc' }, edit.id ? '待审 ' + memCount + ' 条' : '当前无可审阅身份')),
+                h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
+              ))
+              conEls.push(h('button', {
+                key: 'review-definition', type: 'button', role: 'menuitem', className: 'ai-idp-item',
+                disabled: !edit.id || busy || sending,
+                onClick: openProposals,
+              },
+                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'user', size: 14 })),
+                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '身份定义提议')), h('span', { className: 'ai-idp-desc' }, edit.id ? '待审 ' + propCount + ' 条' : '当前无可审阅身份')),
+                h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
+              ))
+              body = h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '候选整理' }, conEls)
+              footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '记忆默认开启；身份定义需你主动勾选后才会提出修改建议；灵魂候选留待后续版本。'))
             } else if (ui.view === 'deleteIdentity') {
               var delPreview = deleteUi.preview
               var delReasons = delPreview && Array.isArray(delPreview.reasons) ? delPreview.reasons : []
@@ -3705,6 +3918,8 @@
           var packs = packsOfIdentity(data, sel.identityId)
           var current = sel.personaPack || 'default'
           var label = packDisplayFor(data, sel.identityId, current)
+          // v1.2.2: 人格切换控件仅当存在非默认人格包时显示。
+          var hasNonDefaultPack = packs.some(function (p) { return !(p.slug === 'default' || p.isDefault) })
 
           function choosePack(pack) {
             if (ui.busy || !pack || !pack.slug) return
@@ -3758,7 +3973,7 @@
               h('span', { style: { opacity: 0.72 } }, '身份 '),
               h('span', {}, sel.identityName || identity.name || sel.identityId)
             ),
-            h('button', {
+            hasNonDefaultPack ? h('button', {
               type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': ui.open ? 'true' : 'false',
               title: '切换本会话的人格包', disabled: !!ui.busy,
               onClick: function () {
@@ -3769,7 +3984,7 @@
             },
               h('span', { style: { opacity: 0.72 } }, '人格'),
               h('span', {}, label)
-            ),
+            ) : null,
             ui.open ? h('div', { role: 'dialog', 'aria-label': '切换人格包', style: panelStyle },
               h('div', { style: { padding: '2px 8px 6px', fontWeight: 600 } }, '切换本会话人格包'),
               ui.error ? h('div', { role: 'alert', style: { padding: '4px 8px 6px', color: '#ff9a9a', fontSize: '12px' } }, errorDetail(ui.error)) : null,

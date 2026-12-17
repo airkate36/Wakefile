@@ -360,16 +360,26 @@ async function openCreate(rt: Runtime): Promise<AnyEl> {
   return currentForm(rt);
 }
 
+async function openSettings(rt: Runtime): Promise<void> {
+  const gear = classesOf(rt.tree, "ai-idp-gear")[0];
+  assert.ok(gear, "settings gear must be rendered on the new-session hero");
+  click(rt, gear, "settings gear");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "settings");
+}
+
+function menuItem(rt: Runtime, label: string): AnyEl | null {
+  return all(popover(rt.tree), (el) => el.type === "button" && el.props["role"] === "menuitem" && textOf(el).includes(label))[0] ?? null;
+}
+
 async function openEdit(rt: Runtime, displayName: string): Promise<AnyEl> {
-  const pop = popover(rt.tree);
-  assert.ok(pop, "popover must be open to pick an identity row");
-  const rows = classesOf(pop, "ai-idp-row");
-  const target = rows.find((row) => classesOf(row.children, "ai-idp-item").some((el) => textOf(el).includes(displayName)));
-  assert.ok(target, `row for ${displayName} must exist`);
-  const edit = classesOf(target!, "ai-idp-edit")[0];
-  assert.ok(edit, "edit button must exist");
-  assert.equal(edit!.props["aria-label"], "编辑身份定义：" + displayName);
-  click(rt, edit!, "edit button");
+  await openSettings(rt);
+  click(rt, menuItem(rt, "管理身份"), "manage identities entry");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "manageIdentities", "must switch to the manage-identities view");
+  const row = menuItem(rt, displayName);
+  assert.ok(row, `identity row for ${displayName} must exist`);
+  click(rt, row, "identity row");
   await settle(rt);
   const after = popover(rt.tree);
   assert.equal(after?.props["data-view"], "edit", "must switch to the edit view");
@@ -414,38 +424,40 @@ function proposalRpc(fx: Fx) {
 }
 
 async function openProposalList(rt: Runtime): Promise<void> {
-  await openPicker(rt);
-  await openEdit(rt, "远");
-  click(rt, buttonByText(popover(rt.tree), "待审提议") ?? all(popover(rt.tree), (el) => el.props["data-action"] === "proposals-open")[0] ?? null, "proposals entry");
+  await openSettings(rt);
+  click(rt, menuItem(rt, "候选整理"), "consolidate entry");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "consolidate");
+  click(rt, menuItem(rt, "身份定义提议"), "definition proposals entry");
   await settle(rt);
   assert.equal(popover(rt.tree)?.props["data-view"], "proposals");
 }
 
 const byAction = (rt: Runtime, action: string): AnyEl | null => all(popover(rt.tree), (el) => el.props["data-action"] === action)[0] ?? null;
 
-test("d4b client: the edit view shows an open-proposal count badge from listDefinitionProposals", async () => {
+test("d4b client: the candidate-consolidation view surfaces the open-proposal count from listDefinitionProposals", async () => {
   const fx: Fx = { open: [proposal("p1"), proposal("p2")], decided: [] };
   const rpc = proposalRpc(fx);
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
-  await openEdit(rt, "远");
+  await openSettings(rt);
+  click(rt, menuItem(rt, "候选整理"), "consolidate entry");
   await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "consolidate");
   assert.equal(rpc.calls.filter((c) => c.endpoint === "listDefinitionProposals").length, 1);
   assert.deepEqual(plain(rpc.calls.find((c) => c.endpoint === "listDefinitionProposals")!.payload), { sessionId: "s1", identityId: "alpha" });
-  assert.equal(textOf(classesOf(popover(rt.tree), "ai-idp-prop-badge")[0]), "2");
+  const defEntry = menuItem(rt, "身份定义提议");
+  assert.ok(defEntry && textOf(defEntry).includes("待审 2 条"), textOf(defEntry ?? ({} as AnyEl)));
 });
 
-test("d4b client: a failing proposal list never blocks the editor and shows no badge", async () => {
+test("d4b client: a failing proposal list never blocks the editor", async () => {
   const rpc = makeRpc((endpoint) => {
     if (endpoint === "state") return { ok: true, value: makeState([item("alpha", "远", "旧", 2)]) };
     throw new Error("boom");
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
   await openEdit(rt, "远");
   await settle(rt);
   assert.equal(popover(rt.tree)?.props["data-view"], "edit");
-  assert.equal(classesOf(popover(rt.tree), "ai-idp-prop-badge").length, 0);
   assert.equal(classesOf(popover(rt.tree), "ai-idp-formerr").length, 0);
 });
 
@@ -520,12 +532,6 @@ test("d4b client: accept needs a second confirm; cancelling the confirm writes n
   assert.equal(pop.props["data-view"], "proposals");
   assert.ok(textOf(pop).includes("已接受提议并应用到「远」（v3）"));
   assert.ok(textOf(pop).includes("暂无待审提议"));
-  // Back to the editor: it now carries the new text and version.
-  click(rt, all(pop, (el) => el.props["aria-label"] === "返回编辑身份定义")[0] ?? null, "back");
-  await settle(rt);
-  assert.equal(popover(rt.tree)?.props["data-view"], "edit");
-  assert.equal(field(popover(rt.tree), "definition")?.props["value"], "新定义文本");
-  assert.ok(textOf(popover(rt.tree)).includes("当前 v3"));
 });
 
 test("d4b client: reject needs a confirm, omits an empty note, and leaves the definition untouched", async () => {
@@ -586,7 +592,7 @@ test("d4b client: Escape steps back detail → list → editor without writing",
   assert.equal(popover(rt.tree)?.props["data-view"], "proposals");
   esc();
   await settle(rt);
-  assert.equal(popover(rt.tree)?.props["data-view"], "edit");
+  assert.equal(popover(rt.tree)?.props["data-view"], "consolidate");
   assert.equal(rpc.calls.filter((c) => c.endpoint === "decideDefinitionProposal").length, 0);
 });
 
@@ -690,28 +696,31 @@ function candidateRpc(fx: CandFx) {
 }
 
 async function openCandidateList(rt: Runtime): Promise<void> {
-  await openPicker(rt);
-  await openEdit(rt, "远");
-  click(rt, byAction(rt, "candidates-open"), "candidates entry");
+  await openSettings(rt);
+  click(rt, menuItem(rt, "候选整理"), "consolidate entry");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "consolidate");
+  click(rt, menuItem(rt, "记忆候选"), "memory candidates entry");
   await settle(rt);
   assert.equal(popover(rt.tree)?.props["data-view"], "candidates");
 }
 
-test("v0.7.0 client: the edit badge sums open proposals and open candidates", async () => {
+test("v0.7.0 client: the candidate-consolidation view surfaces separate open-proposal and open-candidate counts", async () => {
   const fx: CandFx = { proposals: [proposal("p1"), proposal("p2")], candidates: [candidate("c1"), candidate("c2", { kind: "soul" }), candidate("c3")] };
   const rpc = candidateRpc(fx);
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
-  await openEdit(rt, "远");
+  await openSettings(rt);
+  click(rt, menuItem(rt, "候选整理"), "consolidate entry");
   await settle(rt);
-  const badges = classesOf(popover(rt.tree), "ai-idp-prop-badge");
-  assert.equal(badges.length, 1);
-  assert.equal(textOf(badges[0]), "5");
-  assert.equal(badges[0]!.props["aria-label"], "5 条待审");
+  assert.equal(popover(rt.tree)?.props["data-view"], "consolidate");
+  const defEntry = menuItem(rt, "身份定义提议");
+  assert.ok(defEntry && textOf(defEntry).includes("待审 2 条"), textOf(defEntry ?? ({} as AnyEl)));
+  const memEntry = menuItem(rt, "记忆候选");
+  assert.ok(memEntry && textOf(memEntry).includes("待审 3 条"), textOf(memEntry ?? ({} as AnyEl)));
   assert.deepEqual(plain(rpc.calls.find((c) => c.endpoint === "listCandidates")!.payload), { sessionId: "s1" });
 });
 
-test("v0.7.0 client: candidates tab registers, lists kind badge/text/reason/transcript-verified evidence, and writes nothing", async () => {
+test("v0.7.0 client: candidates tab lists memory candidates, and greys out soul as a later-version note", async () => {
   const fx: CandFx = {
     candidates: [
       candidate("c1"),
@@ -734,16 +743,14 @@ test("v0.7.0 client: candidates tab registers, lists kind badge/text/reason/tran
   assert.equal(activeTabs.length, 1, "candidates tab must be marked active");
   assert.ok(all(pop, (el) => el.props["data-action"] === "proposals-tab").length === 1, "proposals tab must sit next to it");
   const rows = classesOf(pop, "ai-idp-cand-row");
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 1, "soul candidates are not listed as rows");
   const row0 = rows[0]!;
   assert.equal(classesOf(row0, "ai-idp-cand-kind")[0]!.props["data-kind"], "memory");
   assert.ok(textOf(row0).includes("记忆"));
   assert.ok(textOf(row0).includes("用户喜欢简洁的回答"));
   assert.ok(textOf(row0).includes("理由：对话里多次提到"));
   assert.ok(textOf(row0).includes("已核对·会话原文：用户说别啰嗦（m3）"), textOf(row0));
-  const row1 = rows[1]!;
-  assert.equal(classesOf(row1, "ai-idp-cand-kind")[0]!.props["data-kind"], "soul");
-  assert.ok(textOf(row1).includes("灵魂") && textOf(row1).includes("说话直接"));
+  assert.ok(textOf(pop).includes("灵魂候选 1 条 · 后续版本开放"), "soul is greyed out with a later-version note");
   assert.equal(rpc.calls.filter((c) => c.endpoint === "decideCandidate").length, 0, "just opening the tab must not decide anything");
 });
 
@@ -788,7 +795,7 @@ test("v0.7.0 client: candidate reject needs a confirm and leaves the list refres
   assert.ok(textOf(popover(rt.tree)).includes("已拒绝该候选，未写入任何内容"));
 });
 
-test("v0.7.0 client: without a provider the memory accept button is disabled with 未配置 provider while soul stays acceptable", async () => {
+test("v0.7.0 client: without a provider the memory accept button is disabled with 未配置 provider", async () => {
   const soulEv = [
     { quote: "别绕弯子", ref: "m7", source: "transcript", at: null, verified: true },
     { quote: "直接说", ref: "m9", source: "transcript", at: null, verified: true },
@@ -800,11 +807,10 @@ test("v0.7.0 client: without a provider the memory accept button is disabled wit
   const rt = await mountPicker(candidateRpc(fx));
   await openCandidateList(rt);
   const accepts = all(popover(rt.tree), (el) => el.props["data-action"] === "candidate-accept");
-  assert.equal(accepts.length, 2);
+  assert.equal(accepts.length, 1, "only memory candidates are listable; soul is reserved for a later version");
   assert.equal(accepts[0]!.props["disabled"], true);
   assert.equal(textOf(accepts[0]), "未配置 provider");
-  assert.equal(accepts[1]!.props["disabled"], false);
-  assert.equal(textOf(accepts[1]), "接受");
+  assert.ok(textOf(popover(rt.tree)).includes("灵魂候选 1 条 · 后续版本开放"));
 });
 
 test("v0.7.0 client: candidates empty state, tab switch and Escape back to the editor", async () => {
@@ -824,7 +830,7 @@ test("v0.7.0 client: candidates empty state, tab switch and Escape back to the e
   popover(rt.tree)!.props["onKeyDown"]({ key: "Escape", preventDefault() {}, stopPropagation() {} });
   rt.render();
   await settle(rt);
-  assert.equal(popover(rt.tree)?.props["data-view"], "edit");
+  assert.equal(popover(rt.tree)?.props["data-view"], "consolidate");
   assert.equal(rpc.calls.filter((c) => c.endpoint === "decideCandidate").length, 0);
 });
 

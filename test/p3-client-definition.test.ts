@@ -360,16 +360,26 @@ async function openCreate(rt: Runtime): Promise<AnyEl> {
   return currentForm(rt);
 }
 
+async function openSettings(rt: Runtime): Promise<void> {
+  const gear = classesOf(rt.tree, "ai-idp-gear")[0];
+  assert.ok(gear, "settings gear must be rendered on the new-session hero");
+  click(rt, gear, "settings gear");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "settings");
+}
+
+function menuItem(rt: Runtime, label: string): AnyEl | null {
+  return all(popover(rt.tree), (el) => el.type === "button" && el.props["role"] === "menuitem" && textOf(el).includes(label))[0] ?? null;
+}
+
 async function openEdit(rt: Runtime, displayName: string): Promise<AnyEl> {
-  const pop = popover(rt.tree);
-  assert.ok(pop, "popover must be open to pick an identity row");
-  const rows = classesOf(pop, "ai-idp-row");
-  const target = rows.find((row) => classesOf(row.children, "ai-idp-item").some((el) => textOf(el).includes(displayName)));
-  assert.ok(target, `row for ${displayName} must exist`);
-  const edit = classesOf(target!, "ai-idp-edit")[0];
-  assert.ok(edit, "edit button must exist");
-  assert.equal(edit!.props["aria-label"], "编辑身份定义：" + displayName);
-  click(rt, edit!, "edit button");
+  await openSettings(rt);
+  click(rt, menuItem(rt, "管理身份"), "manage identities entry");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "manageIdentities", "must switch to the manage-identities view");
+  const row = menuItem(rt, displayName);
+  assert.ok(row, `identity row for ${displayName} must exist`);
+  click(rt, row, "identity row");
   await settle(rt);
   const after = popover(rt.tree);
   assert.equal(after?.props["data-view"], "edit", "must switch to the edit view");
@@ -484,7 +494,7 @@ test("d1b client create: a server-side definition error keeps the form open with
 // Edit view
 // ---------------------------------------------------------------------------
 
-test("d1b client edit: the list exposes a per-identity edit button that opens the editor without selecting, prefilled with current text and version", async () => {
+test("d1b client edit: the settings → manage-identities list exposes an identity row that opens the editor without selecting, prefilled with current text and version", async () => {
   const rpc = makeRpc((endpoint) => {
     if (endpoint === "state") {
       return { ok: true, value: makeState([item("alpha", "远", "远的定义\n第二行\n", 3), item("beta", "青岚", "", 0)]) };
@@ -492,17 +502,16 @@ test("d1b client edit: the list exposes a per-identity edit button that opens th
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
-  const buttons = classesOf(popover(rt.tree), "ai-idp-edit");
-  assert.equal(buttons.length, 2, "one edit button per valid identity");
-  assert.equal(buttons[0]!.props["aria-label"], "编辑身份定义：远");
-  assert.equal(textOf(buttons[0]!), "编辑");
-  assert.equal(buttons[1]!.props["aria-label"], "编辑身份定义：青岚");
-  // The edit button is a sibling of the menuitemradio, not nested inside it.
-  const items = all(popover(rt.tree), (el) => el.type === "button" && el.props["role"] === "menuitemradio");
-  for (const b of buttons) assert.ok(!items.some((it) => it.children.includes(b)), "edit button must not be nested in the selection button");
-
-  click(rt, buttons[0]!, "edit button for 远");
+  await openSettings(rt);
+  click(rt, menuItem(rt, "管理身份"), "manage identities entry");
+  await settle(rt);
+  assert.equal(popover(rt.tree)?.props["data-view"], "manageIdentities");
+  // No inline edit buttons remain on the picker list; identities are reached via the manage list.
+  assert.equal(classesOf(popover(rt.tree), "ai-idp-edit").length, 0, "the picker list must not expose edit buttons");
+  const alpha = menuItem(rt, "远");
+  const beta = menuItem(rt, "青岚");
+  assert.ok(alpha && beta, "both identities must be listed");
+  click(rt, alpha, "identity row for 远");
   await settle(rt);
   const pop = popover(rt.tree);
   assert.equal(pop?.props["data-view"], "edit");
@@ -520,10 +529,10 @@ test("d1b client edit: the list exposes a per-identity edit button that opens th
   const save = buttonByText(pop, "保存定义");
   assert.ok(save);
   assert.equal(save!.props["disabled"], false);
-  // Cancel returns to the list without any RPC write.
+  // Cancel returns to the manage-identities list without any RPC write.
   click(rt, buttonByText(pop, "取消"), "cancel");
   await settle(rt);
-  assert.equal(popover(rt.tree)?.props["data-view"], "main");
+  assert.equal(popover(rt.tree)?.props["data-view"], "manageIdentities");
   assert.equal(rpc.calls.some((c) => c.endpoint === "setDefinition"), false);
   assert.equal(rpc.calls.some((c) => c.endpoint === "select"), false);
 });
@@ -539,9 +548,8 @@ test("d1b client edit: saving sends the verbatim text with the form's expectVers
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
-  const stateCallsBefore = rpc.calls.filter((c) => c.endpoint === "state").length;
   await openEdit(rt, "远");
+  const stateCallsBefore = rpc.calls.filter((c) => c.endpoint === "state").length;
 
   const newText = "  第二版首行保留前导空格\n\n第二段带缩进：\n    - 条目\n";
   setField(rt, field(currentForm(rt), "definition"), newText);
@@ -555,7 +563,7 @@ test("d1b client edit: saving sends the verbatim text with the form's expectVers
 
   let pop = popover(rt.tree);
   assert.ok(pop, "popover stays open after save (returns to the list)");
-  assert.equal(pop!.props["data-view"], "main");
+  assert.equal(pop!.props["data-view"], "manageIdentities");
   const saved = classesOf(pop, "ai-idp-saved")[0];
   assert.ok(saved, "saved notice must be shown in the list");
   assert.equal(saved!.props["role"], "status");
@@ -588,7 +596,6 @@ test("d1b client edit: a soft-limit warning from the server is appended to the s
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
   await openEdit(rt, "远");
   setField(rt, field(currentForm(rt), "definition"), longText);
   submit(rt, currentForm(rt));
@@ -599,15 +606,16 @@ test("d1b client edit: a soft-limit warning from the server is appended to the s
 });
 
 test("d1b client edit: clearing the definition sends an empty string and refreshes the cache", async () => {
+  let server = { text: "将被清除", version: 1 };
   const rpc = makeRpc((endpoint, payload) => {
-    if (endpoint === "state") return { ok: true, value: makeState([item("alpha", "远", "将被清除", 1)]) };
+    if (endpoint === "state") return { ok: true, value: makeState([item("alpha", "远", server.text, server.version)]) };
     if (endpoint === "setDefinition") {
-      return { ok: true, value: { identityId: "alpha", definition: String(payload["definition"]), version: 2, updatedAt: "2026-12-16T00:00:00.000Z", author: "user", overSoftLimit: false, warning: null } };
+      server = { text: String(payload["definition"]), version: 2 };
+      return { ok: true, value: { identityId: "alpha", definition: server.text, version: server.version, updatedAt: "2026-12-16T00:00:00.000Z", author: "user", overSoftLimit: false, warning: null } };
     }
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
   await openEdit(rt, "远");
   setField(rt, field(currentForm(rt), "definition"), "");
   submit(rt, currentForm(rt));
@@ -637,7 +645,6 @@ test("d1b client edit: a version conflict keeps the user's unsaved text in the f
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
   await openEdit(rt, "远");
   const draft = "我的未保存草稿\n不能被别处版本覆盖";
   setField(rt, field(currentForm(rt), "definition"), draft);
@@ -659,7 +666,7 @@ test("d1b client edit: a version conflict keeps the user's unsaved text in the f
   // Cancel → reopen: now the editor starts from the server's v3 text (the cache was refreshed).
   click(rt, buttonByText(popover(rt.tree), "取消"), "cancel");
   await settle(rt);
-  assert.equal(popover(rt.tree)?.props["data-view"], "main");
+  assert.equal(popover(rt.tree)?.props["data-view"], "manageIdentities");
   const form = await openEdit(rt, "远");
   assert.ok(textOf(popover(rt.tree)).includes("远 · 当前 v3"), "reopened editor must show v3");
   assert.equal(field(form, "definition")?.props["value"], "别处保存的 v3", "reopened editor must start from the newer server text");
@@ -673,7 +680,6 @@ test("d1b client edit: an identity whose definition history is unreadable shows 
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
   await openEdit(rt, "远");
   const pop = popover(rt.tree)!;
   const form = currentForm(rt);
@@ -706,7 +712,6 @@ test("d1b client edit: submit is single-flight while saving and ignores repeated
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
   await openEdit(rt, "远");
   setField(rt, field(currentForm(rt), "definition"), "新文本");
   submit(rt, currentForm(rt));
@@ -723,7 +728,7 @@ test("d1b client edit: submit is single-flight while saving and ignores repeated
   resolveWrite!({ ok: true, value: { identityId: "alpha", definition: "新文本", version: 2, updatedAt: "2026-12-16T00:00:00.000Z", author: "user", overSoftLimit: false, warning: null } });
   await settle(rt);
   pop = popover(rt.tree)!;
-  assert.equal(pop.props["data-view"], "main");
+  assert.equal(pop.props["data-view"], "manageIdentities");
   assert.equal(textOf(classesOf(pop, "ai-idp-saved")[0]), "已保存「远」的身份定义（v2）");
   assert.equal(rpc.calls.filter((c) => c.endpoint === "setDefinition").length, 1);
 });
@@ -737,7 +742,6 @@ test("d1b client edit: a non-conflict save error (e.g. identity deleted) keeps t
     throw new Error(`unexpected endpoint ${endpoint}`);
   });
   const rt = await mountPicker(rpc);
-  await openPicker(rt);
   await openEdit(rt, "远");
   setField(rt, field(currentForm(rt), "definition"), "草稿仍在");
   const stateCount = rpc.calls.filter((c) => c.endpoint === "state").length;
