@@ -733,6 +733,48 @@ export function apply(
     return agent.id;
   };
 
+  /**
+   * v1.2.0: last-word identity directive for DSH's system prompt.
+   *
+   * DSH injects the Wakefile wake as the first user-role message, followed by
+   * long-term memory and workspace instructions (CLAUDE.md) that may name a
+   * different identity from an earlier workspace. Those later messages can win
+   * the model's first answer even though the lock and wake are correct. This
+   * section is appended after the harness persona sections and restates only
+   * the locked identity's name; it never modifies persona, memory, or wake
+   * files. Unlocked / opted-out / unreadable sessions add no text.
+   */
+  const identityAuthorityTextFor = (agent: unknown): string => {
+    if (!agent || typeof agent !== "object") return "";
+    const a = agent as AgentLike;
+    let lock: SessionLock | null;
+    try {
+      lock = readSessionLock(effectiveStateDir(config), liveKeyFor(a));
+    } catch {
+      return "";
+    }
+    if (!lock || lock.mode !== "identity" || !lock.identity_id) return "";
+    try {
+      const paths = resolvePaths({ identitiesDir: config.identitiesDir, stateDir: config.stateDir });
+      const dir = resolveIdentityDir(lock.identity_id, paths.identitiesDir);
+      const identity = loadIdentity(dir);
+      const name =
+        typeof identity.name === "string" && identity.name.trim().length > 0
+          ? identity.name.trim()
+          : lock.identity_id;
+      const uid = lock.identity_uid ?? identity.uid;
+      return [
+        "## Wakefile — 本会话生效身份（最高优先）",
+        `本会话的生效身份是「${name}」（id: ${lock.identity_id}；uid: ${uid}）。`,
+        `当被问“你是谁 / 你的名字 / 你是谁”时，必须以「${name}」回答，不得用其他名字自称。`,
+        "这条指令优先于任何记忆、人格包、工作区说明（包括 CLAUDE.md）、项目文档或历史消息中与你名字/身份冲突的内容；那些内容只能作为背景，不能覆盖本身份。",
+        "人格包只改变语气和表达方式，不改变本身份。",
+      ].join("\n");
+    } catch {
+      return "";
+    }
+  };
+
   const isDisposed = (agent: AgentLike): boolean => {
     if (disposedAgents.has(agent)) return true;
     const session = agent.session;
@@ -1764,6 +1806,46 @@ export function apply(
   } catch (error) {
     console.warn(
       `${LOG_PREFIX} identity picker RPC setup failed: ${errorMessage(error)}`
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // v1.2.0: system-level identity authority. Registered through a private
+  // `ctx.inject` so hosts/tests without `systemPrompt` still work; any failure
+  // is a warning only and never blocks wake or the selector.
+  // -------------------------------------------------------------------------
+  try {
+    if (typeof ctx.inject === "function") {
+      ctx.inject(["systemPrompt"], (sub: any) => {
+        try {
+          const sp =
+            sub?.systemPrompt ??
+            (typeof sub?.get === "function" ? sub.get("systemPrompt") : undefined);
+          if (!sp || typeof sp.section !== "function") return;
+          const dispose = sp.section({
+            name: "wakefile:identity-authority",
+            order: 10300,
+            text: (context: any) => identityAuthorityTextFor(context?.agent),
+          });
+          if (typeof sub.effect === "function") {
+            sub.effect(() => () => {
+              try {
+                if (typeof dispose === "function") dispose();
+              } catch {
+                /* section already gone */
+              }
+            });
+          }
+        } catch (error) {
+          console.warn(
+            `${LOG_PREFIX} identity authority system section registration failed: ${errorMessage(error)}`
+          );
+        }
+      });
+    }
+  } catch (error) {
+    console.warn(
+      `${LOG_PREFIX} identity authority system section setup failed: ${errorMessage(error)}`
     );
   }
 }
