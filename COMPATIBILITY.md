@@ -7,7 +7,7 @@ Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch�
 | 项 | 实测 / 声明 |
 |---|---|
 | DSH | 仅 `0.3.0-rc.2` 为已适配并真机验证的宿主版本；其他版本（含更新 rc/正式版）**未测**。`engines.dsh` 声明 `^0.3.0-rc.2` 只是范围，不等于已验证。 |
-| Node | 引擎 `>=22`；本次发布门实测 Windows + Node `24.22.1` + npm `11.19.1`（干净目录 `npm ci && npm test` 571 tests = 567 pass / 4 skip / 0 fail）。 |
+| Node | 引擎 `>=22`；发布门实测 Windows + Node `24.22.1` + npm `11.19.1`。v1.0.0 干净目录 571 tests = 567 pass / 4 skip / 0 fail；v1.1.0 改名后 619 tests = 615 pass / 4 skip / 0 fail（4 skip 为既有 Windows 符号链接权限用例）。 |
 | billion-context（bili） | `0.1.219` 共存已验：wake 头部 `<!-- agent-identity: <uid> -->` 加入 bili `compress.protectedUserPatterns` 后，折叠不会压掉 wake（2026-12-16 实测，回答仍保持注入身份）。该配置属于 bili 侧，本包不会自动修改。 |
 | 运行时依赖 | 零运行时依赖；仅 devDependencies `typescript`、`@types/node`。 |
 | v1.0.0 真机状态 | 发布门已过：编译、全部单测、干净目录、`npm pack` 安装冒烟。**尚未针对 v1.0.0 再跑一遍 DSH 完全重启后的 4 项真机冒烟**；发布后按下方回归清单复验并在此补记。 |
@@ -20,7 +20,7 @@ Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch�
 | v0.4.3 | 0.3.0-rc.2 | 24.x | 422 / 418 / 4 / 0（tag 重打后记录） | 2026-12-17 02:27 完全重启后通过（新会话即时候选/入口、5s+ 无新 crash） | 5 条 S3 记 backlog（删除保护依赖 stateDir 完整、rmSync 非原子、gist reason 透传、anchorDetail 双读无缓存、归档后行标题暂回落） |
 | v0.6.1 | 0.3.0-rc.2 | 24.x | —（以各提交记录为准） | 沿用 0.3.0-rc.2 真机环境；无独立升级记录 | — |
 | **v1.0.0** | **0.3.0-rc.2（声明/历史实测）** | **24.22.1（本次实测）** | **571 / 567 / 4 / 0（本次实测）** | 干净目录 + pack 冒烟通过；DSH 真机 4 项冒烟待发布后补记 | 无新增已知差异 |
-| v1.1.0（Wakefile 改名后） | 0.3.0-rc.2（声明/历史实测） | 24.22.1 | 619 / 615 / 4 / 0（本次实测） | DSH Phase B 真机 R-1~R-7 与 Wakefile 改名后的完全重启待验 | Phase B 需 `distill.mode: idle` 才启用，默认 off |
+| v1.1.0（Wakefile 改名后） | 0.3.0-rc.2（声明/历史实测） | 24.22.1 | 619 / 615 / 4 / 0（本次实测） | 2026-12-17 21:07 完全重启后通过：新会话身份/人格入口、旧目录回退读取、显式选身份→锁定→wake 注入；**Phase B 真机 R-1~R-7 待验** | Phase B 需 `distill.mode: idle` 才启用，默认 off；本机选中青岚后首问自称受长期记忆干扰（再次追问正确），记风险 |
 
 > 表中「—」表示该次发布准备未重新量测，不沿用旧数字。4 条 skip 为 Windows 符号链接权限受限的既有用例，非新增跳过。
 
