@@ -8,7 +8,7 @@ Wakefile（CLI `wakefile`，旧 `agent-id` 别名仍可用）是一个零运行�
 
 ## 安装
 
-需要 **Node >= 22**（已测 DSH `0.3.0-rc.2`；兼容声明与升级回归见 [COMPATIBILITY.md](COMPATIBILITY.md)）。
+需要 **Node >= 22**（已测 DSH `0.3.0-rc.4`；兼容声明与升级回归见 [COMPATIBILITY.md](COMPATIBILITY.md)）。
 
 ```bash
 git clone https://github.com/airkate36/Wakefile.git

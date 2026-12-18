@@ -6,7 +6,7 @@ Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch�
 
 | 项 | 实测 / 声明 |
 |---|---|
-| DSH | 仅 `0.3.0-rc.2` 为已适配并真机验证的宿主版本；其他版本（含更新 rc/正式版）**未测**。`engines.dsh` 声明 `^0.3.0-rc.2` 只是范围，不等于已验证。 |
+| DSH | `0.3.0-rc.4` 为已适配并真机验证的宿主版本；更早的 `0.3.0-rc.2` 只保留在下方历史台账，其他版本（含更新 rc/正式版）**未测**。`engines.dsh` 声明 `^0.3.0-rc.2` 只是范围，不等于已验证。 |
 | Node | 引擎 `>=22`；发布门实测 Windows + Node `24.22.1` + npm `11.19.1`。v1.0.0 干净目录 571 tests = 567 pass / 4 skip / 0 fail；v1.1.0 改名后 620 tests = 616 pass / 4 skip / 0 fail；v1.4.0 668 tests = 664 pass / 4 skip / 0 fail；v1.4.1 670 tests = 666 pass / 4 skip / 0 fail；v1.5.0 676 tests = 672 pass / 4 skip / 0 fail；v1.5.1 676 tests = 672 pass / 4 skip / 0 fail（4 skip 为既有 Windows 符号链接权限用例）。 |
 | billion-context（bili） | `0.1.219` 共存适配：v1.2.1 起启动时自动把 `<!-- wakefile:` 与 `<!-- agent-identity:` 合并进 bili `compress.protectedUserPatterns` 并请求热重载；无 bili 跳过。旧标记的折叠保护于 2026-12-16 实测；v1.2.1 单测覆盖合并/幂等/坏 JSON 不写；新 `<!-- wakefile:` 的真实压缩端到端未单独重跑。 |
 | 运行时依赖 | 零运行时依赖；仅 devDependencies `typescript`、`@types/node`。 |
@@ -16,7 +16,7 @@ Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch�
 
 | wakefile | DSH | Node | 单测（总/通过/跳过/失败） | 真机验收 | 未解决接口差异 |
 |---|---|---|---|---|---|
-| **v1.5.1** | 0.3.0-rc.2 | 24.22.1 | **676 / 672 / 4 / 0（本次实测）** | **2026-12-18 与版本重启验收一并收口：能力页已启用项可「停用」（低权重、非危险样式、不删数据），停用后入口隐藏、可在能力页重新启用。真机重启验收随本次收口由 lead 执行。** | 无新增已知差异 |
+| **v1.5.1** | **0.3.0-rc.4** | 24.22.1 | **676 / 672 / 4 / 0（本次实测）** | **2026-12-19 00:06:32 用户手动完全重启（DSH 0.3.0-rc.4）验收通过：设置徽章 v1.5.1；起步态只显示概览/身份/会话/系统；启用「灵魂」后页签出现；点「停用」后页签隐藏、停留能力页、不删数据；重新启用恢复。** | 无新增已知差异 |
 | **v1.5.0** | 0.3.0-rc.2 | 24.22.1 | **676 / 672 / 4 / 0（本次实测）** | **2026-12-18 真机 UI 验收通过：逐步能力启用、灵魂页/模板/3 问草稿、capability persist 均正常；设置页身份选择器只切「查看对象」，不改变当前会话已锁身份。** | 无新增已知差异 |
 | **v1.4.1** | 0.3.0-rc.2 | 24.22.1 | **670 / 666 / 4 / 0（本次实测）** | **2026-12-18 21:16:31 用户手动完全重启通过：设置标 v1.4.1；用临时身份 qa-soul-ui 真机验 soul 候选显示与接受（toast「已接受候选，灵魂版本更新为 v1」，CLI accepted/soul v1）；temp identity 及文件已删除；GLM-5.4 独立验收无 P0/P1。** | soul migrate 可合并已有 active/history；wake 坏 soul 默认降级、error/strict 仍报错 |
 | **v1.4.0** | 0.3.0-rc.2 | 24.22.1 | **668 / 664 / 4 / 0（本次实测）** | **2026-12-18 20:48:57 用户手动完全重启通过：设置标 v1.4.0；整理页 soul 可勾选，保存后 settings-overrides.json 含 soul，撤回后恢复 [memory, definition] 且 mode=off/maxRunsPerHour=4；记忆页 Wake 注入显示「人格、定义、灵魂、交接」。隔离 CLI 验证 soul ingest→accept→v1→wake 输出 `## 灵魂（v1）`（身份定义后、Handoff 前）→revert 0→无灵魂节；export/import 往返一致。GLM-5.4 独立复核无 P0/P1 代码 bug，P1 文档过时已修。候选审阅 soul 行未在真机 UI 逐条点按（组件测试覆盖）。** | soul 候选解禁；不改 schema/wake 段序；已知限制：已有 active/history 的旧 soul/*.md 不会被 migrate 自动纳入（先 accept 再 migrate 会报 SOUL_ALREADY_INITIALIZED），需人工合并 |
