@@ -126,6 +126,7 @@ export function isAllowedIdentityPath(rel: string): boolean {
   if (FIXED_FILES.includes(norm)) return true;
   if (norm === "persona" || norm.startsWith("persona/")) return true;
   if (norm === "persona-packs" || norm.startsWith("persona-packs/")) return true;
+  if (norm === "soul" || norm.startsWith("soul/")) return true;
   return false;
 }
 
@@ -307,6 +308,42 @@ export function collectExportFiles(identityDir: string, id: MinimalIdentity): st
       throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `persona-packs 不是目录: ${packsDir}`);
     }
     for (const f of walkRegularFiles(packsDir)) set.add(f);
+  }
+
+  // v1.4.0 soul: export only the versioned state files plus legacy soul/*.md
+  // evidence. The lock file and any staged .tmp files never travel; nested
+  // directories under soul/ are not walked, so no executable directory opens.
+  const soulDir = join(identityDir, "soul");
+  if (existsSync(soulDir)) {
+    const st = lstatSync(soulDir);
+    if (st.isSymbolicLink()) {
+      throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `导出拒绝符号链接: ${soulDir}`);
+    }
+    if (!st.isDirectory()) {
+      throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `soul 不是目录: ${soulDir}`);
+    }
+    for (const name of ["active.json", "history.jsonl"]) {
+      const abs = join(soulDir, name);
+      if (!existsSync(abs)) continue;
+      if (lstatSync(abs).isSymbolicLink()) {
+        throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `导出拒绝符号链接: ${abs}`);
+      }
+      if (!lstatSync(abs).isFile()) {
+        throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `导出拒绝非普通文件: ${abs}`);
+      }
+      set.add(abs);
+    }
+    for (const name of readdirSync(soulDir).sort()) {
+      if (!name.endsWith(".md")) continue;
+      const abs = join(soulDir, name);
+      if (lstatSync(abs).isSymbolicLink()) {
+        throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `导出拒绝符号链接: ${abs}`);
+      }
+      if (!lstatSync(abs).isFile()) {
+        throw new AgentIdentityError("PATH_OUTSIDE_IDENTITY", `导出拒绝非普通文件: ${abs}`);
+      }
+      set.add(abs);
+    }
   }
 
   for (const name of [

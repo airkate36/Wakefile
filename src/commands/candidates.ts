@@ -38,7 +38,7 @@ const USAGE = `Usage:
 Notes:
   candidates live in identityDir/candidates.jsonl (open: memory <= 50, soul <= 20) and are never exported or injected into a prompt.
   every candidate carries verbatim quotes from the transcript; ingest checks each quote against --transcript and drops the item on a miss.
-  accept is the ONLY write point: memory -> provider remember (idempotency key candidate:<cid>); soul -> identityDir/soul/<cid>.md. reject only flips status.
+  accept is the ONLY write point: memory -> provider remember (idempotency key candidate:<cid>); soul -> versioned store (soul/active.json + soul/history.jsonl). reject only flips status.
   --items takes a JSON array (or {"candidates":[...]}) of {kind: memory|soul|definition, text, evidence: [{quote, ref?}], reason?}; kind "definition" items become definition proposals, not candidates.
   ingest never writes to memory, soul/ or persona; dropped items are reported with a reason and nothing is retried silently.`;
 
@@ -139,6 +139,7 @@ function parseMaxItems(options: Record<string, string | true>): number {
 
 function describeApplied(c: Candidate): string {
   if (c.applied === undefined) return "not applied";
+  if ("soul_version" in c.applied) return `soul -> v${c.applied.soul_version}`;
   if ("path" in c.applied) return `soul -> ${c.applied.path}`;
   return `memory -> provider ${c.applied.provider}${c.applied.id !== undefined ? ` (id ${c.applied.id})` : ""}`;
 }

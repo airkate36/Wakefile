@@ -508,7 +508,7 @@ export interface ClientCandidate {
   decidedBy: "user";
   decidedAt: string | null;
   note: string | null;
-  applied: { provider: string; id?: string } | { path: string } | null;
+  applied: { provider: string; id?: string } | { path: string } | { soul_version: number } | null;
 }
 
 export interface ClientCandidateList {
@@ -2880,7 +2880,7 @@ export class IdentityRpcService {
     const identityDir = path.join(identitiesDir, identityId);
     const cfg = loadChoiceIdentity(identityDir, identityId);
     saveWakeSettings(identityDir, cfg, {
-      include: include as ("persona" | "definition" | "handoff" | "provider")[],
+      include: include as ("persona" | "definition" | "soul" | "handoff" | "provider")[],
       maxChars,
       onError,
     });

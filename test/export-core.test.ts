@@ -195,3 +195,40 @@ test("导出的包目录确实包含全部文件", (t) => {
   assert.ok(!existsSync(join(result.packageDir, "memory")));
   assert.ok(!existsSync(join(result.packageDir, "state")));
 });
+
+test("导出包含 versioned soul（active.json/history.jsonl）与 legacy soul/*.md，排除 .lock/.tmp", (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = buildIdentity(home, "nova");
+  mkdirSync(join(dir, "soul"), { recursive: true });
+  const entry = {
+    id: "c1",
+    text: "回答先给结论",
+    added_at: "2026-12-18T12:00:00.000Z",
+    source: "candidate",
+  };
+  writeFileSync(
+    join(dir, "soul", "active.json"),
+    JSON.stringify({ schema: 1, version: 1, at: "2026-12-18T12:00:00.000Z", entries: [entry] }, null, 2) + "\n"
+  );
+  writeFileSync(
+    join(dir, "soul", "history.jsonl"),
+    JSON.stringify({ schema: 1, version: 1, at: "2026-12-18T12:00:00.000Z", entries: [entry], action: "accept", author: "user" }) + "\n"
+  );
+  writeFileSync(
+    join(dir, "soul", "legacy-old.md"),
+    "<!-- candidate legacy-old | accepted at 2026-12-18T11:00:00.000Z | evidence: 1 quotes (transcript) -->\n旧原则\n"
+  );
+  // 不该入包
+  writeFileSync(join(dir, "soul", ".lock"), "x");
+  writeFileSync(join(dir, "soul", "active.json.12345abcd.tmp"), "x");
+
+  const out = join(home, "out");
+  mkdirSync(out, { recursive: true });
+  const result = exportIdentity("nova", { outDir: out, env: { AGENT_IDENTITY_HOME: home } });
+  const paths = result.manifest.files.map((f) => f.path).sort();
+  assert.ok(paths.includes("soul/active.json"));
+  assert.ok(paths.includes("soul/history.jsonl"));
+  assert.ok(paths.includes("soul/legacy-old.md"));
+  assert.ok(!paths.some((p) => p.endsWith(".lock") || p.endsWith(".tmp")));
+});

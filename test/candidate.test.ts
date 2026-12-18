@@ -22,6 +22,7 @@ import { run as runCandidatesCli } from "../src/commands/candidates.js";
 import { AgentIdentityError } from "../src/errors.js";
 import { listDefinitionProposals } from "../src/definition-proposal.js";
 import { rememberWithProvider } from "../src/provider/index.js";
+import { appendSoulVersion, SOUL_ACTIVE_FILENAME, SOUL_HISTORY_FILENAME } from "../src/soul.js";
 import { captureOutput, rmrf, writeFile, writeIdentity } from "./helpers.js";
 
 const CLI = fileURLToPath(new URL("../src/cli.js", import.meta.url));
@@ -435,33 +436,81 @@ test("A-6 provider idempotency key: a retry with the same key never double-write
   assert.equal(fs.readFileSync(path.join(dir, "memory", "local-memory.jsonl"), "utf8").trim().split("\n").length, 2);
 });
 
-test("A-6 accept soul writes soul/<cid>.md only; persona/ and memory are untouched", async (t) => {
+test("A-6 accept soul writes the versioned store; applied.soul_version=1; no soul/<cid>.md / persona/ / memory", async (t) => {
   const dir = makeIdentity(t);
   await ingest(dir, [soulItem("回答先给结论再给理由")]);
   const open = (await listCandidates(dir))[0]!;
   const res = await decideCandidate(dir, open.id, { action: "accept" });
   assert.equal(res.candidate.status, "accepted");
-  assert.deepEqual(res.candidate.applied, { path: `soul/${open.id}.md` });
+  const applied = res.candidate.applied;
+  assert.ok(applied !== undefined && "soul_version" in applied);
+  assert.equal(applied.soul_version, 1);
 
-  const file = path.join(dir, SOUL_DIRNAME, `${open.id}.md`);
-  assert.ok(fs.existsSync(file));
-  const content = fs.readFileSync(file, "utf8");
-  const [header, ...body] = content.split("\n");
-  assert.match(header ?? "", new RegExp(`^<!-- candidate ${open.id} \\| accepted at \\S+ \\| evidence: 2 quotes \\(transcript\\) -->$`));
-  assert.equal(body.join("\n"), "回答先给结论再给理由\n");
+  const active = JSON.parse(fs.readFileSync(path.join(dir, SOUL_DIRNAME, "active.json"), "utf8"));
+  assert.equal(active.schema, 1);
+  assert.equal(active.version, 1);
+  assert.equal(active.entries.length, 1);
+  assert.equal(active.entries[0].id, open.id);
+  assert.equal(active.entries[0].text, "回答先给结论再给理由");
+  assert.equal(active.entries[0].source, "candidate");
+
+  const history = fs.readFileSync(path.join(dir, SOUL_DIRNAME, "history.jsonl"), "utf8").trim().split("\n");
+  assert.equal(history.length, 1);
+  const rec = JSON.parse(history[0]!);
+  assert.equal(rec.version, 1);
+  assert.equal(rec.action, "accept");
+  assert.equal(rec.entries.length, 1);
+  assert.equal(rec.entries[0].id, open.id);
+
+  assert.ok(!fs.existsSync(path.join(dir, SOUL_DIRNAME, `${open.id}.md`)));
   assert.ok(!fs.existsSync(path.join(dir, "persona")));
   assert.ok(!fs.existsSync(path.join(dir, "memory")));
 });
 
-test("A-6 a soul accept never overwrites an existing soul file", async (t) => {
+test("A-6 soul accept is idempotent across a crash window (existing active entry -> unchanged, no version bump)", async (t) => {
   const dir = makeIdentity(t);
   await ingest(dir, [soulItem("回答先给结论再给理由")]);
   const open = (await listCandidates(dir))[0]!;
-  fs.mkdirSync(path.join(dir, SOUL_DIRNAME), { recursive: true });
-  writeFile(path.join(dir, SOUL_DIRNAME, `${open.id}.md`), "pre-existing\n");
-  await expectError(() => decideCandidate(dir, open.id, { action: "accept" }), "CANDIDATE_APPLY_CONFLICT");
-  assert.equal(fs.readFileSync(path.join(dir, SOUL_DIRNAME, `${open.id}.md`), "utf8"), "pre-existing\n");
-  assert.equal((await getCandidate(dir, open.id)).status, "open");
+  // Simulate the crash window: the soul append landed but the candidate status
+  // write did not, so the candidate is still open while the entry is already active.
+  await appendSoulVersion(dir, {
+    id: open.id,
+    text: "回答先给结论再给理由",
+    source: "candidate",
+    candidate_id: open.id,
+    at: new Date().toISOString(),
+  });
+  const res = await decideCandidate(dir, open.id, { action: "accept" });
+  assert.equal(res.candidate.status, "accepted");
+  const applied = res.candidate.applied;
+  assert.ok(applied !== undefined && "soul_version" in applied);
+  assert.equal(applied.soul_version, 1);
+
+  const active = JSON.parse(fs.readFileSync(path.join(dir, SOUL_DIRNAME, "active.json"), "utf8"));
+  assert.equal(active.version, 1);
+  assert.equal(active.entries.length, 1);
+  const history = fs.readFileSync(path.join(dir, SOUL_DIRNAME, "history.jsonl"), "utf8").trim().split("\n");
+  assert.equal(history.length, 1);
+});
+
+test("A-6 a second soul accept bumps the version to 2 and appends its entry", async (t) => {
+  const dir = makeIdentity(t);
+  await ingest(dir, [soulItem("回答先给结论再给理由"), soulItem("代码改动先写测试")]);
+  const open = await listCandidates(dir);
+  const first = await decideCandidate(dir, open[0]!.id, { action: "accept" });
+  assert.equal((first.candidate.applied as { soul_version: number }).soul_version, 1);
+  const second = await decideCandidate(dir, open[1]!.id, { action: "accept" });
+  assert.equal((second.candidate.applied as { soul_version: number }).soul_version, 2);
+
+  const active = JSON.parse(fs.readFileSync(path.join(dir, SOUL_DIRNAME, "active.json"), "utf8"));
+  assert.equal(active.version, 2);
+  assert.equal(active.entries.length, 2);
+  assert.equal(active.entries[0].id, open[0]!.id);
+  assert.equal(active.entries[1].id, open[1]!.id);
+  const history = fs.readFileSync(path.join(dir, SOUL_DIRNAME, "history.jsonl"), "utf8").trim().split("\n");
+  assert.equal(history.length, 2);
+  assert.equal(JSON.parse(history[0]!).version, 1);
+  assert.equal(JSON.parse(history[1]!).version, 2);
 });
 
 test("A-6 a failed provider write leaves the candidate open", async (t) => {
@@ -750,7 +799,7 @@ test("A-10 accepted / rejected candidates round-trip through the store unchanged
   assert.equal(reloaded.length, 2);
 });
 
-test("A-10 candidates are not part of the identity export", async (t) => {
+test("A-10 candidates are not part of the identity export; the versioned soul store is", async (t) => {
   const dir = makeIdentity(t);
   await ingest(dir, [soulItem("回答先给结论再给理由")]);
   const soul = (await listCandidates(dir))[0]!;
@@ -759,5 +808,7 @@ test("A-10 candidates are not part of the identity export", async (t) => {
   const out = path.join(makeTmp(t), "pkg");
   const res = exportIdentity(dir, { outDir: out });
   const paths = res.manifest.files.map((f) => f.path);
-  assert.ok(!paths.some((p) => p.includes("candidates.jsonl") || p.startsWith(`${SOUL_DIRNAME}/`)));
+  assert.ok(!paths.some((p) => p.includes("candidates.jsonl")), "candidates.jsonl 绝不应入包");
+  assert.ok(paths.includes(`${SOUL_DIRNAME}/${SOUL_ACTIVE_FILENAME}`), "soul/active.json 应入包");
+  assert.ok(paths.includes(`${SOUL_DIRNAME}/${SOUL_HISTORY_FILENAME}`), "soul/history.jsonl 应入包");
 });

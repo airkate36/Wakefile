@@ -1,6 +1,6 @@
 {
   "name": "wakefile-core",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "File-first identity layer for AI agents: identity card, persona blocks, wake and pluggable memory providers.",
   "type": "module",
   "repository": {

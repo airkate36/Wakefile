@@ -25,6 +25,7 @@ import {
 } from "./definition-proposal.js";
 import { loadIdentity } from "./identity.js";
 import { rememberWithProvider } from "./provider/index.js";
+import { appendSoulVersion } from "./soul.js";
 import {
   DEFAULT_DATA_DIR,
   loadProvidersFile,
@@ -120,7 +121,10 @@ export interface Candidate {
   decided_by: "user";
   decided_at?: string;
   note?: string;
-  applied?: { provider: string; id?: string } | { path: string };
+  applied?:
+    | { provider: string; id?: string }
+    | { path: string }
+    | { soul_version: number };
 }
 
 const CANDIDATE_FIELDS: Readonly<Record<keyof Candidate, true>> = {
@@ -394,8 +398,14 @@ function parseStoredCandidate(line: string, lineNo: number): Candidate {
     const keys = Object.keys(applied);
     const isMemory = keys.includes("provider") && keys.every((k) => k === "provider" || k === "id");
     const isSoul = keys.length === 1 && keys[0] === "path";
-    if (!(isMemory || isSoul)) {
-      throw candidateInvalid(`${where}: applied must be {provider, id?} or {path}.`);
+    const isSoulVersion =
+      keys.length === 1 &&
+      keys[0] === "soul_version" &&
+      typeof applied["soul_version"] === "number" &&
+      Number.isInteger(applied["soul_version"]) &&
+      (applied["soul_version"] as number) >= 1;
+    if (!(isMemory || isSoul || isSoulVersion)) {
+      throw candidateInvalid(`${where}: applied must be {provider, id?}, {path} or {soul_version}.`);
     }
   }
   return finalizeCandidate({
@@ -917,21 +927,14 @@ function normalizeNote(note: string | undefined): string | undefined {
   return assertPlainText(trimmed, "note", MAX_CANDIDATE_NOTE_CODE_POINTS);
 }
 
-function renderSoulFile(c: Candidate, decidedAt: string): string {
-  const header = `<!-- candidate ${c.id} | accepted at ${decidedAt} | evidence: ${c.evidence.length} quotes (transcript) -->`;
-  return `${header}\n${c.text}\n`;
-}
-
-function soulTarget(identityDir: string, id: string): string {
-  return path.join(path.resolve(identityDir), SOUL_DIRNAME, `${id}.md`);
-}
-
 /**
  * User decision on one open candidate (design §3.6). Rejection only flips
  * status. Acceptance applies the candidate to its store:
  *  - memory → provider `remember` with idempotency key `candidate:<id>`
  *    (a retry after a crash cannot double-write);
- *  - soul   → `soul/<id>.md` (header comment + text), never `persona/`.
+ *  - soul   → versioned soul store (`soul/active.json` + `soul/history.jsonl`)
+ *    via `appendSoulVersion`; a candidate whose id is already present is an
+ *    idempotent crash-window completion (no new version, still marked accepted).
  * On any apply failure the candidate stays open and the error is rethrown.
  */
 export async function decideCandidate(
@@ -984,22 +987,23 @@ export async function decideCandidate(
       return { action: "accept", candidate: updated, warnings: out.warnings ?? [] };
     }
 
-    // soul: write soul/<id>.md; a pre-existing file is a conflict, not an overwrite.
-    const target = soulTarget(dir, current.id);
-    if (pathExists(target)) {
-      throw new AgentIdentityError(
-        "CANDIDATE_APPLY_CONFLICT",
-        `soul/${current.id}.md already exists; nothing was written. Review that file, then retry.`
-      );
-    }
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    writeTextFileAtomic(target, renderSoulFile(current, now));
+    // soul: append to the versioned store. A candidate whose id is already in
+    // the store (crash between the soul write and the candidate status write) is
+    // an idempotent completion: appendSoulVersion returns unchanged, the version
+    // stays put, and the candidate is still marked accepted with that version.
+    const appended = await appendSoulVersion(dir, {
+      id: current.id,
+      text: current.text,
+      source: "candidate",
+      candidate_id: current.id,
+      at: now
+    });
     const updated = finalizeCandidate({
       ...current,
       status: "accepted",
       decided_at: now,
       ...(note !== undefined ? { note } : {}),
-      applied: { path: `${SOUL_DIRNAME}/${current.id}.md` }
+      applied: { soul_version: appended.state.version }
     });
     writeCandidatesAtomic(dir, commit(updated));
     return { action: "accept", candidate: updated, warnings: [] };

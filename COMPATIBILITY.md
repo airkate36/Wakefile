@@ -2,7 +2,7 @@
 
 Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch、client slot、Host RPC、`agent/created`、`agent/pre-step`、sessionQuery 等）。DSH 更新频繁，本文件按「只记实测组合、未测不沿用旧结论」维护。
 
-## 当前兼容声明（v1.2.3）
+## 当前兼容声明（v1.4.0）
 
 | 项 | 实测 / 声明 |
 |---|---|
@@ -16,6 +16,7 @@ Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch�
 
 | wakefile | DSH | Node | 单测（总/通过/跳过/失败） | 真机验收 | 未解决接口差异 |
 |---|---|---|---|---|---|
+| **v1.4.0** | 0.3.0-rc.2 | 24.22.1 | **668 / 664 / 4 / 0（本次实测）** | **未做（未重启 DSH 真机）** | soul 候选解禁；不改 schema/wake 段序 |
 | **v1.2.3** | 0.3.0-rc.2 | 24.22.1 | **626 / 622 / 4 / 0** | **2026-12-18 04:10:00 完全重启通过：新会话仍只显身份+齿轮（无默认人格 chip）；DSH 原生设置左侧出现「Wakefile 设置」，打开后显示管理身份/管理人格包/候选整理，点进「管理身份」可见 nova/远/青岚** | 仅加 settings.section，不改 schema/wake/锁/段序 |
 | v0.4.2 | 0.3.0-rc.2 | 24.x | 391 / 387 / 4 / 0 | 2026-12-17 完全重启后手工验证通过 | 无记录 |
 | v0.4.3 | 0.3.0-rc.2 | 24.x | 422 / 418 / 4 / 0（tag 重打后记录） | 2026-12-17 02:27 完全重启后通过（新会话即时候选/入口、5s+ 无新 crash） | 5 条 S3 记 backlog（删除保护依赖 stateDir 完整、rmSync 非原子、gist reason 透传、anchorDetail 双读无缓存、归档后行标题暂回落） |

@@ -4,7 +4,7 @@ export type Isolation =
   | "namespace-arg"
   | "none";
 
-export type WakeInclude = "persona" | "definition" | "handoff" | "provider";
+export type WakeInclude = "persona" | "definition" | "soul" | "handoff" | "provider";
 export type WakeOnError = "degrade" | "error";
 
 export interface IdentityConfig {

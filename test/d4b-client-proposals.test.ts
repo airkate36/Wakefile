@@ -720,7 +720,7 @@ test("v0.7.0 client: the candidate-consolidation view surfaces separate open-pro
   assert.deepEqual(plain(rpc.calls.find((c) => c.endpoint === "listCandidates")!.payload), { sessionId: "s1" });
 });
 
-test("v0.7.0 client: candidates tab lists memory candidates, and greys out soul as a later-version note", async () => {
+test("v0.7.0 client: candidates tab lists memory and soul candidates side by side", async () => {
   const fx: CandFx = {
     candidates: [
       candidate("c1"),
@@ -743,14 +743,18 @@ test("v0.7.0 client: candidates tab lists memory candidates, and greys out soul 
   assert.equal(activeTabs.length, 1, "candidates tab must be marked active");
   assert.ok(all(pop, (el) => el.props["data-action"] === "proposals-tab").length === 1, "proposals tab must sit next to it");
   const rows = classesOf(pop, "ai-idp-cand-row");
-  assert.equal(rows.length, 1, "soul candidates are not listed as rows");
+  assert.equal(rows.length, 2, "memory and soul candidates are both listed as rows");
   const row0 = rows[0]!;
   assert.equal(classesOf(row0, "ai-idp-cand-kind")[0]!.props["data-kind"], "memory");
   assert.ok(textOf(row0).includes("记忆"));
   assert.ok(textOf(row0).includes("用户喜欢简洁的回答"));
   assert.ok(textOf(row0).includes("理由：对话里多次提到"));
   assert.ok(textOf(row0).includes("已核对·会话原文：用户说别啰嗦（m3）"), textOf(row0));
-  assert.ok(textOf(pop).includes("灵魂候选 1 条 · 后续版本开放"), "soul is greyed out with a later-version note");
+  const row1 = rows[1]!;
+  assert.equal(classesOf(row1, "ai-idp-cand-kind")[0]!.props["data-kind"], "soul");
+  assert.ok(textOf(row1).includes("灵魂"), "soul rows are labelled 灵魂");
+  assert.ok(textOf(row1).includes("说话直接"), textOf(row1));
+  assert.ok(!textOf(pop).includes("后续版本开放"), "no later-version note for soul");
   assert.equal(rpc.calls.filter((c) => c.endpoint === "decideCandidate").length, 0, "just opening the tab must not decide anything");
 });
 
@@ -778,6 +782,26 @@ test("v0.7.0 client: candidate accept needs a second confirm, sends the exact pa
   assert.ok(textOf(pop).includes("暂无待审候选"));
 });
 
+test("v0.7.0 client: accepting a soul candidate reports the new soul version", async () => {
+  const fx: CandFx = {
+    candidates: [candidate("c2", { kind: "soul", text: "更强的自我", applied: { soul_version: 5 } })],
+  };
+  const rpc = candidateRpc(fx);
+  const rt = await mountPicker(rpc);
+  await openCandidateList(rt);
+  click(rt, byAction(rt, "candidate-accept"), "soul candidate accept");
+  assert.ok(textOf(popover(rt.tree)).includes("确认接受？将把这条灵魂候选写入"), "soul confirm copy names the kind");
+  click(rt, byAction(rt, "candidate-confirm-yes"), "confirm soul accept");
+  await settle(rt);
+  await settle(rt);
+  const calls = rpc.calls.filter((c) => c.endpoint === "decideCandidate");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(plain(calls[0]!.payload), { sessionId: "s1", identityId: "alpha", candidateId: "c2", action: "accept" });
+  const pop = popover(rt.tree)!;
+  assert.ok(textOf(pop).includes("已接受候选并写入「远」"), textOf(pop));
+  assert.ok(textOf(pop).includes("灵魂版本更新为 v5"), textOf(pop));
+});
+
 test("v0.7.0 client: candidate reject needs a confirm and leaves the list refreshed", async () => {
   const fx: CandFx = { candidates: [candidate("c1")] };
   const rpc = candidateRpc(fx);
@@ -795,7 +819,7 @@ test("v0.7.0 client: candidate reject needs a confirm and leaves the list refres
   assert.ok(textOf(popover(rt.tree)).includes("已拒绝该候选，未写入任何内容"));
 });
 
-test("v0.7.0 client: without a provider the memory accept button is disabled with 未配置 provider", async () => {
+test("v0.7.0 client: without a provider only the memory accept button is disabled; soul stays enabled", async () => {
   const soulEv = [
     { quote: "别绕弯子", ref: "m7", source: "transcript", at: null, verified: true },
     { quote: "直接说", ref: "m9", source: "transcript", at: null, verified: true },
@@ -807,10 +831,11 @@ test("v0.7.0 client: without a provider the memory accept button is disabled wit
   const rt = await mountPicker(candidateRpc(fx));
   await openCandidateList(rt);
   const accepts = all(popover(rt.tree), (el) => el.props["data-action"] === "candidate-accept");
-  assert.equal(accepts.length, 1, "only memory candidates are listable; soul is reserved for a later version");
-  assert.equal(accepts[0]!.props["disabled"], true);
+  assert.equal(accepts.length, 2, "memory and soul candidates are both listable");
+  assert.equal(accepts[0]!.props["disabled"], true, "memory accept is disabled without a provider");
   assert.equal(textOf(accepts[0]), "未配置 provider");
-  assert.ok(textOf(popover(rt.tree)).includes("灵魂候选 1 条 · 后续版本开放"));
+  assert.equal(accepts[1]!.props["disabled"], false, "soul accept is not provider-blocked");
+  assert.ok(!textOf(popover(rt.tree)).includes("后续版本开放"));
 });
 
 test("v0.7.0 client: candidates empty state, tab switch and Escape back to the editor", async () => {

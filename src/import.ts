@@ -30,6 +30,7 @@ import {
   type ManifestFile,
   type MinimalIdentity
 } from "./export.js";
+import { loadSoulState } from "./soul.js";
 import { parseJsonText, stripBom } from "./util/fs.js";
 
 export interface ImportOptions {
@@ -244,6 +245,13 @@ export function importIdentity(packagePath: string, opts: ImportOptions = {}): I
   if (manifestFiles.has(DEFINITION_HISTORY_FILENAME)) {
     const histRaw = readFileSync(join(packageDir, DEFINITION_HISTORY_FILENAME), "utf8");
     parseDefinitionHistory(histRaw);
+  }
+
+  // A packaged soul store must be internally consistent (contiguous history,
+  // active.json matching the last history line) before anything is created or
+  // copied on disk. Packages without a soul pass through unchanged.
+  if (manifestFiles.has("soul/active.json") || manifestFiles.has("soul/history.jsonl")) {
+    loadSoulState(packageDir);
   }
 
   const root = identitiesRoot(env);

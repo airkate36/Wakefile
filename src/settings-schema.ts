@@ -292,22 +292,25 @@ export const DISTILL_FIELD_SPECS: readonly DistillFieldRenderSpec[] = [
 // Wake settings — include / maxChars spec (single source for the "会话" tab)
 // ---------------------------------------------------------------------------
 
-export type WakeInclude = "persona" | "definition" | "handoff" | "provider";
+export type WakeInclude = "persona" | "definition" | "soul" | "handoff" | "provider";
 export const WAKE_INCLUDES: readonly WakeInclude[] = [
   "persona",
   "definition",
+  "soul",
   "handoff",
   "provider",
 ];
 export const WAKE_INCLUDE_LABELS: Record<WakeInclude, string> = {
   persona: "人格",
   definition: "定义",
+  soul: "灵魂",
   handoff: "交接",
   provider: "记忆 provider",
 };
 export const DEFAULT_WAKE_INCLUDE: readonly WakeInclude[] = [
   "persona",
   "definition",
+  "soul",
   "handoff",
 ];
 export const DEFAULT_WAKE_MAX_CHARS = 2400;

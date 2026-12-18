@@ -18,7 +18,8 @@ const COMMANDS = [
   "import",
   "choice",
   "persona",
-  "identity"
+  "identity",
+  "soul"
 ] as const;
 
 type CommandModule = {
@@ -68,6 +69,11 @@ Usage:
   wakefile import <dir> [--as <id>] [--keep-uid]
       import refuses when the uid is already used by another slug (IDENTITY_UID_CONFLICT);
       --keep-uid allows a deliberate clone sharing that uid (same session locks / memory namespace)
+  wakefile soul show <id|path> [--json]
+  wakefile soul history <id|path> [--json]
+  wakefile soul revert <id|path> <version> --expect-version <n> [--reason <text>] [--json]
+  wakefile soul migrate <id|path> [--dry-run] [--json]
+      versioned soul store (identityDir/soul/active.json + history.jsonl); version 0 = empty; revert 0 clears; history is append-only; migrate turns legacy soul/*.md into version 1
 
 Global:
   --help      show this help

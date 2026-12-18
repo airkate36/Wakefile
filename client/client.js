@@ -1824,6 +1824,8 @@
                 var notice
                 if (c0.action === 'accept') {
                   notice = '已接受候选并写入「' + name + '」'
+                  var applied = v.candidate ? v.candidate.applied : null
+                  if (applied && typeof applied.soul_version === 'number') notice += '，灵魂版本更新为 v' + applied.soul_version
                   if (typeof v.warning === 'string' && v.warning) notice += '。' + v.warning
                 } else {
                   notice = '已拒绝该候选，未写入任何内容'
@@ -3345,8 +3347,7 @@
               footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '接受会新增一个定义版本；取消或返回不会写入任何内容。'))
             } else if (ui.view === 'candidates') {
               var cvAll = Array.isArray(cand.list) ? cand.list : []
-              var cvList = cvAll.filter(function (c) { return c.kind !== 'soul' })
-              var cvSoulCount = cvAll.length - cvList.length
+              var cvList = cvAll
               header = h(
                 'header',
                 { className: 'ai-idp-header' },
@@ -3436,9 +3437,6 @@
                   )
                 )
               }
-              if (cvSoulCount > 0) {
-                cvEls.push(h('div', { key: 'soul-reserved', className: 'ai-idp-empty', role: 'status' }, '灵魂候选 ' + cvSoulCount + ' 条 · 后续版本开放'))
-              }
               if (cand.decideError) cvEls.push(h('div', { key: 'decide-err', className: 'ai-idp-formerr', role: 'alert', 'aria-live': 'assertive' }, candidateErrorDetail(cand.decideError)))
               body = h('div', { className: 'ai-idp-form' }, cvEls)
               footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '候选只有在你接受后才会写入；拒绝不会改动身份定义或记忆库。'))
@@ -3521,6 +3519,7 @@
               var distKinds = (distSet && Array.isArray(distSet.kinds)) ? distSet.kinds : []
               var distMem = distKinds.indexOf('memory') >= 0
               var distDef = distKinds.indexOf('definition') >= 0
+              var distSoul = distKinds.indexOf('soul') >= 0
               var memCount = cand.id === edit.id && typeof cand.openCount === 'number' ? cand.openCount : 0
               var propCount = prop.id === edit.id && typeof prop.openCount === 'number' ? prop.openCount : 0
               header = h('header', { className: 'ai-idp-header' },
@@ -3578,12 +3577,14 @@
                 h('span', { className: 'ai-idp-trail' }, distDef ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
               ))
               conEls.push(h('button', {
-                key: 'kind-soul', type: 'button', role: 'menuitemradio', 'aria-checked': 'false',
-                className: 'ai-idp-item', disabled: true, 'aria-disabled': 'true',
+                key: 'kind-soul', type: 'button', role: 'menuitemradio', 'aria-checked': distSoul ? 'true' : 'false',
+                className: 'ai-idp-item',
+                disabled: distUi.saving || !distSet,
+                onClick: function () { saveDistillSettings(distSet ? distSet.mode : 'off', distSoul ? distKinds.filter(function (k) { return k !== 'soul' }) : distKinds.concat(['soul'])) },
               },
-                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'none', size: 14 })),
-                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '灵魂')), h('span', { className: 'ai-idp-desc' }, '后续版本开放')),
-                h('span', { className: 'ai-idp-trail' }, h('span', { className: 'ai-idp-tag' }, '后续版本'))
+                h('span', { className: 'ai-idp-item-icon' }, h(Icon, { name: 'check', size: 14 })),
+                h('span', { className: 'ai-idp-body' }, h('span', { className: 'ai-idp-line' }, h('span', { className: 'ai-idp-item-title' }, '灵魂')), h('span', { className: 'ai-idp-desc' }, '默认关闭：开启后才对灵魂文本提修改建议')),
+                h('span', { className: 'ai-idp-trail' }, distSoul ? h(Icon, { name: 'check', size: 15, className: 'ai-idp-check' }) : null)
               ))
               conEls.push(h('div', { key: 'gl3', className: 'ai-idp-group', role: 'presentation' }, '待审列表'))
               conEls.push(h('button', {
@@ -3605,7 +3606,7 @@
                 h('span', { className: 'ai-idp-trail' }, h(Icon, { name: 'right', size: 13 }))
               ))
               body = h('div', { className: 'ai-idp-menu', role: 'menu', 'aria-label': '候选整理' }, conEls)
-              footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '记忆默认开启；身份定义需你主动勾选后才会提出修改建议；灵魂候选留待后续版本。'))
+              footer = h('footer', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), h('span', {}, '记忆默认开启；身份定义与灵魂需你主动勾选后才会提出修改建议；候选只有在你接受后才会写入。'))
             } else if (ui.view === 'deleteIdentity') {
               var delPreview = deleteUi.preview
               var delReasons = delPreview && Array.isArray(delPreview.reasons) ? delPreview.reasons : []
@@ -3958,7 +3959,10 @@
             rpcCall(rpc, 'decideCandidate', { identityId: activeId, candidateId: candidateId, action: action })
               .then(function (res) {
                 if (!res || !res.ok) throw (res && res.error) || { message: '候选处理失败' }
-                patchUi({ busy: null, notice: action === 'accept' ? '已接受候选' : '已拒绝候选' })
+                var applied = res.value && res.value.candidate ? res.value.candidate.applied : null
+                var note = action === 'accept' ? '已接受候选' : '已拒绝候选'
+                if (action === 'accept' && applied && typeof applied.soul_version === 'number') note += '，灵魂版本更新为 v' + applied.soul_version
+                patchUi({ busy: null, notice: note })
                 return refreshGlobalSnapshot(rpc).then(function () { return refreshReview() })
               })
               .catch(function (e) { patchUi({ busy: null, error: e || { message: '候选处理失败' } }) })
@@ -4497,13 +4501,12 @@
                 )
               } else if (sp.kind === 'kinds') {
                 var kindBoxes = (sp.enum || []).map(function (k) {
-                  var isSoul = String(k) === 'soul'
-                  var on = !isSoul && Array.isArray(val) && val.indexOf(k) !== -1
+                  var on = Array.isArray(val) && val.indexOf(k) !== -1
                   return h(
                     'label',
-                    { key: String(k), className: 'ai-idp-anchor-check', style: { marginRight: '12px', opacity: isSoul ? 0.55 : 1 } },
-                    h('input', { type: 'checkbox', checked: on, disabled: isSoul, onChange: isSoul ? undefined : function () { patchDistillKind(String(k), !on) } }),
-                    String(k) + (isSoul ? '（后续版本）' : '')
+                    { key: String(k), className: 'ai-idp-anchor-check', style: { marginRight: '12px' } },
+                    h('input', { type: 'checkbox', checked: on, onChange: function () { patchDistillKind(String(k), !on) } }),
+                    String(k)
                   )
                 })
                 control = h('div', { style: { display: 'flex', flexWrap: 'wrap', paddingTop: '8px' } }, kindBoxes)
@@ -4637,7 +4640,6 @@
           }
 
           function patchDistillKind(kind, on) {
-            if (kind === 'soul') return
             var draft = Object.assign({}, distillDraft())
             var kinds = Array.isArray(draft.kinds) ? draft.kinds.slice() : []
             var idx = kinds.indexOf(kind)
@@ -4651,10 +4653,7 @@
             var draft = distillDraft()
             // provider/model must be paired; drop unpaired empties before send.
             var clean = Object.assign({}, draft)
-            if (Array.isArray(clean.kinds)) {
-              clean.kinds = clean.kinds.filter(function (k) { return k !== 'soul' })
-              if (!clean.kinds.length) clean.kinds = ['memory']
-            }
+            if (Array.isArray(clean.kinds) && !clean.kinds.length) clean.kinds = ['memory']
             if ((clean.provider === '' || clean.provider === undefined) !== (clean.model === '' || clean.model === undefined)) {
               if (!clean.provider) delete clean.provider
               if (!clean.model) delete clean.model

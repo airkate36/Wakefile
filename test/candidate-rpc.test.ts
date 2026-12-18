@@ -281,7 +281,7 @@ test("v0.7.0 rpc: decideCandidate validates payload, binding, and candidate ids"
   assert.equal((await coreListCandidates(fx.dirOf("alpha"))).length, 1);
 });
 
-test("v0.7.0 rpc: accepting a soul candidate writes soul/<id>.md and marks it accepted", async (t) => {
+test("v0.7.0 rpc: accepting a soul candidate writes the versioned soul store and marks it accepted", async (t) => {
   const fx = fixture(t);
   const soulId = await seedSoul(fx);
   const res = mustOk(await call(fx, "decideCandidate", { ...BASE, candidateId: soulId, action: "accept", note: "就按这个" }));
@@ -289,11 +289,19 @@ test("v0.7.0 rpc: accepting a soul candidate writes soul/<id>.md and marks it ac
   assert.equal(res.warning, null);
   assert.equal(res.candidate.status, "accepted");
   assert.equal(res.candidate.note, "就按这个");
-  assert.equal(res.candidate.applied.path, `soul/${soulId}.md`);
-  const soulFile = fs.readFileSync(path.join(fx.dirOf("alpha"), "soul", `${soulId}.md`), "utf8");
-  assert.ok(soulFile.includes(SOUL_TEXT), soulFile);
-  assert.ok(soulFile.includes(`<!-- candidate ${soulId} | accepted at `), soulFile);
-  // persona/ was not touched and the inbox no longer lists it.
+  assert.equal(res.candidate.applied.soul_version, 1);
+
+  const active = JSON.parse(fs.readFileSync(path.join(fx.dirOf("alpha"), "soul", "active.json"), "utf8"));
+  assert.equal(active.version, 1);
+  assert.equal(active.entries.length, 1);
+  assert.equal(active.entries[0].id, soulId);
+  assert.equal(active.entries[0].text, SOUL_TEXT);
+  assert.equal(active.entries[0].source, "candidate");
+  const history = fs.readFileSync(path.join(fx.dirOf("alpha"), "soul", "history.jsonl"), "utf8").trim().split("\n");
+  assert.equal(history.length, 1);
+
+  // no legacy soul/<id>.md; persona/ was not touched; the inbox no longer lists it
+  assert.ok(!fs.existsSync(path.join(fx.dirOf("alpha"), "soul", `${soulId}.md`)));
   assert.deepEqual(fs.readdirSync(path.join(fx.dirOf("alpha"), "persona")), ["00-base.md"]);
   assert.equal(mustOk(await call(fx, "listCandidates", { sessionId: "s1" })).openCount, 0);
 });

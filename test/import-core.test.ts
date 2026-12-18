@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { AgentIdentityError } from "../src/errors.js";
 import { exportIdentity, type ExportManifest } from "../src/export.js";
 import { importIdentity } from "../src/import.js";
+import { appendSoulVersion } from "../src/soul.js";
 
 const CLI = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 const UID = "0195d0e0-7a5a-7a40-9f42-3e9b0a3c8d11";
@@ -123,6 +124,59 @@ test("往返后 uid/id/name/persona/wake/handoff 不丢，provider 强制不可�
   }
   // memory 不应被带入
   assert.ok(!existsSync(join(result.identityDir, "memory")));
+});
+
+test("带 soul 的身份往返后 soul/active.json 与 history.jsonl 一致保留", async (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const srcDir = buildIdentity(home, "nova");
+  await appendSoulVersion(srcDir, { id: "c1", text: "回答先给结论", at: "2026-12-18T12:00:00.000Z" });
+  const { packageDir } = buildAndExport(home, "nova");
+
+  const destHome = makeHome();
+  t.after(() => rmSync(destHome, { recursive: true, force: true }));
+  const result = importIdentity(packageDir, { env: { AGENT_IDENTITY_HOME: destHome } });
+
+  const activeRel = join("soul", "active.json");
+  const historyRel = join("soul", "history.jsonl");
+  assert.equal(
+    readFileSync(join(result.identityDir, activeRel), "utf8"),
+    readFileSync(join(srcDir, activeRel), "utf8")
+  );
+  assert.equal(
+    readFileSync(join(result.identityDir, historyRel), "utf8"),
+    readFileSync(join(srcDir, historyRel), "utf8")
+  );
+});
+
+test("manifest 中 soul/active.json 被篡改（与 history 不一致）→ 拒绝且不留半成品", async (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const srcDir = buildIdentity(home, "nova");
+  await appendSoulVersion(srcDir, { id: "c1", text: "回答先给结论", at: "2026-12-18T12:00:00.000Z" });
+  const { packageDir } = buildAndExport(home, "nova");
+
+  // 把 active.json 的 version 改成 2，与 history 末行 v1 不一致；同步更新 manifest 哈希以绕过字节校验
+  const activePath = join(packageDir, "soul", "active.json");
+  const active = readJson(activePath) as Record<string, unknown>;
+  active.version = 2;
+  const newContent = JSON.stringify(active, null, 2) + "\n";
+  writeFileSync(activePath, newContent);
+  const manifest = readJson(join(packageDir, "manifest.json")) as ExportManifest;
+  const entry = manifest.files.find((f) => f.path === "soul/active.json");
+  assert.ok(entry, "manifest 应包含 soul/active.json");
+  entry.sha256 = createHash("sha256").update(newContent, "utf8").digest("hex");
+  entry.bytes = Buffer.byteLength(newContent, "utf8");
+  writeFileSync(join(packageDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+
+  const destHome = makeHome();
+  t.after(() => rmSync(destHome, { recursive: true, force: true }));
+  assert.throws(
+    () => importIdentity(packageDir, { env: { AGENT_IDENTITY_HOME: destHome } }),
+    (err: unknown) => err instanceof AgentIdentityError && err.code === "SOUL_STATE_MISMATCH"
+  );
+  const idRoot = join(destHome, "identities");
+  if (existsSync(idRoot)) assert.deepEqual(readdirSync(idRoot), []);
 });
 
 test("--as 改 slug 不改 uid", (t) => {
