@@ -4089,6 +4089,31 @@
             })
           }
 
+          function editPack(identityId, slug) {
+            runAction('loadPack', function () {
+              return rpcCall(rpc, 'getPersonaPack', { identityId: identityId, personaPack: slug }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '读取人格包失败' }
+                patchUi({ form: { kind: 'editPack', identityId: identityId, slug: slug, detail: res.value } })
+              })
+            })
+          }
+
+          function savePackEdit(form, name, description, blocks) {
+            return runAction('updatePack', function () {
+              return rpcCall(rpc, 'updatePersonaPack', {
+                identityId: form.identityId,
+                slug: form.slug,
+                name: name,
+                description: description,
+                blocks: blocks,
+              }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '保存人格包失败' }
+                patchUi({ notice: '已保存人格包', form: null })
+                return refreshGlobalSnapshot(rpc)
+              })
+            })
+          }
+
           function saveGlobal(patch, notice) {
             return runAction('saveGlobal', function () {
               return rpcCall(rpc, 'setGlobalSettings', patch).then(function (res) {
@@ -4260,7 +4285,9 @@
                   { className: 'ai-idp-trail' },
                   isDefault
                     ? h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { copyDefaultPack(activeId) } }, '复制为自定义人格包')
-                    : h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'deletePack', identityId: activeId, slug: p.slug } }) } }, '删除')
+                    : h('span', null,
+                        h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { editPack(activeId, p.slug) } }, '编辑'),
+                        h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'deletePack', identityId: activeId, slug: p.slug } }) } }, '删除'))
                 )
               )
             })
@@ -4780,6 +4807,50 @@
                 h('div', { className: 'ai-idp-trail' },
                   h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
                   h('button', { type: 'button', className: 'ai-idp-btn-danger', disabled: ui.busy !== null, onClick: function () { deletePack(form.identityId, form.slug) } }, '确认删除'))
+              )
+            }
+            if (form.kind === 'editPack') {
+              var pd = form.detail
+              if (!pd) return null
+              var pblocks = Array.isArray(pd.blocks) ? pd.blocks : []
+              return h(
+                'div',
+                { className: 'ai-idp-form', style: { borderTop: '1px solid rgba(157,181,205,.12)', marginTop: '8px', paddingTop: '10px' } },
+                h('label', { className: 'ai-idp-field-label' }, '编辑人格包 · ' + (pd.name || form.slug)),
+                h('input', { className: 'ai-idp-input', defaultValue: pd.name || '', 'data-pack-name': '1' }),
+                h('input', { className: 'ai-idp-input', defaultValue: pd.description || '', placeholder: '描述（可选）', 'data-pack-desc': '1', style: { marginTop: '8px' } }),
+                pblocks.map(function (b, idx) {
+                  return h('div', { key: b.file || String(idx), style: { marginTop: '8px' } },
+                    h('div', { className: 'ai-idp-desc' }, b.file || 'text'),
+                    h('textarea', { className: 'ai-idp-textarea', defaultValue: b.text || '', 'data-pack-block': String(idx) }))
+                }),
+                h('div', { className: 'ai-idp-desc', style: { marginTop: '6px' } }, '总字数 ' + (pd.chars || 0) + ' / 上限 ' + (pd.maxChars || 2400)),
+                h(
+                  'div',
+                  { className: 'ai-idp-actions' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button',
+                    className: 'ai-idp-btn-primary',
+                    disabled: ui.busy !== null || !!pd.isDefault || !!pd.readOnly,
+                    onClick: function (ev) {
+                      var box = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form') : null
+                      if (!box) return
+                      var nameInput = box.querySelector('input[data-pack-name]')
+                      var descInput = box.querySelector('input[data-pack-desc]')
+                      var textareas = box.querySelectorAll('textarea[data-pack-block]')
+                      var blocks = []
+                      for (var bi = 0; bi < pblocks.length; bi++) {
+                        var ta = box.querySelector('textarea[data-pack-block="' + bi + '"]')
+                        blocks.push({ file: pblocks[bi].file, text: ta ? ta.value : (pblocks[bi].text || '') })
+                      }
+                      if (pblocks.length === 0) blocks = [{ file: '00.md', text: textareas && textareas[0] ? textareas[0].value : '' }]
+                      var nm = nameInput ? nameInput.value.trim() : ''
+                      if (!nm) { patchUi({ error: { code: 'INVALID_ARGS', message: '名称不能为空' } }); return }
+                      savePackEdit(form, nm, descInput ? descInput.value : '', blocks)
+                    },
+                  }, '保存人格包')
+                )
               )
             }
             return null
