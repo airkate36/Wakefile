@@ -575,7 +575,7 @@ test("p3 rpc: createIdentity rejects bad slugs, missing name and duplicates with
   }
   // No half-written leftovers from rejected requests.
   const dirs = fs.readdirSync(fx.identitiesDir).sort();
-  assert.deepEqual(dirs, ["nova", "alpha", "beta"]);
+  assert.deepEqual(dirs, ["alpha", "beta", "nova"]);
   assert.equal(fs.readFileSync(pendingPath(fx.stateDir, "s1"), "utf8"), beforePending);
   // Existing identity directory contents untouched by the duplicate attempt.
   assert.equal(JSON.parse(fs.readFileSync(path.join(fx.identitiesDir, "alpha", "identity.json"), "utf8")).name, "远");

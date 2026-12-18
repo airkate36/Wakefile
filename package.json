@@ -28,6 +28,8 @@
     "README.md",
     "CHANGELOG.md",
     "COMPATIBILITY.md",
+    "docs/设计思路.md",
+    "docs/进阶说明.md",
     "LICENSE"
   ],
   "dsh": {

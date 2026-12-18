@@ -1,7 +1,9 @@
+> 历史存档（v0.1 早期设计），不代表当前实现；当前设计见 ../设计思路.md。
+
 # agent-identity
 
 > 状态：v0.1 构想稿（2026-12-15）  
-> 位置：`C:\work\projects\agent-identity\SPEC-v0.1.md`  
+> 位置：`C:\work\projects\agent-identity\SPEC-v0.1.md`
 > 本项目独立于 `beta`（青岚）；青岚暂搁置，不改其代码与数据。
 
 ## 0. 一句话

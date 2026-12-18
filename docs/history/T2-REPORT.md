@@ -1,3 +1,5 @@
+> 历史存档（v0.1 早期设计），不代表当前实现；当前设计见 ../设计思路.md。
+
 # T2 Provider 实现报告
 
 分支：`feat/provider`（worktree `C:\work\state\tmp\agent-identity-provider`）

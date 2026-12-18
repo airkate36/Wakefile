@@ -901,7 +901,7 @@ test("p3 list: identities include invalid ones with a reason; anchors list ok/st
   const list = listChoiceIdentities({ identitiesDir: fx.identitiesDir });
   assert.deepEqual(
     list.map((i) => i.id).sort(),
-    ["broken", "alpha", "beta"]
+    ["alpha", "beta", "broken"]
   );
   const broken = list.find((i) => i.id === "broken")!;
   assert.equal(broken.valid, false);

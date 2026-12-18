@@ -1,3 +1,5 @@
+> 历史存档（v0.1 早期设计），不代表当前实现；当前设计见 ../设计思路.md。
+
 # T3 实现报告 — 安全、导出与示例
 
 分支：`feat/export`　工作区：`C:\work\state\tmp\agent-identity-export`
