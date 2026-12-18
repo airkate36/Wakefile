@@ -4577,7 +4577,9 @@
                   h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { saveGlobal({ newSessionSelector: !selector }, selector ? '已关闭选择器' : '已启用选择器') } }, selector ? '关闭' : '启用'))),
               h('div', { className: 'ai-idp-group' }, '工作区 → 身份映射'),
               entries.length ? entries : h('div', { className: 'ai-idp-empty' }, '暂无工作区映射'),
-              h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), '映射管理请先在下方补充；当前仅展示现有映射。')
+              h('div', { className: 'ai-idp-actions', style: { justifyContent: 'flex-start', padding: '0 12px 8px' } },
+                h('button', { type: 'button', className: 'ai-idp-btn', disabled: ui.busy !== null || !activeIdentity, onClick: function () { patchUi({ form: { kind: 'addMapping' } }) } }, '添加或修改映射')),
+              h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), '工作区路径必须是绝对路径；保存后覆盖同名映射，不会删除已有映射。')
             )
           }
 
@@ -4850,6 +4852,34 @@
                       savePackEdit(form, nm, descInput ? descInput.value : '', blocks)
                     },
                   }, '保存人格包')
+                )
+              )
+            }
+            if (form.kind === 'addMapping') {
+              return h(
+                'div',
+                { className: 'ai-idp-form', style: { borderTop: '1px solid rgba(157,181,205,.12)', marginTop: '8px', paddingTop: '10px' } },
+                h('label', { className: 'ai-idp-field-label' }, '添加或修改工作区映射'),
+                h('input', { className: 'ai-idp-input', placeholder: '工作区绝对路径，如 C:\\work\\alpha', 'data-mapping-path': '1' }),
+                h('select', { className: 'ai-idp-input', defaultValue: activeId, 'data-mapping-identity': '1', style: { marginTop: '8px' } },
+                  identities.map(function (idn) { return h('option', { key: idn.id, value: idn.id }, (idn.name || idn.id) + '（' + idn.id + '）') })),
+                h('div', { className: 'ai-idp-actions' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button', className: 'ai-idp-btn-primary', disabled: ui.busy !== null,
+                    onClick: function (ev) {
+                      var box = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form') : null
+                      if (!box) return
+                      var dirInput = box.querySelector('input[data-mapping-path]')
+                      var sel = box.querySelector('select[data-mapping-identity]')
+                      var dir = dirInput ? dirInput.value.trim() : ''
+                      var id = sel ? sel.value : ''
+                      if (!dir || !id) { patchUi({ error: { code: 'INVALID_ARGS', message: '路径和身份都不能为空' } }); return }
+                      var nextMap = Object.assign({}, snapIbyWs(snap.snapshot) || {})
+                      nextMap[dir] = id
+                      saveGlobal({ identityByWorkspace: nextMap }, '映射已保存')
+                    },
+                  }, '保存映射')
                 )
               )
             }
