@@ -3902,6 +3902,11 @@
           var identities = snapIdentities(snap.snapshot)
           var activeId = ui.activeId && snapIdentity(snap.snapshot, ui.activeId) ? ui.activeId : (identities.length ? identities[0].id : '')
           var activeIdentity = activeId ? snapIdentity(snap.snapshot, activeId) : null
+          var reviewState = useState(function () {
+            return { loading: false, error: null, candidates: [], proposals: [], proposalCount: 0 }
+          })
+          var review = reviewState[0]
+          var setReview = reviewState[1]
 
           function patchUi(patch) {
             setUi(function (prev) { return Object.assign({}, prev, patch) })
@@ -3915,6 +3920,58 @@
               .catch(function (e) {
                 patchUi({ busy: null, error: e || { code: 'STATE_IO_ERROR', message: '操作失败' } })
               })
+          }
+
+          function refreshReview() {
+            if (!activeId) {
+              setReview({ loading: false, error: null, candidates: [], proposals: [], proposalCount: 0 })
+              return Promise.resolve()
+            }
+            setReview(function (prev) { return Object.assign({}, prev, { loading: true, error: null }) })
+            return Promise.all([
+              rpcCall(rpc, 'listCandidates', { identityId: activeId }),
+              rpcCall(rpc, 'listDefinitionProposals', { identityId: activeId }),
+            ]).then(function (rs) {
+              var a = rs[0]
+              var b = rs[1]
+              if (!a || !a.ok) throw (a && a.error) || { message: '候选读取失败' }
+              if (!b || !b.ok) throw (b && b.error) || { message: '定义提议读取失败' }
+              setReview({
+                loading: false,
+                error: null,
+                candidates: (a.value && a.value.candidates) || [],
+                proposals: (b.value && b.value.proposals) || [],
+                proposalCount: (b.value && b.value.openCount) || 0,
+              })
+            }).catch(function (e) {
+              setReview({ loading: false, error: e || { message: '待审列表读取失败' }, candidates: [], proposals: [], proposalCount: 0 })
+            })
+          }
+
+          useEffect(function () {
+            if (ui.tab === 'distill') refreshReview()
+          }, [rpc, ui.tab, activeId])
+
+          function decideGlobalCandidate(candidateId, action) {
+            patchUi({ busy: 'decideCandidate', error: null, notice: '' })
+            rpcCall(rpc, 'decideCandidate', { identityId: activeId, candidateId: candidateId, action: action })
+              .then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { message: '候选处理失败' }
+                patchUi({ busy: null, notice: action === 'accept' ? '已接受候选' : '已拒绝候选' })
+                return refreshGlobalSnapshot(rpc).then(function () { return refreshReview() })
+              })
+              .catch(function (e) { patchUi({ busy: null, error: e || { message: '候选处理失败' } }) })
+          }
+
+          function decideGlobalProposal(proposalId, action) {
+            patchUi({ busy: 'decideProposal', error: null, notice: '' })
+            rpcCall(rpc, 'decideDefinitionProposal', { identityId: activeId, proposalId: proposalId, action: action })
+              .then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { message: '定义提议处理失败' }
+                patchUi({ busy: null, notice: action === 'accept' ? '已接受身份定义修改' : '已拒绝身份定义修改' })
+                return refreshGlobalSnapshot(rpc).then(function () { return refreshReview() })
+              })
+              .catch(function (e) { patchUi({ busy: null, error: e || { message: '定义提议处理失败' } }) })
           }
 
           function setTab(id) {
@@ -4349,6 +4406,38 @@
                       h('div', { className: 'ai-idp-desc' }, a.reason || '')))
                 })
               : [h('div', { key: 'empty', className: 'ai-idp-empty' }, '暂无整理记录')]
+            var reviewRows = []
+            if (review.loading) {
+              reviewRows = [h('div', { key: 'loading', className: 'ai-idp-empty' }, '正在读取待审列表…')]
+            } else if (review.error) {
+              reviewRows = [h('div', { key: 'error', className: 'ai-idp-error' }, String(review.error.message || '待审列表读取失败'))]
+            } else {
+              for (var ci = 0; ci < review.candidates.length; ci++) {
+                reviewRows.push((function (c) {
+                  return h('div', { key: 'c-' + c.id, className: 'ai-idp-item' },
+                    h('div', { className: 'ai-idp-body' },
+                      h('div', { className: 'ai-idp-item-title' }, '记忆候选 · ' + c.kind),
+                      h('div', { className: 'ai-idp-desc' }, c.text)),
+                    h('div', { className: 'ai-idp-actions' },
+                      h('button', { type: 'button', className: 'ai-idp-btn-primary', disabled: ui.busy !== null, onClick: function () { decideGlobalCandidate(c.id, 'accept') } }, '接受'),
+                      h('button', { type: 'button', className: 'ai-idp-btn', disabled: ui.busy !== null, onClick: function () { decideGlobalCandidate(c.id, 'reject') } }, '拒绝')))
+                })(review.candidates[ci]))
+              }
+              for (var pi = 0; pi < review.proposals.length; pi++) {
+                reviewRows.push((function (p) {
+                  return h('div', { key: 'p-' + p.id, className: 'ai-idp-item' },
+                    h('div', { className: 'ai-idp-body' },
+                      h('div', { className: 'ai-idp-item-title' }, '身份定义提议 · 基线 v' + p.baseVersion),
+                      h('div', { className: 'ai-idp-desc' }, p.text)),
+                    h('div', { className: 'ai-idp-actions' },
+                      h('button', { type: 'button', className: 'ai-idp-btn-primary', disabled: ui.busy !== null, onClick: function () { decideGlobalProposal(p.id, 'accept') } }, '接受'),
+                      h('button', { type: 'button', className: 'ai-idp-btn', disabled: ui.busy !== null, onClick: function () { decideGlobalProposal(p.id, 'reject') } }, '拒绝')))
+                })(review.proposals[pi]))
+              }
+              if (reviewRows.length === 0) {
+                reviewRows = [h('div', { key: 'empty', className: 'ai-idp-empty' }, '暂无待审记忆候选或身份定义提议')]
+              }
+            }
             var runPickerEl = null
             if (!runPicker.open) {
               runPickerEl = h('div', { className: 'ai-idp-actions' },
@@ -4384,6 +4473,8 @@
               h('div', { className: 'ai-idp-sep' }),
               h('div', { className: 'ai-idp-group' }, '手动整理'),
               runPickerEl,
+              h('div', { className: 'ai-idp-group' }, '待审列表'),
+              reviewRows,
               h('div', { className: 'ai-idp-group' }, '最近整理记录'),
               auditRows,
               h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), '手动整理需要选择一个会话；只生成待审候选，不会自动接受。')
