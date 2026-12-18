@@ -376,15 +376,55 @@ test("migrate dry-run 零写：不产生 active/history、返回 entries 与 war
   }
 });
 
-test("migrate 之后再 migrate → SOUL_ALREADY_INITIALIZED", async () => {
+test("migrate 之后再 migrate → 幂等 no-op，不写新版本", async () => {
   const { root, dir } = setup();
   try {
     writeDirFile(dir, "soul/a.md", legacyMd("a", T1, "原则A"));
     await migrateLegacySoul(dir, { at: T2 });
-    await assert.rejects(
-      migrateLegacySoul(dir, { at: T3 }),
-      (err: { code?: string }) => err.code === "SOUL_ALREADY_INITIALIZED",
-    );
+    const before = fs.readFileSync(path.join(dir, "soul", SOUL_ACTIVE_FILENAME), "utf8");
+    const again = await migrateLegacySoul(dir, { at: T3 });
+    assert.equal(again.unchanged, true);
+    assert.deepEqual(again.entries, []);
+    assert.equal(again.state?.version, 1);
+    assert.equal(fs.readFileSync(path.join(dir, "soul", SOUL_ACTIVE_FILENAME), "utf8"), before);
+    assert.equal(readSoulHistory(dir).length, 1);
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("migrate 已有 active：只追加缺失 legacy 条目为新版本，按 id/candidate_id 去重", async () => {
+  const { root, dir } = setup();
+  try {
+    writeDirFile(dir, "soul/a.md", legacyMd("a", T1, "原则A"));
+    await migrateLegacySoul(dir, { at: T2 });
+    writeDirFile(dir, "soul/b.md", legacyMd("b", T3, "原则B"));
+    writeDirFile(dir, "soul/a-copy.md", legacyMd("a", T2, "重复A"));
+    const second = await migrateLegacySoul(dir, { at: T4 });
+    assert.notEqual(second.unchanged, true);
+    assert.deepEqual(second.entries.map((e) => e.id), ["b"]);
+    assert.deepEqual(loadSoulState(dir)!.entries.map((e) => e.id), ["a", "b"]);
+    assert.equal(loadSoulState(dir)!.version, 2);
+    const history = readSoulHistory(dir);
+    assert.equal(history.length, 2);
+    assert.equal(history[1]!.action, "migrate");
+    assert.equal(history[1]!.author, "legacy");
+    assert.deepEqual(history[1]!.entries.map((e) => e.id), ["a", "b"]);
+
+    // A new accepted candidate already owns candidate_id "c": a same-candidate
+    // legacy file must not be appended by the next migration.
+    await appendSoulVersion(dir, {
+      id: "c-accepted",
+      text: "原则C（已接受）",
+      candidate_id: "c",
+      at: "2026-12-18T00:05:00.000Z",
+    });
+    writeDirFile(dir, "soul/c-legacy.md", legacyMd("c", T4, "原则C（旧）"));
+    const third = await migrateLegacySoul(dir, { at: "2026-12-18T00:06:00.000Z" });
+    assert.equal(third.unchanged, true);
+    assert.deepEqual(third.entries, []);
+    assert.equal(loadSoulState(dir)!.version, 3);
+    assert.equal(readSoulHistory(dir).length, 3);
   } finally {
     rmrf(root);
   }

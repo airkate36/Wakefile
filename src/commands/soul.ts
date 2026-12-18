@@ -204,6 +204,7 @@ async function cmdMigrate(argv: string[]): Promise<number> {
           dry_run: result.dryRun,
           version: result.state?.version ?? 0,
           migrated: result.entries.length,
+          unchanged: result.unchanged === true,
           skipped: result.skipped,
           entries: result.entries,
           warnings: result.warnings,
@@ -220,7 +221,9 @@ async function cmdMigrate(argv: string[]): Promise<number> {
     );
   } else {
     process.stdout.write(
-      `soul migrated: ${cfg.id} version ${result.state!.version} (${result.entries.length} entries, ${result.skipped} skipped)\n`
+      result.unchanged === true
+        ? `soul migrate: ${cfg.id} already up to date (v${result.state!.version})\n`
+        : `soul migrated: ${cfg.id} version ${result.state!.version} (${result.entries.length} entries, ${result.skipped} skipped)\n`
     );
   }
   for (const w of result.warnings) process.stdout.write(`  warning: ${w}\n`);

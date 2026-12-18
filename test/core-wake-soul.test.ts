@@ -183,7 +183,7 @@ test("over-budget soul keeps every entry whole and auto-raises", async () => {
   rmrf(root);
 });
 
-test("corrupt soul (active/history mismatch) throws SOUL_STATE_MISMATCH", async () => {
+test("corrupt soul (active/history mismatch) degrades locally; on_error=error still throws SOUL_STATE_MISMATCH", async () => {
   const root = makeTempDir();
   const dir = makeIdentityDir(root);
   writeIdentity(dir, { name: "Nova" });
@@ -209,21 +209,29 @@ test("corrupt soul (active/history mismatch) throws SOUL_STATE_MISMATCH", async 
       author: "user",
     }) + "\n"
   );
+  const degraded = await wake(dir, root);
+  assert.ok(degraded.warnings.some((w) => w.startsWith("SOUL_UNAVAILABLE:")));
+  assert.ok(!degraded.text.includes("## 灵魂"));
+  assert.ok(degraded.sections.some((s) => s.kind === "persona"));
   await assert.rejects(
-    () => wake(dir, root),
+    () => wake(dir, root, { wakeConfig: wakeCfg({ defaults: { on_error: "error" } }) }),
     (err: { code?: string }) => err.code === "SOUL_STATE_MISMATCH"
   );
   rmrf(root);
 });
 
-test("corrupt soul (bad JSON) throws SOUL_STATE_INVALID", async () => {
+test("corrupt soul (bad JSON) degrades locally; on_error=error still throws SOUL_STATE_INVALID", async () => {
   const root = makeTempDir();
   const dir = makeIdentityDir(root);
   writeIdentity(dir, { name: "Nova" });
   writeFile(path.join(dir, "persona", "00-base.md"), "P");
   writeFile(path.join(dir, "soul", "active.json"), "{ not json");
+  const degraded = await wake(dir, root);
+  assert.ok(degraded.warnings.some((w) => w.startsWith("SOUL_UNAVAILABLE:")));
+  assert.ok(!degraded.text.includes("## 灵魂"));
+  assert.ok(degraded.sections.some((s) => s.kind === "persona"));
   await assert.rejects(
-    () => wake(dir, root),
+    () => wake(dir, root, { wakeConfig: wakeCfg({ defaults: { on_error: "error" } }) }),
     (err: { code?: string }) => err.code === "SOUL_STATE_INVALID"
   );
   rmrf(root);

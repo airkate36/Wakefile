@@ -606,8 +606,20 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
     }
   }
 
-  // Soul section (opt-in via include; strict load propagates SOUL_* errors).
-  const soul = settings.include.includes("soul") ? loadSoulState(dir) : null;
+  // Soul section (opt-in via include). A corrupt soul store only drops the
+  // soul section under the default degrade policy; explicit error/strict keeps
+  // failing the whole wake. Identity and the other sections never depend on it.
+  let soul: ReturnType<typeof loadSoulState> = null;
+  if (settings.include.includes("soul")) {
+    try {
+      soul = loadSoulState(dir);
+    } catch (err) {
+      if (settings.onError === "error" || opts.strict) throw err;
+      warnings.push(
+        `SOUL_UNAVAILABLE: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
 
   // Assemble sections in fixed order.
   const definitionText = effectiveDefinition(cfg.definition);

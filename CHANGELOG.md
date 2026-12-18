@@ -2,6 +2,12 @@
 
 本文件只记录对外可感知的能力变化；完整历史见 git log 与各版本 tag。
 
+## v1.4.1（2026-12-18）
+
+**迁移与降级补强。** `wakefile soul migrate` 不再拒绝已有 active/history 的身份：按 id/candidate_id 只追加缺失 legacy 条目为新版本，无缺项为幂等 no-op。wake 读取坏 soul 时默认降级为跳过灵魂节并给 `SOUL_UNAVAILABLE` 警告；`onError: error` 或 `--strict` 仍报原错误。
+
+测试 669 = 665 通过 / 4 跳过 / 0 失败。
+
 ## v1.4.0（2026-12-18）
 
 **灵魂候选解禁。** Client「候选整理」与候选审阅页不再把 `soul` 候选置灰为「后续版本」：灵魂候选与记忆候选并列列出、可勾选「灵魂」参与整理、可接受/拒绝；接受灵魂候选会新增灵魂版本（`soul/active.json` + `soul/history.jsonl`）并提示「灵魂版本更新为 vN」。灵魂仍默认关闭，绝不自动接受。全局设置页整理 kinds 复选框与保存过滤同步放开 `soul`。

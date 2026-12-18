@@ -129,7 +129,7 @@ export interface MigrateLegacySoulOptions {
 }
 
 export interface MigrateLegacySoulResult {
-  /** Entries that were migrated (sorted by `added_at` ascending). */
+  /** Entries newly appended by this migration (missing legacy entries only). */
   entries: SoulEntry[];
   /** Per-skipped-file warnings ("坏头 / 坏时间 / 空正文" files are never guessed). */
   warnings: string[];
@@ -138,6 +138,8 @@ export interface MigrateLegacySoulResult {
   /** The written state, or null when `dryRun` was requested. */
   state: SoulState | null;
   dryRun: boolean;
+  /** True when versioned soul already contains every parseable legacy entry. */
+  unchanged?: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -778,14 +780,21 @@ export async function migrateLegacySoul(
 
   loadIdentity(dir); // fail fast IDENTITY_MISSING before creating any lock dir
 
-  if (readActiveRaw(dir) !== null || readHistoryRaw(dir) !== null) {
-    throw soulAlreadyInitialized(
-      "soul is already versioned (active.json/history.jsonl present); migrate refuses to overwrite it. Revert to empty or move those files first."
-    );
-  }
+  const versionedBefore = readActiveRaw(dir) !== null || readHistoryRaw(dir) !== null;
+  const initialState = versionedBefore ? readConsistent(dir).state : null;
 
   const legacyFiles = listLegacySoulFiles(dir);
   if (legacyFiles.length === 0) {
+    if (versionedBefore) {
+      return {
+        entries: [],
+        warnings: [],
+        skipped: 0,
+        state: dryRun ? null : initialState,
+        dryRun,
+        unchanged: true,
+      };
+    }
     throw new AgentIdentityError(
       "INVALID_ARGS",
       `没有可迁移的 legacy ${SOUL_DIRNAME}/*.md 文件。`
@@ -816,13 +825,27 @@ export async function migrateLegacySoul(
     return a.rel < b.rel ? -1 : 1;
   });
 
-  const entries: SoulEntry[] = parsed.map((p) => ({
+  const existingIds = new Set(initialState?.entries.map((e) => e.id) ?? []);
+  const existingCandidates = new Set(
+    (initialState?.entries ?? [])
+      .map((e) => e.candidate_id)
+      .filter((id): id is string => typeof id === "string" && id !== "")
+  );
+  const missing: ParsedLegacyEntry[] = [];
+  for (const p of parsed) {
+    if (existingIds.has(p.id) || existingCandidates.has(p.candidateId)) continue;
+    existingIds.add(p.id);
+    existingCandidates.add(p.candidateId);
+    missing.push(p);
+  }
+  const toEntry = (p: ParsedLegacyEntry): SoulEntry => ({
     id: p.id,
     text: p.text,
     added_at: p.addedAt,
     source: "legacy",
     candidate_id: p.candidateId,
-  }));
+  });
+  const entries: SoulEntry[] = missing.map(toEntry);
   const skipped = warnings.length;
 
   if (dryRun) {
@@ -832,24 +855,39 @@ export async function migrateLegacySoul(
   const at = opts.at ?? new Date().toISOString();
   const release = await acquireSoulLock(dir);
   try {
-    // Re-check under the lock: another writer may have initialized the soul
+    const rawHistory = readHistoryRaw(dir);
+    const { state: current, history } = readConsistent(dir);
+    // Re-filter under the lock: another writer may have accepted an entry
     // between the pre-check above and now.
-    if (readActiveRaw(dir) !== null || readHistoryRaw(dir) !== null) {
-      throw soulAlreadyInitialized(
-        "soul was initialized concurrently; migrate refuses to overwrite it."
-      );
+    const currentIds = new Set(current?.entries.map((e) => e.id) ?? []);
+    const currentCandidates = new Set(
+      (current?.entries ?? [])
+        .map((e) => e.candidate_id)
+        .filter((id): id is string => typeof id === "string" && id !== "")
+    );
+    const toAppend: SoulEntry[] = [];
+    for (const p of missing) {
+      if (currentIds.has(p.id) || currentCandidates.has(p.candidateId)) continue;
+      currentIds.add(p.id);
+      currentCandidates.add(p.candidateId);
+      toAppend.push(toEntry(p));
     }
-    const state: SoulState = { schema: 1, version: 1, at, entries };
+    if (current !== null && toAppend.length === 0) {
+      return { entries: [], warnings, skipped, state: current, dryRun: false, unchanged: true };
+    }
+    const version = (current?.version ?? 0) + 1;
+    const nextEntries = [...(current?.entries ?? []), ...toAppend];
     const record: SoulHistoryRecord = {
       schema: 1,
-      version: 1,
+      version,
       at,
-      entries,
+      entries: nextEntries,
       action: "migrate",
       author: "legacy",
     };
-    commitSoulState(dir, null, [], record, state);
-    return { entries, warnings, skipped, state, dryRun: false };
+    const nextState: SoulState = { schema: 1, version, at, entries: nextEntries };
+    commitSoulState(dir, rawHistory, history, record, nextState);
+    return { entries: toAppend, warnings, skipped, state: nextState, dryRun: false };
   } finally {
     release();
   }
