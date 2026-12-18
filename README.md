@@ -4,7 +4,7 @@
 
 Wakefile（CLI `wakefile`，旧 `agent-id` 别名仍可用）是一个零运行时依赖的 Node CLI，也可以作为 DSH 宿主插件使用。它把身份保存为普通文件：可版本化、可迁移、可审计。设计底线：**代码不替用户做身份决定，所有身份写入都必须经人显式确认**。
 
-[CHANGELOG](CHANGELOG.md) · [COMPATIBILITY](COMPATIBILITY.md) · [进阶说明](docs/进阶说明.md) · [历史文档](docs/history/)
+[CHANGELOG](CHANGELOG.md) · [COMPATIBILITY](COMPATIBILITY.md) · [设计思路](docs/设计思路.md) · [进阶说明](docs/进阶说明.md) · [历史文档](docs/history/)
 
 ## 安装
 
@@ -163,5 +163,6 @@ npm run eval:l1   # 身份一致性 L1 确定性评测（隔离临时 home）
 
 - [CHANGELOG.md](CHANGELOG.md) — 版本记录；末尾存档了精简前的 README 全文（v0.1–v1.2.1）
 - [COMPATIBILITY.md](COMPATIBILITY.md) — DSH 版本兼容矩阵、升级检查点、回退清单
+- [docs/设计思路.md](docs/设计思路.md) — 四层边界、会话与人工确认、插件结构和界面取舍的公开设计说明
 - [docs/进阶说明.md](docs/进阶说明.md) — 身份定义与提议、人格包、记忆 provider 与锚点、候选整理、会话锁、适配器与删除恢复
 - [docs/history/](docs/history/) — v0.1 历史文档存档
