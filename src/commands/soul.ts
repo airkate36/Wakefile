@@ -9,6 +9,7 @@ import { resolvePaths } from "../config.js";
 import { AgentIdentityError } from "../errors.js";
 import { loadIdentity, resolveIdentityDir } from "../identity.js";
 import {
+  LEGACY_SOUL_HEADER_FORMAT,
   loadSoulState,
   migrateLegacySoul,
   readSoulHistory,
@@ -28,6 +29,7 @@ Notes:
   version 0 means "empty"; revert 0 clears the soul. history is append-only and never rewritten.
   --expect-version is mandatory for revert: pass the current version; a conflict fails with SOUL_VERSION_CONFLICT and writes nothing.
   migrate turns legacy soul/*.md files into versioned soul (active.json + history.jsonl): version 1 when empty, otherwise appends only missing entries as the next version. Legacy .md files are left in place.
+  legacy soul/*.md first line must be: ${LEGACY_SOUL_HEADER_FORMAT} (body follows on the next line; when every file is unparseable, migrate aborts without writing).
   show/history are read-only; revert and migrate are the write points.`;
 
 function assertKnownOptions(

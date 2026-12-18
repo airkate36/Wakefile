@@ -87,4 +87,5 @@ export async function run(argv: string[]): Promise<number | void> {
   for (const w of out.warnings) {
     process.stderr.write(`${w}\n`);
   }
+  return out.warnings.includes("未配置 provider") ? 1 : 0;
 }

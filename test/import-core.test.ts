@@ -12,7 +12,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { AgentIdentityError } from "../src/errors.js";
@@ -489,4 +489,75 @@ test("CLI import: 默认拒 uid 冲突并退出非 0，--keep-uid 才成功", (t
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /IDENTITY_UID_CONFLICT/);
   assert.equal(existsSync(join(otherHome, "identities", "nova")), false);
+});
+
+test("import 接受父目录：唯一 *-identity 子目录自动定位", (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  buildIdentity(home, "demo");
+  const { packageDir } = buildAndExport(home, "demo");
+  const parentDir = dirname(packageDir);
+
+  const destHome = makeHome();
+  t.after(() => rmSync(destHome, { recursive: true, force: true }));
+  const result = importIdentity(parentDir, { env: { AGENT_IDENTITY_HOME: destHome } });
+
+  assert.equal(result.id, "demo");
+  assert.ok(existsSync(join(destHome, "identities", "demo", "identity.json")));
+});
+
+test("import 父目录含多个候选包：列出路径要求用户选，不猜", (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  buildIdentity(home, "demo");
+  buildIdentity(home, "other");
+  const out = join(home, "out");
+  mkdirSync(out, { recursive: true });
+  exportIdentity("demo", { outDir: out, env: { AGENT_IDENTITY_HOME: home } });
+  exportIdentity("other", { outDir: out, env: { AGENT_IDENTITY_HOME: home } });
+
+  assert.throws(
+    () => importIdentity(out, { env: { AGENT_IDENTITY_HOME: home } }),
+    (err: unknown) =>
+      err instanceof AgentIdentityError &&
+      err.code === "MANIFEST_MISMATCH" &&
+      /demo-identity/.test(err.message) &&
+      /other-identity/.test(err.message)
+  );
+});
+
+test("import 父目录含一个 *-identity 与其它含 manifest 的目录时优先 *-identity", (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  buildIdentity(home, "demo");
+  const { packageDir } = buildAndExport(home, "demo");
+  const parentDir = dirname(packageDir);
+
+  const decoy = join(parentDir, "decoy");
+  mkdirSync(decoy, { recursive: true });
+  writeFileSync(
+    join(decoy, "manifest.json"),
+    JSON.stringify({ schema: 1, identity_uid: "x", identity_id: "y", files: [] }) + "\n"
+  );
+
+  const destHome = makeHome();
+  t.after(() => rmSync(destHome, { recursive: true, force: true }));
+  const result = importIdentity(parentDir, { env: { AGENT_IDENTITY_HOME: destHome } });
+  assert.equal(result.id, "demo");
+});
+
+test("import 目录无 manifest 且无子候选：报错点名路径，码保持 MANIFEST_MISMATCH", (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const empty = join(home, "empty");
+  mkdirSync(empty, { recursive: true });
+
+  assert.throws(
+    () => importIdentity(empty, { env: { AGENT_IDENTITY_HOME: home } }),
+    (err: unknown) =>
+      err instanceof AgentIdentityError &&
+      err.code === "MANIFEST_MISMATCH" &&
+      /manifest\.json/.test(err.message) &&
+      /empty/.test(err.message)
+  );
 });

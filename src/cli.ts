@@ -2,6 +2,7 @@
 import { pathToFileURL } from "node:url";
 import { AgentIdentityError, isAgentIdentityError } from "./errors.js";
 import { VERSION } from "./version.js";
+import { detectDualHome } from "./config.js";
 
 const COMMANDS = [
   "init",
@@ -67,13 +68,18 @@ Usage:
   wakefile trust <id> [provider]
   wakefile export <id> [--out <dir>]
   wakefile import <dir> [--as <id>] [--keep-uid]
+      export --out is the parent directory (writes to <dir>/<id>-identity/);
+      import accepts the package directory or its parent (auto-finds the single <id>-identity/);
       import refuses when the uid is already used by another slug (IDENTITY_UID_CONFLICT);
       --keep-uid allows a deliberate clone sharing that uid (same session locks / memory namespace)
   wakefile soul show <id|path> [--json]
   wakefile soul history <id|path> [--json]
   wakefile soul revert <id|path> <version> --expect-version <n> [--reason <text>] [--json]
   wakefile soul migrate <id|path> [--dry-run] [--json]
-      versioned soul store (identityDir/soul/active.json + history.jsonl); version 0 = empty; revert 0 clears; history is append-only; migrate turns legacy soul/*.md into version 1
+      versioned soul store (identityDir/soul/active.json + history.jsonl); version 0 = empty; revert 0 clears;
+      history is append-only; migrate turns legacy soul/*.md into version 1 (first line must be
+      "<!-- candidate <id> | accepted at <ISO> | evidence: N quotes (transcript) -->"; aborts without
+      writing when every file is unparseable)
 
 Global:
   --help      show this help
@@ -82,6 +88,16 @@ Global:
 Environment:
   WAKEFILE_HOME       override the identities root (default: ~/.wakefile)
   AGENT_IDENTITY_HOME legacy alias for WAKEFILE_HOME (still honored)`);
+}
+
+function maybePrintDualHomeNotice(): void {
+  const notice = detectDualHome();
+  if (!notice) return;
+  console.error(
+    `wakefile: ~/.wakefile and ~/.agent-identity both hold identities ` +
+      `(${notice.legacyCount} in ${notice.legacyHome}); using ${notice.newHome}. ` +
+      `To list the legacy identities, set WAKEFILE_HOME=${notice.legacyHome} and run "wakefile list".`
+  );
 }
 
 export async function runCli(argv: string[]): Promise<number> {
@@ -100,6 +116,8 @@ export async function runCli(argv: string[]): Promise<number> {
     printUsage();
     return 1;
   }
+
+  maybePrintDualHomeNotice();
 
   try {
     const moduleUrl = new URL(`./commands/${command}.js`, import.meta.url);

@@ -11,7 +11,7 @@ import {
   statSync,
   writeFileSync
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { AgentIdentityError } from "./errors.js";
 import {
   DEFINITION_HISTORY_FILENAME,
@@ -24,6 +24,7 @@ import {
   isAllowedIdentityPath,
   isSafeRelativePath,
   parseIdentityJson,
+  validateProvidersJson,
   validateSlug,
   type Env,
   type ExportManifest,
@@ -50,6 +51,58 @@ export interface ImportResult {
   uid: string;
   id: string;
   trustedProvidersForced: boolean;
+}
+
+/**
+ * Resolve an import target to the package directory that actually holds
+ * `manifest.json`. `import <dir>` accepts either the package directory itself
+ * or its parent: when the given directory has no top-level manifest.json but
+ * exactly one direct subdirectory (preferring a `*-identity` name) does, that
+ * subdirectory is used automatically. Multiple candidates are never guessed —
+ * the caller must name one. Zero candidates is a clear "missing manifest.json"
+ * error (code kept MANIFEST_MISMATCH for compatibility).
+ */
+function resolvePackageDir(packagePath: string): string {
+  let dir = resolve(packagePath);
+  if (!existsSync(dir)) {
+    throw new AgentIdentityError("INVALID_ARGS", `导入包不存在: ${packagePath}`);
+  }
+  if (!statSync(dir).isDirectory()) {
+    throw new AgentIdentityError("INVALID_ARGS", `导入包不是目录: ${packagePath}`);
+  }
+  dir = realpathSync(dir);
+
+  if (existsSync(join(dir, "manifest.json"))) return dir;
+
+  const candidates: string[] = [];
+  for (const name of readdirSync(dir).sort()) {
+    const sub = join(dir, name);
+    let st;
+    try {
+      st = lstatSync(sub);
+    } catch {
+      continue;
+    }
+    if (!st.isDirectory() || st.isSymbolicLink()) continue;
+    if (existsSync(join(sub, "manifest.json"))) candidates.push(sub);
+  }
+
+  if (candidates.length === 1) return candidates[0] as string;
+
+  if (candidates.length > 1) {
+    const identityNamed = candidates.filter((c) => basename(c).endsWith("-identity"));
+    if (identityNamed.length === 1) return identityNamed[0] as string;
+    const list = candidates.map((c) => `  ${c}`).join("\n");
+    throw new AgentIdentityError(
+      "MANIFEST_MISMATCH",
+      `目录含多个候选身份包，请明确指定其一（不要只给父目录）:\n${list}`
+    );
+  }
+
+  throw new AgentIdentityError(
+    "MANIFEST_MISMATCH",
+    `缺少 manifest.json: ${dir}（该目录及其直接子目录内均无 manifest.json；导入需要导出产生的身份包目录，或包含它的父目录）`
+  );
 }
 
 function readManifest(packageDir: string): ExportManifest {
@@ -140,25 +193,10 @@ function walkPackageFiles(packageDir: string): string[] {
 
 /** Rewrite a providers.json payload so every provider is untrusted; returns serialized JSON. */
 function forceUntrusted(raw: string): string {
-  let parsed: unknown;
-  try {
-    parsed = parseJsonText(raw);
-  } catch {
-    throw new AgentIdentityError("SCHEMA_INVALID", "providers.json 不是合法 JSON");
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new AgentIdentityError("SCHEMA_INVALID", "providers.json 必须是对象");
-  }
-  const obj = parsed as Record<string, unknown>;
+  const obj = validateProvidersJson(raw);
   const providers = obj.providers;
   if (providers !== undefined) {
-    if (typeof providers !== "object" || providers === null || Array.isArray(providers)) {
-      throw new AgentIdentityError("SCHEMA_INVALID", "providers 必须是对象");
-    }
     for (const [name, cfg] of Object.entries(providers as Record<string, unknown>)) {
-      if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) {
-        throw new AgentIdentityError("SCHEMA_INVALID", `provider 配置非法: ${name}`);
-      }
       const rec = cfg as Record<string, unknown>;
       rec.trusted = false;
       // A fingerprint from the source machine must never travel with the
@@ -172,14 +210,7 @@ function forceUntrusted(raw: string): string {
 export function importIdentity(packagePath: string, opts: ImportOptions = {}): ImportResult {
   const env = opts.env ?? process.env;
 
-  let packageDir = resolve(packagePath);
-  if (!existsSync(packageDir)) {
-    throw new AgentIdentityError("INVALID_ARGS", `导入包不存在: ${packagePath}`);
-  }
-  if (!statSync(packageDir).isDirectory()) {
-    throw new AgentIdentityError("INVALID_ARGS", `导入包不是目录: ${packagePath}`);
-  }
-  packageDir = realpathSync(packageDir);
+  const packageDir = resolvePackageDir(packagePath);
 
   const manifest = readManifest(packageDir);
   const manifestFiles = new Map<string, ManifestFile>();

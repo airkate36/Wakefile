@@ -805,12 +805,18 @@ export async function revertSoulVersion(
  * when the versioned store already exists — appends only entries whose id and
  * candidate id are both new as the next version. The header is parsed
  * strictly: a file whose header does not match, whose timestamp is not ISO, or
- * whose body is blank is skipped with a warning — never guessed. Legacy `.md`
+ * whose body is blank is skipped with a warning — never guessed. When every
+ * legacy file is skipped (none parse), migration fails with an error that
+ * quotes the required header — it never writes an empty version. Legacy `.md`
  * files are left in place.
  */
 
 const LEGACY_SOUL_HEADER_RE =
   /^<!-- candidate (.+) \| accepted at (.+) \| evidence: (\d+) quotes \(transcript\) -->$/;
+
+/** Human-readable legacy header example, shown in migrate errors and CLI help. */
+export const LEGACY_SOUL_HEADER_FORMAT =
+  "<!-- candidate <id> | accepted at <ISO> | evidence: N quotes (transcript) -->";
 
 interface ParsedLegacyEntry {
   /** Relative path `soul/<file>.md` (sort key). */
@@ -895,6 +901,19 @@ export async function migrateLegacySoul(
     if (a.addedAt !== b.addedAt) return a.addedAt < b.addedAt ? -1 : 1;
     return a.rel < b.rel ? -1 : 1;
   });
+
+  // Every legacy file failed to parse: refuse to create an empty v1 (or to
+  // report "already up to date") — the user needs the correct header format,
+  // not a silent zero-entry migration.
+  if (parsed.length === 0 && warnings.length > 0) {
+    throw new AgentIdentityError(
+      "INVALID_ARGS",
+      `所有 legacy ${SOUL_DIRNAME}/*.md 文件都无法解析，未迁移任何条目（跳过 ${warnings.length} 个文件）。` +
+        `旧文件首行需为：${LEGACY_SOUL_HEADER_FORMAT}` +
+        `（下一行起为正文；<id> 为候选 id，<ISO> 为 ISO-8601 时间戳，N 为引文数）。` +
+        `跳过原因：${warnings.join("；")}`
+    );
+  }
 
   const existingIds = new Set(initialState?.entries.map((e) => e.id) ?? []);
   const existingCandidates = new Set(

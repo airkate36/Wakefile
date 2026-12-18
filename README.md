@@ -36,7 +36,7 @@ wakefile wake ./.demo --dry-run
 不传 `--dir` 时，身份默认位于 `~/.wakefile/identities/<id>`：
 
 - 用 `WAKEFILE_HOME` 覆盖身份根目录；旧 `AGENT_IDENTITY_HOME` 仍兼容。
-- 若 `~/.wakefile` 不存在而旧 `~/.agent-identity` 存在，自动回退到旧目录，不丢已有身份。
+- 回退规则按「可列出身份数」判断：`~/.wakefile` 不存在、或存在但列不出身份而旧 `~/.agent-identity` 有身份时，自动回退到旧目录，不丢已有身份；两库都有身份时用新库，并在 stderr 提示旧库位置与身份数（不污染 stdout）。
 
 ## 常用命令
 
@@ -51,12 +51,26 @@ wakefile wake ./.demo --dry-run
 | `wakefile soul show\|history\|revert\|migrate ...` | 灵魂文本与版本历史（查看/回滚/迁移） |
 | `wakefile candidates ...` | 待审候选收件箱（list/show/accept/reject/ingest） |
 | `wakefile persona list\|preview ...` | 查看 / 预览人格包 |
-| `wakefile export <id>` / `import <dir>` | 导出 / 导入身份目录包 |
+| `wakefile export <id> [--out <dir>]` / `import <dir>` | 导出 / 导入身份目录包；`--out` 是父目录，`import` 接受父目录 |
 | `wakefile trust <id> [provider]` | 查看 / 切换 provider 信任 |
 | `wakefile choice ...` | 新会话身份选择与已锁会话切换人格包 |
 | `wakefile identity delete\|restore\|rebind ...` | 删除（先备份）/ 恢复 / 重新绑定会话锁 |
 
-`remember` 需要身份里先有 `providers.json`（示例见 [`examples/02-local-jsonl/`](examples/02-local-jsonl/)）。完整参数以 `wakefile --help` 为准。
+`remember` 需要身份里先有 `providers.json`（最小可抄示例见下，另见 [`examples/02-local-jsonl/`](examples/02-local-jsonl/)）。完整参数以 `wakefile --help` 为准。
+
+**最小 `providers.json`**（内置 `local` 后端，`data_dir` 指向身份目录内的记忆目录）：
+
+```json
+{
+  "schema": 1,
+  "default": "local",
+  "providers": {
+    "local": { "type": "local", "data_dir": "memory", "trusted": true }
+  }
+}
+```
+
+要点：`export --out <dir>` 的 `<dir>` 是**父目录**，实际写到 `<dir>/<id>-identity/`；`import <dir>` 既接受该 `<id>-identity/` 目录，也接受它的父目录。`soul migrate` 要求旧 `soul/*.md` 首行为 `<!-- candidate <id> | accepted at <ISO> | evidence: N quotes (transcript) -->`。`recall` 无 provider 时退出码 1；`show` 区分空 handoff `(empty)` 与缺失 `(missing)`；`wake --dry-run` 只打印中性提示、不落盘。
 
 ## 示例
 

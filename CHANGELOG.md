@@ -2,6 +2,19 @@
 
 本文件只记录对外可感知的能力变化；完整历史见 git log 与各版本 tag。
 
+## v1.5.2 — 未发布 / 待打 tag
+
+**六项黑盒修复。** 收敛 2026-12-19 四份 AI 用户试用报告（olduser / newbie / critic / strategist）里的 P0/P1/P2 问题；不新增能力，只修体验与安全小口径。
+
+- **双目录回退与提示**：身份根目录选择从「目录是否存在」改为「可列出身份数」。`~/.wakefile` 存在但列不出身份而旧 `~/.agent-identity` 有身份时，回退旧库，不再静默显示空列表；两库都有身份时用新库，并向 stderr 提示旧库位置与身份数（不污染 stdout JSON）。
+- **local provider 可删**：`identity delete` 不再把内置 `type:"local"` 误判为外部 provider；带本地记忆的身份可直接删除（仍先备份）。真正的 mcp / 未知 provider 仍不可越过。
+- **export 校验 providers、import 接受父目录**：`export` 写盘前校验 `providers.json`（坏 schema 非零退出、不留半成品包）；`import <dir>` 现接受导出包的父目录，自动向下找唯一 `<id>-identity/`，多候选列清单不猜、零候选报「缺少 manifest.json」。
+- **soul migrate 全坏不写空版本**：所有 legacy `soul/*.md` 头部都无法解析时非零退出、不写空 v1，错误里带可抄头部格式；已有版本且条目全存在保持 unchanged 幂等。头部格式：`<!-- candidate <id> | accepted at <ISO> | evidence: N quotes (transcript) -->`。
+- **wake dry-run 中性提示**：dry-run 提示改为中性 `dry-run: preview only; nothing was written.`，不再无条件打「output contains private content」的吓人警告；仍不落盘。
+- **show empty/missing 与 recall 无 provider 非零**：`show` 区分 0 字节 handoff 标 `(empty)` 与缺失标 `(missing)`，providers.json 不存在标 `(missing)`；`recall` 无 provider 时退出码 1（与 `remember` 对齐），不再 exit 0 假装成功。
+
+测试 702 = 698 通过 / 4 跳过 / 0 失败（新增双目录、soul migrate 全坏、命令口径回归等用例）。
+
 ## v1.5.1（2026-12-18）
 
 **能力可停用。** 能力页已启用项新增低权重「停用」按钮（非危险样式，因为不删数据）；点击后持久化 override 为 `false`、立即隐藏对应页签/入口，停用后仍可在能力页重新启用。停用只隐藏入口，不删除任何数据文件、人格包、灵魂或 provider。

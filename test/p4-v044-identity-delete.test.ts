@@ -197,7 +197,7 @@ test("v0.4.4: confirm must equal slug; nothing is deleted on mismatch", (t) => {
 
 test("v0.4.4: external provider config cannot be bypassed with force or detachSessions", (t) => {
   const e = setup(); t.after(() => rmrf(e.root));
-  fs.writeFileSync(path.join(e.idDir, "providers.json"), JSON.stringify({ schema: 1, providers: { mem: { type: "local", trusted: true } } }));
+  fs.writeFileSync(path.join(e.idDir, "providers.json"), JSON.stringify({ schema: 1, providers: { mem: { type: "mcp", trusted: true } } }));
   const preview = previewIdentityDelete({ identitiesDir: e.identitiesDir, stateDir: e.stateDir, identityId: "alpha" });
   assert.equal(preview.canDelete, false); assert.equal(preview.canForce, false);
   assert.equal(preview.canDetachSessions, false);
@@ -205,6 +205,39 @@ test("v0.4.4: external provider config cannot be bypassed with force or detachSe
   assert.throws(() => deleteIdentity({ identitiesDir: e.identitiesDir, stateDir: e.stateDir, identityId: "alpha", confirm: "alpha", force: true }), hasCode("IDENTITY_IN_USE"));
   assert.throws(() => deleteIdentity({ identitiesDir: e.identitiesDir, stateDir: e.stateDir, identityId: "alpha", confirm: "alpha", detachSessions: true }), hasCode("IDENTITY_IN_USE"));
   assert.equal(fs.existsSync(e.idDir), true);
+});
+
+test("v0.4.4: built-in local provider does not block delete; backup and restore keep providers.json", (t) => {
+  const e = setup(); t.after(() => rmrf(e.root));
+  const providersJson = JSON.stringify({ schema: 1, default: "local", providers: { local: { type: "local", data_dir: "memory", trusted: true } } });
+  fs.writeFileSync(path.join(e.idDir, "providers.json"), providersJson);
+  const preview = previewIdentityDelete({ identitiesDir: e.identitiesDir, stateDir: e.stateDir, identityId: "alpha" });
+  assert.equal(preview.canDelete, true);
+  assert.equal(preview.externalProvider, false);
+  assert.ok(!preview.reasons.some(r => r.code === "IDENTITY_EXTERNAL_PROVIDER"));
+  const result = deleteIdentity({ identitiesDir: e.identitiesDir, stateDir: e.stateDir, identityId: "alpha", confirm: "alpha" });
+  assert.equal(fs.existsSync(e.idDir), false);
+  const backup = path.join(e.stateDir, "trash", "identities", result.backupId);
+  assert.equal(fs.readFileSync(path.join(backup, "identity", "providers.json"), "utf8"), providersJson);
+  const restored = restoreIdentity({ backup: result.backupId, identitiesDir: e.identitiesDir, stateDir: e.stateDir });
+  assert.equal(fs.readFileSync(path.join(e.idDir, "providers.json"), "utf8"), providersJson);
+});
+
+test("v0.4.4: missing provider type or corrupt provider entry still fails closed as external", (t) => {
+  // missing `type`
+  const e1 = setup(); t.after(() => rmrf(e1.root));
+  fs.writeFileSync(path.join(e1.idDir, "providers.json"), JSON.stringify({ schema: 1, providers: { mem: { trusted: true } } }));
+  const p1 = previewIdentityDelete({ identitiesDir: e1.identitiesDir, stateDir: e1.stateDir, identityId: "alpha" });
+  assert.equal(p1.canDelete, false);
+  assert.ok(p1.reasons.some(r => r.code === "IDENTITY_EXTERNAL_PROVIDER"));
+  assert.throws(() => deleteIdentity({ identitiesDir: e1.identitiesDir, stateDir: e1.stateDir, identityId: "alpha", confirm: "alpha", detachSessions: true }), hasCode("IDENTITY_IN_USE"));
+
+  // corrupt (non-object) provider entry
+  const e2 = setup(); t.after(() => rmrf(e2.root));
+  fs.writeFileSync(path.join(e2.idDir, "providers.json"), JSON.stringify({ schema: 1, providers: { mem: "not-an-object" } }));
+  const p2 = previewIdentityDelete({ identitiesDir: e2.identitiesDir, stateDir: e2.stateDir, identityId: "alpha" });
+  assert.equal(p2.canDelete, false);
+  assert.ok(p2.reasons.some(r => r.code === "IDENTITY_EXTERNAL_PROVIDER"));
 });
 
 test("v0.4.4: corrupt lock/pending fails closed and force cannot bypass it", (t) => {

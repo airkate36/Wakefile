@@ -229,6 +229,37 @@ export function readIdentityJson(dir: string): MinimalIdentity {
   return parseIdentityJson(raw) as MinimalIdentity;
 }
 
+/**
+ * Validate a providers.json payload's shape — the same checks `import` runs
+ * before rewriting providers: valid JSON, root object, an optional `providers`
+ * object whose entries are objects. Returns the parsed object so callers can
+ * also mutate it. Throws SCHEMA_INVALID on any violation.
+ */
+export function validateProvidersJson(raw: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = parseJsonText(raw);
+  } catch {
+    throw new AgentIdentityError("SCHEMA_INVALID", "providers.json 不是合法 JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new AgentIdentityError("SCHEMA_INVALID", "providers.json 必须是对象");
+  }
+  const obj = parsed as Record<string, unknown>;
+  const providers = obj.providers;
+  if (providers !== undefined) {
+    if (typeof providers !== "object" || providers === null || Array.isArray(providers)) {
+      throw new AgentIdentityError("SCHEMA_INVALID", "providers 必须是对象");
+    }
+    for (const [name, cfg] of Object.entries(providers as Record<string, unknown>)) {
+      if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) {
+        throw new AgentIdentityError("SCHEMA_INVALID", `provider 配置非法: ${name}`);
+      }
+    }
+  }
+  return obj;
+}
+
 export function hashFile(abs: string): { sha256: string; bytes: number } {
   const buf = readFileSync(abs);
   return { sha256: createHash("sha256").update(buf).digest("hex"), bytes: buf.length };
@@ -388,6 +419,13 @@ export function exportIdentity(idOrPath: string, opts: ExportOptions = {}): Expo
   const identityDir = resolveIdentityDir(idOrPath, env);
   const id = readIdentityJson(identityDir);
   validateSlug(id.id);
+
+  // 导出前校验 providers.json（与 import 同一套校验），坏 schema 在任何文件
+  // 写出前失败，不留下可误导的半成品导出包。
+  const providersPath = join(identityDir, "providers.json");
+  if (existsSync(providersPath)) {
+    validateProvidersJson(readFileSync(providersPath, "utf8"));
+  }
 
   const absFiles = collectExportFiles(identityDir, id);
   const entries: ManifestFile[] = [];

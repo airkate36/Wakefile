@@ -18,7 +18,10 @@ export async function run(argv: string[]): Promise<number> {
     }
   }
   if (positional.length !== 1) {
-    throw new AgentIdentityError("INVALID_ARGS", "用法: wakefile export <id> [--out <dir>]");
+    throw new AgentIdentityError(
+      "INVALID_ARGS",
+      "用法: wakefile export <id> [--out <dir>]（--out 为父目录，实际导出到 <dir>/<id>-identity/）"
+    );
   }
 
   const result = exportIdentity(positional[0] as string, outDir ? { outDir } : {});

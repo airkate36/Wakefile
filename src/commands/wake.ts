@@ -134,7 +134,9 @@ export async function run(argv: string[]): Promise<number | void> {
       process.stderr.write(`${w}\n`);
     }
     if (options["dry-run"] === true) {
-      process.stderr.write("dry-run: output contains private content\n");
+      process.stderr.write(
+        "dry-run: preview only; nothing was written. The preview may contain private content.\n"
+      );
     }
   }
 }

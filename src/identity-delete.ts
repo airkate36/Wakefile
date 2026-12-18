@@ -183,7 +183,15 @@ function detectExternalProvider(identityDir: string): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return true;
   const providers = (value as Record<string, unknown>)["providers"];
   if (providers === null || typeof providers !== "object" || Array.isArray(providers)) return true;
-  return Object.keys(providers as Record<string, unknown>).length > 0;
+  // Only the built-in `type: "local"` provider keeps its memory inside the
+  // identity directory, so it is deleted together with the identity. Any other
+  // provider type (e.g. mcp), a missing `type`, or a non-object entry is an
+  // external provider and must fail closed.
+  for (const entry of Object.values(providers as Record<string, unknown>)) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return true;
+    if ((entry as Record<string, unknown>)["type"] !== "local") return true;
+  }
+  return false;
 }
 
 /** Human-readable reason a reference file is listed as corrupt (never leaks file contents). */

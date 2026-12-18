@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import {
+  LEGACY_SOUL_HEADER_FORMAT,
   SOUL_ACTIVE_FILENAME,
   SOUL_HISTORY_FILENAME,
   appendSoulVersion,
@@ -484,6 +485,44 @@ test("migrate 坏时间/空正文/非法文件名各自跳过并 warning，绝�
     assert.ok(result.warnings.some((w) => w.includes("blank") && w.includes("正文为空")));
     // 坏文件没有被猜成 entry
     assert.ok(!result.entries.some((e) => e.id === "badtime" || e.id === "blank"));
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("migrate 全部 legacy 文件都无法解析（无已有版本）→ 抛 INVALID_ARGS、不落盘、message 含头格式与跳过原因", async () => {
+  const { root, dir } = setup();
+  try {
+    writeDirFile(dir, "soul/bad1.md", "不是合法头部\n正文\n");
+    writeDirFile(dir, "soul/bad2.md", legacyMd("bad2", "not-a-date", "正文"));
+    await assert.rejects(
+      () => migrateLegacySoul(dir, { at: T1 }),
+      (err: { code?: string; message?: string }) =>
+        err.code === "INVALID_ARGS" &&
+        (err.message ?? "").includes(LEGACY_SOUL_HEADER_FORMAT) &&
+        (err.message ?? "").includes("跳过原因"),
+    );
+    // 未创建空 v1，旧 md 保留
+    assert.ok(!fs.existsSync(path.join(dir, "soul", SOUL_ACTIVE_FILENAME)));
+    assert.ok(!fs.existsSync(path.join(dir, "soul", SOUL_HISTORY_FILENAME)));
+    assert.ok(fs.existsSync(path.join(dir, "soul", "bad1.md")));
+    assert.ok(fs.existsSync(path.join(dir, "soul", "bad2.md")));
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("migrate dry-run 全部无法解析 → 同样抛错且不落盘", async () => {
+  const { root, dir } = setup();
+  try {
+    writeDirFile(dir, "soul/bad.md", "坏头\n");
+    await assert.rejects(
+      () => migrateLegacySoul(dir, { dryRun: true }),
+      (err: { code?: string; message?: string }) =>
+        err.code === "INVALID_ARGS" && (err.message ?? "").includes(LEGACY_SOUL_HEADER_FORMAT),
+    );
+    assert.ok(!fs.existsSync(path.join(dir, "soul", SOUL_ACTIVE_FILENAME)));
+    assert.ok(!fs.existsSync(path.join(dir, "soul", SOUL_HISTORY_FILENAME)));
   } finally {
     rmrf(root);
   }

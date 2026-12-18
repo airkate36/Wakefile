@@ -12,6 +12,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { AgentIdentityError } from "../src/errors.js";
 import {
   exportIdentity,
@@ -21,6 +23,7 @@ import {
 } from "../src/export.js";
 
 const UID = "0195d0e0-7a5a-7a40-9f42-3e9b0a3c8d11";
+const CLI = fileURLToPath(new URL("../src/cli.js", import.meta.url));
 
 function makeHome(): string {
   const home = mkdtempSync(join(tmpdir(), "ai-export-"));
@@ -231,4 +234,50 @@ test("导出包含 versioned soul（active.json/history.jsonl）与 legacy soul/
   assert.ok(paths.includes("soul/history.jsonl"));
   assert.ok(paths.includes("soul/legacy-old.md"));
   assert.ok(!paths.some((p) => p.endsWith(".lock") || p.endsWith(".tmp")));
+});
+
+test("providers.json 不是合法 JSON → 导出失败且不留半成品", (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = buildIdentity(home, "nova");
+  writeFileSync(join(dir, "providers.json"), "{ not valid json\n");
+  const out = join(home, "out");
+  mkdirSync(out, { recursive: true });
+
+  assert.throws(
+    () => exportIdentity("nova", { outDir: out, env: { AGENT_IDENTITY_HOME: home } }),
+    (err: unknown) => err instanceof AgentIdentityError && err.code === "SCHEMA_INVALID"
+  );
+  assert.ok(!existsSync(join(out, "nova-identity")), "坏 providers.json 不得产生导出包");
+});
+
+test("providers 非对象 → 导出失败", (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = buildIdentity(home, "nova");
+  writeFileSync(
+    join(dir, "providers.json"),
+    JSON.stringify({ schema: 1, providers: ["not", "an", "object"] }) + "\n"
+  );
+
+  assert.throws(
+    () => exportIdentity("nova", { env: { AGENT_IDENTITY_HOME: home } }),
+    (err: unknown) => err instanceof AgentIdentityError && err.code === "SCHEMA_INVALID"
+  );
+});
+
+test("CLI export: 坏 providers.json 退出非 0 且不产生导出包", (t) => {
+  const home = makeHome();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  buildIdentity(home, "nova");
+  writeFileSync(join(home, "identities", "nova", "providers.json"), "{ broken\n");
+
+  const res = spawnSync(
+    process.execPath,
+    [CLI, "export", "nova", "--out", join(home, "out")],
+    { encoding: "utf8", env: { ...process.env, AGENT_IDENTITY_HOME: home } }
+  );
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /SCHEMA_INVALID/);
+  assert.ok(!existsSync(join(home, "out", "nova-identity")));
 });

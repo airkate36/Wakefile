@@ -1,3 +1,4 @@
+import path from "node:path";
 import { resolvePaths } from "../config.js";
 import { AgentIdentityError } from "../errors.js";
 import { loadIdentity, resolveIdentityDir } from "../identity.js";
@@ -6,6 +7,7 @@ import { loadHandoff } from "../handoff.js";
 import { loadWakeConfig } from "../wake.js";
 import { definitionCodePoints, effectiveDefinition } from "../definition.js";
 import { parseArgs } from "../util/args.js";
+import { pathExists } from "../util/fs.js";
 
 export async function run(argv: string[]): Promise<number | void> {
   const { positionals } = parseArgs(argv, []);
@@ -36,9 +38,21 @@ export async function run(argv: string[]): Promise<number | void> {
       `persona (default persona/*.md): ${persona.sources.length === 0 ? "(none)" : persona.sources.join(", ")}`
     );
   }
-  console.log(`handoff: ${handoff.source ?? cfg.handoff ?? "handoff.md"}${handoff.source ? "" : " (missing)"}`);
+  const handoffRel = cfg.handoff ?? "handoff.md";
+  const handoffAbs = path.resolve(identityDir, handoffRel);
+  const handoffMark =
+    handoff.source !== null
+      ? ""
+      : pathExists(handoffAbs)
+        ? " (empty)"
+        : " (missing)";
+  console.log(`handoff: ${handoff.source ?? handoffRel}${handoffMark}`);
   console.log(`wake: ${cfg.wake ?? "wake.json"}${wake ? "" : " (missing)"}`);
-  console.log(`providers: ${cfg.providers ?? "providers.json"}`);
+  const providersRel = cfg.providers ?? "providers.json";
+  const providersAbs = path.resolve(identityDir, providersRel);
+  console.log(
+    `providers: ${providersRel}${pathExists(providersAbs) ? "" : " (missing)"}`
+  );
   const definitionChars = definitionCodePoints(effectiveDefinition(cfg.definition));
   console.log(`definition: ${definitionChars === 0 ? "(none)" : `${definitionChars} chars`}`);
   if (cfg.created_at) console.log(`created_at: ${cfg.created_at}`);
