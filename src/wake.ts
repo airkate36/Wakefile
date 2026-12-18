@@ -615,8 +615,12 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
       soul = loadSoulState(dir);
     } catch (err) {
       if (settings.onError === "error" || opts.strict) throw err;
+      const code =
+        typeof (err as { code?: unknown }).code === "string"
+          ? (err as { code: string }).code
+          : "";
       warnings.push(
-        `SOUL_UNAVAILABLE: ${err instanceof Error ? err.message : String(err)}`
+        `SOUL_UNAVAILABLE: ${code ? `${code}: ` : ""}${err instanceof Error ? err.message : String(err)}`
       );
     }
   }

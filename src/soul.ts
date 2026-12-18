@@ -171,10 +171,6 @@ function soulVersionConflict(expected: number, actual: number): AgentIdentityErr
   );
 }
 
-function soulAlreadyInitialized(message: string): AgentIdentityError {
-  return new AgentIdentityError("SOUL_ALREADY_INITIALIZED", message);
-}
-
 function isIsoTimestamp(v: unknown): v is string {
   return typeof v === "string" && !Number.isNaN(Date.parse(v));
 }
@@ -732,10 +728,12 @@ export async function revertSoulVersion(
  *   <!-- candidate <id> | accepted at <ISO> | evidence: N quotes (transcript) -->
  *   <text>
  *
- * `migrateLegacySoul` turns them into version 1 of the versioned store. The
- * header is parsed strictly: a file whose header does not match, whose
- * timestamp is not ISO, or whose body is blank is skipped with a warning —
- * never guessed. Legacy `.md` files are left in place.
+ * `migrateLegacySoul` turns them into version 1 of the versioned store, or —
+ * when the versioned store already exists — appends only entries whose id and
+ * candidate id are both new as the next version. The header is parsed
+ * strictly: a file whose header does not match, whose timestamp is not ISO, or
+ * whose body is blank is skipped with a warning — never guessed. Legacy `.md`
+ * files are left in place.
  */
 
 const LEGACY_SOUL_HEADER_RE =
@@ -849,7 +847,14 @@ export async function migrateLegacySoul(
   const skipped = warnings.length;
 
   if (dryRun) {
-    return { entries, warnings, skipped, state: null, dryRun: true };
+    return {
+      entries,
+      warnings,
+      skipped,
+      state: null,
+      dryRun: true,
+      unchanged: initialState !== null && entries.length === 0,
+    };
   }
 
   const at = opts.at ?? new Date().toISOString();

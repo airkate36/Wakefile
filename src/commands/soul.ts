@@ -2,7 +2,8 @@
  * `wakefile soul` — CLI over the versioned soul store (src/soul.ts).
  *
  * read-only `show` / `history`, plus `revert` and `migrate` (the write points).
- * `migrate` turns legacy `soul/*.md` evidence into version 1 of the store.
+ * `migrate` turns legacy `soul/*.md` evidence into version 1 of the store, or
+ * appends only the missing legacy entries as the next version when one exists.
  */
 import { resolvePaths } from "../config.js";
 import { AgentIdentityError } from "../errors.js";
@@ -26,7 +27,7 @@ Notes:
   soul is the versioned, user-accepted behavioural principle store under identityDir/soul/ (active.json + history.jsonl).
   version 0 means "empty"; revert 0 clears the soul. history is append-only and never rewritten.
   --expect-version is mandatory for revert: pass the current version; a conflict fails with SOUL_VERSION_CONFLICT and writes nothing.
-  migrate turns legacy soul/*.md files into version 1 (active.json + history.jsonl); legacy .md files are left in place.
+  migrate turns legacy soul/*.md files into versioned soul (active.json + history.jsonl): version 1 when empty, otherwise appends only missing entries as the next version. Legacy .md files are left in place.
   show/history are read-only; revert and migrate are the write points.`;
 
 function assertKnownOptions(

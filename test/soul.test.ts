@@ -388,6 +388,9 @@ test("migrate 之后再 migrate → 幂等 no-op，不写新版本", async () =>
     assert.equal(again.state?.version, 1);
     assert.equal(fs.readFileSync(path.join(dir, "soul", SOUL_ACTIVE_FILENAME), "utf8"), before);
     assert.equal(readSoulHistory(dir).length, 1);
+    const dryAgain = await migrateLegacySoul(dir, { dryRun: true });
+    assert.equal(dryAgain.unchanged, true);
+    assert.deepEqual(dryAgain.entries, []);
   } finally {
     rmrf(root);
   }
@@ -437,6 +440,30 @@ test("migrate 无 legacy md 文件 → INVALID_ARGS", async () => {
       migrateLegacySoul(dir),
       (err: { code?: string }) => err.code === "INVALID_ARGS",
     );
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("migrate 已有版本但 soul 文件损坏时抛错且零写，dry-run 同样抛错", async () => {
+  const { root, dir } = setup();
+  try {
+    writeDirFile(dir, "soul/a.md", legacyMd("a", T1, "原则A"));
+    await migrateLegacySoul(dir, { at: T2 });
+    writeDirFile(dir, "soul/b.md", legacyMd("b", T3, "原则B"));
+    writeDirFile(dir, "soul/active.json", "{ not json");
+    const activeBefore = readActiveRaw(dir);
+    const historyBefore = readHistoryRaw(dir);
+    await assert.rejects(
+      () => migrateLegacySoul(dir, { at: T4 }),
+      (err: { code?: string }) => err.code === "SOUL_STATE_INVALID"
+    );
+    await assert.rejects(
+      () => migrateLegacySoul(dir, { dryRun: true }),
+      (err: { code?: string }) => err.code === "SOUL_STATE_INVALID"
+    );
+    assert.equal(readActiveRaw(dir), activeBefore);
+    assert.equal(readHistoryRaw(dir), historyBefore);
   } finally {
     rmrf(root);
   }

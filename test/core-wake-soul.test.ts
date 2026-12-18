@@ -57,6 +57,7 @@ async function wake(
     stateDir,
     sessionId: opts.sessionId as string | undefined,
     recallFn: opts.recallFn as never,
+    strict: opts.strict as boolean | undefined,
   });
 }
 
@@ -232,6 +233,10 @@ test("corrupt soul (bad JSON) degrades locally; on_error=error still throws SOUL
   assert.ok(degraded.sections.some((s) => s.kind === "persona"));
   await assert.rejects(
     () => wake(dir, root, { wakeConfig: wakeCfg({ defaults: { on_error: "error" } }) }),
+    (err: { code?: string }) => err.code === "SOUL_STATE_INVALID"
+  );
+  await assert.rejects(
+    () => wake(dir, root, { strict: true }),
     (err: { code?: string }) => err.code === "SOUL_STATE_INVALID"
   );
   rmrf(root);

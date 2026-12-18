@@ -6,7 +6,7 @@
 
 **迁移与降级补强。** `wakefile soul migrate` 不再拒绝已有 active/history 的身份：按 id/candidate_id 只追加缺失 legacy 条目为新版本，无缺项为幂等 no-op。wake 读取坏 soul 时默认降级为跳过灵魂节并给 `SOUL_UNAVAILABLE` 警告；`onError: error` 或 `--strict` 仍报原错误。
 
-测试 669 = 665 通过 / 4 跳过 / 0 失败。
+测试 670 = 666 通过 / 4 跳过 / 0 失败（新增 strict 坏 soul 与损坏态已有版本 migrate 回归）。
 
 ## v1.4.0（2026-12-18）
 
