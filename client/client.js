@@ -3996,16 +3996,18 @@
           function runDistillForPickedSession() {
             if (!runPicker.selected) return
             patchUi({ busy: 'runDistill', error: null, notice: '' })
-            rpcCall(rpc, 'runDistillNow', { sessionId: runPicker.selected })
+            var runPayload = { sessionId: runPicker.selected }
+            if (activeId) runPayload.identityId = activeId
+            rpcCall(rpc, 'runDistillNow', runPayload)
               .then(function (res) {
                 if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '整理失败' }
                 var v = res.value || {}
                 if (v.ok) {
-                  patchUi({ busy: null, notice: '整理已运行：' + (v.candidates || 0) + ' 条候选' })
+                  patchUi({ busy: null, notice: '整理已运行，候选在下方待审列表' })
                 } else {
                   patchUi({ busy: null, notice: '没有整理：「' + (v.reason || 'unknown') + '」' })
                 }
-                return refreshGlobalSnapshot(rpc)
+                return refreshGlobalSnapshot(rpc).then(function () { return refreshReview() })
               })
               .catch(function (e) {
                 patchUi({ busy: null, error: e || { code: 'STATE_IO_ERROR', message: '整理失败' } })
@@ -4099,9 +4101,11 @@
             })
           }
 
-          function createIdentity(name, definition) {
+          function createIdentity(name, definition, slug) {
             return runAction('createIdentity', function () {
-              return rpcCall(rpc, 'createIdentity', { name: name, definition: definition || undefined }).then(function (res) {
+              var payload = { name: name, definition: definition || undefined }
+              if (slug) payload.slug = slug
+              return rpcCall(rpc, 'createIdentity', payload).then(function (res) {
                 if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '新建身份失败' }
                 var createdId = res.value && res.value.createdIdentityId
                 var nextSnap = res.value && res.value.snapshot ? res.value.snapshot : null
@@ -4584,7 +4588,7 @@
             } else if (runPicker.error) {
               runPickerEl = h('div', { className: 'ai-idp-error' }, String((runPicker.error && runPicker.error.message) || '会话列表读取失败'))
             } else if (runPicker.sessions.length === 0) {
-              runPickerEl = h('div', { className: 'ai-idp-empty' }, '没有可选择的会话')
+              runPickerEl = h('div', { className: 'ai-idp-empty' }, '没有运行中的可整理会话；请先在侧栏打开一条对话。')
             } else {
               var sessionOpts = runPicker.sessions.map(function (s) {
                 return h('option', { key: s.sessionId, value: s.sessionId }, (s.title || s.sessionId) + (s.archived ? '（已归档）' : ''))
@@ -4807,6 +4811,7 @@
                 { className: 'ai-idp-form', style: { borderTop: '1px solid rgba(157,181,205,.12)', marginTop: '8px', paddingTop: '10px' } },
                 h('label', { className: 'ai-idp-field-label' }, '新建身份'),
                 h('input', { className: 'ai-idp-input', placeholder: '名称（如「远」）' }),
+                h('input', { className: 'ai-idp-input', placeholder: '身份 ID（英文 slug，可选；纯中文名称必须填写）', style: { marginTop: '8px' } }),
                 h('textarea', { className: 'ai-idp-textarea', placeholder: '可选：初始定义', style: { marginTop: '8px' } }),
                 h(
                   'div',
@@ -4821,10 +4826,11 @@
                       if (!box) return
                       var inputs = box.querySelectorAll('input')
                       var name = inputs && inputs[0] ? inputs[0].value : ''
+                      var slug = inputs && inputs[1] ? inputs[1].value.trim() : ''
                       var tas = box.querySelectorAll('textarea')
                       var def = tas && tas[0] ? tas[0].value : ''
                       if (!name || !name.trim()) { patchUi({ error: { code: 'INVALID_ARGS', message: '名称不能为空' } }); return }
-                      createIdentity(name.trim(), def)
+                      createIdentity(name.trim(), def, slug)
                     },
                   }, '创建')
                 )

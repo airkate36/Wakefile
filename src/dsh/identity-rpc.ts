@@ -2562,10 +2562,30 @@ export class IdentityRpcService {
     payload: Record<string, unknown>,
     signal: AbortSignal
   ): Promise<RpcResult<ClientDistillRunResult>> {
-    assertOnlyKeys(payload, ["sessionId"], "runDistillNow payload");
+    assertOnlyKeys(payload, ["sessionId", "identityId"], "runDistillNow payload");
     const sessionId = requireSessionId(payload);
+    const expectedIdentity =
+      payload["identityId"] === undefined || payload["identityId"] === null || payload["identityId"] === ""
+        ? null
+        : requireSlug(payload["identityId"], "identityId");
     if (signal?.aborted) {
       throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    let liveAgent: unknown;
+    try {
+      liveAgent = this.getAgent(sessionId);
+    } catch {
+      liveAgent = undefined;
+    }
+    if (!liveAgent) {
+      return this.ok({ ok: false, reason: "该会话当前未在运行，不能整理；请先在侧栏打开它。" });
+    }
+    if (expectedIdentity !== null) {
+      const state = await this.buildState(sessionId, signal);
+      const actualIdentity = state.selection.identityId ?? state.workspace.identityId ?? null;
+      if (actualIdentity !== expectedIdentity) {
+        return this.ok({ ok: false, reason: "当前会话绑定的身份与页面作用身份不一致，已取消整理。" });
+      }
     }
     return this.ok(await this.requireDistillController().runNow(sessionId));
   }
@@ -2584,7 +2604,15 @@ export class IdentityRpcService {
     }
     if (!this.hostSessions) return this.ok({ sessions: [], warnings: ["会话列表不可用"] });
     const value = await this.hostSessions.listUserSessions(signal);
-    return this.ok({ sessions: value.sessions.slice(0, 40), warnings: value.warnings });
+    const runnable = value.sessions.filter((s) => {
+      if (s.archived) return false;
+      try {
+        return !!this.getAgent(s.sessionId);
+      } catch {
+        return false;
+      }
+    });
+    return this.ok({ sessions: runnable.slice(0, 40), warnings: value.warnings });
   }
 
   // -------------------------------------------------------------------------
