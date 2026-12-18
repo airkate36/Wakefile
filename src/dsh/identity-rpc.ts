@@ -2523,8 +2523,7 @@ export class IdentityRpcService {
   /**
    * v1.2.2: persist the auto switch + allowed kinds. `mode` is "off"/"idle";
    * `kinds` is a non-empty, deduped subset of memory/definition/soul. The
-   * client only ever sends memory/definition (soul stays reserved); the store
-   * still accepts soul so explicit configs remain expressible.
+   * v1.4.0 client may send soul (default off; explicit opt-in in settings).
    */
   private async handleSetDistillSettings(
     payload: Record<string, unknown>,
