@@ -51,7 +51,7 @@ import {
   type SettingsOverrides,
   type WakeInclude,
 } from "../settings-schema.js";
-import { BILI_PROTECTED_PATTERNS } from "./bili-adapter.js";
+import { BILI_PROTECTED_PATTERNS, readBiliStatus } from "./bili-adapter.js";
 
 // ---------------------------------------------------------------------------
 // Shapes
@@ -117,6 +117,8 @@ export interface SettingsSnapshot {
     /** Effective adapter switch: env off always wins, else the override (default on). */
     adapterEnabled: boolean;
     protectedPatterns: string[];
+    /** Actual local bili config summary (read-only; never exposes other bili settings). */
+    actual: ReturnType<typeof readBiliStatus>;
   };
   /** Effective auto-distill config (override over host config). */
   distill: {
@@ -465,6 +467,7 @@ export function buildSettingsSnapshot(options: BuildSettingsSnapshotOptions): Se
       envOff,
       adapterEnabled,
       protectedPatterns: [...BILI_PROTECTED_PATTERNS],
+      actual: readBiliStatus({ env }),
     },
     distill: {
       config: distillConfig,

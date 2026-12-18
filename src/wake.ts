@@ -9,7 +9,7 @@ import type {
   WakeSection,
   WakeSectionKind,
 } from "./types.js";
-import { pathExists, readTextFile } from "./util/fs.js";
+import { pathExists, readTextFile, writeTextFileAtomic } from "./util/fs.js";
 import { assertNoSymlinkEscape, resolveWithin } from "./util/paths.js";
 import {
   codePointLength,
@@ -282,6 +282,60 @@ export function loadWakeConfig(
   assertNoSymlinkEscape(dir, abs);
   if (!pathExists(abs)) return null;
   return parseWakeJson(readTextFile(abs));
+}
+
+/** Persist the global wake settings edited from Settings → 记忆 → Wake 注入. */
+export function saveWakeSettings(
+  identityDir: string,
+  cfg: IdentityConfig,
+  settings: {
+    include: WakeInclude[];
+    maxChars: number;
+    onError: "degrade" | "error";
+  }
+): WakeConfig {
+  if (!Number.isInteger(settings.maxChars) || settings.maxChars <= 0) {
+    throw new AgentIdentityError(
+      "SCHEMA_INVALID",
+      "maxChars must be a positive integer."
+    );
+  }
+  if (settings.onError !== "degrade" && settings.onError !== "error") {
+    throw new AgentIdentityError(
+      "SCHEMA_INVALID",
+      "onError must be 'degrade' or 'error'."
+    );
+  }
+  const allowed: WakeInclude[] = ["persona", "definition", "handoff", "provider"];
+  const include = [...new Set(settings.include)];
+  for (const item of include) {
+    if (!allowed.includes(item)) {
+      throw new AgentIdentityError("SCHEMA_INVALID", `Unknown wake include: ${String(item)}`);
+    }
+  }
+  const dir = path.resolve(identityDir);
+  const rel = cfg.wake ?? "wake.json";
+  const abs = resolveWithin(dir, rel);
+  assertNoSymlinkEscape(dir, abs);
+  let current = loadWakeConfig(identityDir, cfg);
+  const next: WakeConfig = current
+    ? (JSON.parse(JSON.stringify(current)) as WakeConfig)
+    : { schema: 1 };
+  next.defaults = {
+    ...(next.defaults ?? {}),
+    max_chars: settings.maxChars,
+    on_error: settings.onError,
+  };
+  next.events = { ...(next.events ?? {}) };
+  next.events[SESSION_START_EVENT] = {
+    ...(next.events[SESSION_START_EVENT] ?? {}),
+    include,
+    max_chars: settings.maxChars,
+  };
+  validateWakeConfig(next);
+  resolveWakeSettings(next);
+  writeTextFileAtomic(abs, `${JSON.stringify(next, null, 2)}\n`);
+  return next;
 }
 
 function seedQuery(cfg: IdentityConfig, handoffText: string): string | null {

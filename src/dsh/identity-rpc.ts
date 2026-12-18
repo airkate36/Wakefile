@@ -70,13 +70,13 @@ import {
   DEFAULT_PERSONA_PACK_SLUG,
   type PersonaPack,
 } from "../persona-pack.js";
-import { loadWakeConfig, resolveWakeSettings } from "../wake.js";
+import { loadWakeConfig, resolveWakeSettings, saveWakeSettings } from "../wake.js";
 import type { IdentityConfig } from "../types.js";
 import { DISTILL_KINDS } from "./distill.js";
 import { uuidv7 } from "../util/uuid.js";
 import type { PersonaSwitch } from "../session.js";
 import type { AgentIdentityPluginConfig } from "./index.js";
-import { HostArchiveError, type HostSessionsAdapter, type HostSessionSnapshot } from "./host-sessions.js";
+import { HostArchiveError, type HostSessionsAdapter, type HostSessionSnapshot, type HostUserSession } from "./host-sessions.js";
 import {
   deleteIdentity as hostDeleteIdentity,
   previewIdentityDelete,
@@ -142,12 +142,14 @@ export const RPC_ENDPOINTS = [
   "getDistillSettings",
   "setDistillSettings",
   "runDistillNow",
+  "listDistillSessions",
   "settingsSnapshot",
   "copyPersonaPack",
   "setGlobalSettings",
   "setDefaultProvider",
   "setProviderTrust",
   "setAnchorMemory",
+  "setWakeSettings",
 ] as const;
 export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number];
 
@@ -1050,13 +1052,15 @@ export class IdentityRpcService {
       if (endpoint === "decideCandidate") return await this.handleDecideCandidate(payload, signal);
       if (endpoint === "getDistillSettings") return await this.handleGetDistillSettings(payload, signal);
       if (endpoint === "setDistillSettings") return await this.handleSetDistillSettings(payload, signal);
-      if (endpoint === "runDistillNow") return await this.handleRunDistillNow(payload, signal);
+    if (endpoint === "runDistillNow") return await this.handleRunDistillNow(payload, signal);
+    if (endpoint === "listDistillSessions") return await this.handleListDistillSessions(payload, signal);
       if (endpoint === "settingsSnapshot") return await this.handleSettingsSnapshot(payload, signal);
       if (endpoint === "copyPersonaPack") return await this.handleCopyPersonaPack(payload, signal);
       if (endpoint === "setGlobalSettings") return await this.handleSetGlobalSettings(payload, signal);
       if (endpoint === "setDefaultProvider") return await this.handleSetDefaultProvider(payload, signal);
       if (endpoint === "setProviderTrust") return await this.handleSetProviderTrust(payload, signal);
       if (endpoint === "setAnchorMemory") return await this.handleSetAnchorMemory(payload, signal);
+      if (endpoint === "setWakeSettings") return await this.handleSetWakeSettings(payload, signal);
       return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
@@ -2548,6 +2552,23 @@ export class IdentityRpcService {
     return this.ok(await this.requireDistillController().runNow(sessionId));
   }
 
+  /**
+   * v1.3.0: user-facing conversations for the global 「现在整理」 picker.
+   * No session is required; subagent sessions are excluded by the adapter.
+   */
+  private async handleListDistillSessions(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<{ sessions: HostUserSession[]; warnings: string[] }>> {
+    assertOnlyKeys(payload, [], "listDistillSessions payload");
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    if (!this.hostSessions) return this.ok({ sessions: [], warnings: ["会话列表不可用"] });
+    const value = await this.hostSessions.listUserSessions(signal);
+    return this.ok({ sessions: value.sessions.slice(0, 40), warnings: value.warnings });
+  }
+
   // -------------------------------------------------------------------------
   // v1.3.0: global settings page (no session)
   // -------------------------------------------------------------------------
@@ -2781,6 +2802,42 @@ export class IdentityRpcService {
     const identityDir = path.join(identitiesDir, identityId);
     loadChoiceIdentity(identityDir, identityId);
     setAnchorMemory(identityDir, anchorMemory);
+    return this.ok(this.buildSnapshot());
+  }
+
+  /**
+   * v1.3.0: save global wake.document settings (include / max_chars / on_error)
+   * into one identity's wake.json. Returns the rebuilt snapshot.
+   */
+  private async handleSetWakeSettings(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<SettingsSnapshot>> {
+    assertOnlyKeys(payload, ["identityId", "include", "maxChars", "onError"], "setWakeSettings payload");
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    const include = payload["include"];
+    if (!Array.isArray(include) || include.some((x) => typeof x !== "string")) {
+      throw invalidArgs("include must be an array of wake field names.");
+    }
+    const maxChars = payload["maxChars"];
+    if (typeof maxChars !== "number" || !Number.isInteger(maxChars) || maxChars <= 0) {
+      throw invalidArgs("maxChars must be a positive integer.");
+    }
+    const onError = payload["onError"];
+    if (onError !== "degrade" && onError !== "error") {
+      throw invalidArgs('onError must be "degrade" or "error".');
+    }
+    if (signal?.aborted) {
+      throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    }
+    const { identitiesDir } = this.dirs();
+    const identityDir = path.join(identitiesDir, identityId);
+    const cfg = loadChoiceIdentity(identityDir, identityId);
+    saveWakeSettings(identityDir, cfg, {
+      include: include as ("persona" | "definition" | "handoff" | "provider")[],
+      maxChars,
+      onError,
+    });
     return this.ok(this.buildSnapshot());
   }
 }

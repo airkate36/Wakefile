@@ -56,6 +56,19 @@ export interface HostSessionGist {
   trunks: HostSessionTrunk[];
 }
 
+/** A user-facing DSH conversation that can be chosen for a manual distill run. */
+export interface HostUserSession {
+  sessionId: string;
+  title: string;
+  lastActive: string | null;
+  archived: boolean;
+}
+
+export interface HostUserSessionList {
+  sessions: HostUserSession[];
+  warnings: string[];
+}
+
 const MAX_GIST_CHARS = 100;
 const MAX_TRUNK_CHARS = 220;
 const MAX_TRUNKS = 4;
@@ -345,6 +358,43 @@ export class HostSessionsAdapter {
   canArchive(): boolean {
     const wc = this.services().workspaceController;
     return !!wc && typeof wc.archiveSession === "function" && typeof wc.unarchiveSession === "function";
+  }
+
+  /**
+   * v1.3.0: user-facing conversations for the global 「现在整理」 picker.
+   * Subagent sessions are excluded. Never throws: missing services degrade to
+   * an empty list with an explicit warning.
+   */
+  async listUserSessions(signal?: AbortSignal): Promise<HostUserSessionList> {
+    const { sessionQuery } = this.services();
+    if (!sessionQuery || typeof sessionQuery.listSessions !== "function") {
+      return { sessions: [], warnings: ["sessionQuery unavailable"] };
+    }
+    let rows: unknown;
+    try {
+      rows = await withTimeout((s) => sessionQuery.listSessions!(s), this.timeoutMs, signal);
+    } catch {
+      return { sessions: [], warnings: ["sessionQuery.listSessions failed"] };
+    }
+    if (!Array.isArray(rows)) return { sessions: [], warnings: ["session list unavailable"] };
+    const ids: string[] = [];
+    for (const row of rows) {
+      if (!isRecord(row)) continue;
+      const header = row["header"];
+      if (!isRecord(header) || typeof header["id"] !== "string") continue;
+      if (header["origin"] === "subagent") continue;
+      if (!ids.includes(header["id"])) ids.push(header["id"]);
+    }
+    if (ids.length === 0) return { sessions: [], warnings: [] };
+    const snap = await this.snapshot(ids, signal, undefined, false);
+    const sessions = ids.map((sessionId) => ({
+      sessionId,
+      title: snap.titles.get(sessionId) || sessionId,
+      lastActive: snap.lastActive.get(sessionId) ?? null,
+      archived: snap.archived ? snap.archived.has(sessionId) : false,
+    }));
+    sessions.sort((a, b) => (b.lastActive || "").localeCompare(a.lastActive || ""));
+    return { sessions, warnings: snap.warnings };
   }
 
   /**

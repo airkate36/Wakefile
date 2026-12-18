@@ -30,6 +30,19 @@ export interface BiliProtectionResult {
   port?: number;
 }
 
+/** Read-only view of the local bili config used by Settings. No secrets are exposed. */
+export interface BiliStatus {
+  configPath: string;
+  configExists: boolean;
+  valid: boolean;
+  error?: string;
+  protectedPatterns: string[];
+  hasWakefilePattern: boolean;
+  hasLegacyPattern: boolean;
+  port: number;
+  portFromFile: boolean;
+}
+
 function defaultConfigPath(home: string): string {
   return path.join(home, ".config", "billion-context", "billion-context.json");
 }
@@ -46,6 +59,47 @@ function readPort(portFile: string): number | undefined {
     return Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
   } catch {
     return undefined;
+  }
+}
+
+export function readBiliStatus(options: BiliProtectionOptions = {}): BiliStatus {
+  const home = options.env?.HOME || options.env?.USERPROFILE || os.homedir();
+  const configPath = options.configPath ?? defaultConfigPath(home);
+  const portFile = options.portFile ?? defaultPortFile(home);
+  const filePort = readPort(portFile);
+  const base: BiliStatus = {
+    configPath,
+    configExists: false,
+    valid: false,
+    protectedPatterns: [],
+    hasWakefilePattern: false,
+    hasLegacyPattern: false,
+    port: filePort ?? DEFAULT_BILI_PORT,
+    portFromFile: filePort !== undefined,
+  };
+  try {
+    if (!fs.existsSync(configPath)) return base;
+    base.configExists = true;
+    const config = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+      compress?: { protectedUserPatterns?: unknown };
+    };
+    if (!config || typeof config !== "object" || Array.isArray(config)) {
+      return { ...base, error: "配置根节点不是对象" };
+    }
+    const raw = config.compress?.protectedUserPatterns;
+    if (raw !== undefined && !Array.isArray(raw)) {
+      return { ...base, error: "compress.protectedUserPatterns 不是数组" };
+    }
+    const patterns = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+    return {
+      ...base,
+      valid: true,
+      protectedPatterns: patterns,
+      hasWakefilePattern: patterns.includes("<!-- wakefile:"),
+      hasLegacyPattern: patterns.includes("<!-- agent-identity:"),
+    };
+  } catch (error) {
+    return { ...base, error: `bili 配置读取失败：${(error as Error).message}` };
   }
 }
 

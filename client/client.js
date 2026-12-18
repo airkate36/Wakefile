@@ -3881,6 +3881,11 @@
           var ui = uiState[0]
           var setUi = uiState[1]
           var mountedRef = useRef(true)
+          var runPickerState = useState(function () {
+            return { open: false, loading: false, error: null, sessions: [], selected: '' }
+          })
+          var runPicker = runPickerState[0]
+          var setRunPicker = runPickerState[1]
 
           useEffect(function () {
             mountedRef.current = true
@@ -3915,6 +3920,38 @@
           function setTab(id) {
             gsWrite(GLOBAL_TAB_KEY, id)
             patchUi({ tab: id, notice: '', error: null, form: null })
+          }
+
+          function openRunPicker() {
+            setRunPicker({ open: true, loading: true, error: null, sessions: [], selected: '' })
+            rpcCall(rpc, 'listDistillSessions')
+              .then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '会话列表读取失败' }
+                var rows = (res.value && res.value.sessions) || []
+                setRunPicker({ open: true, loading: false, error: null, sessions: rows, selected: rows.length ? rows[0].sessionId : '' })
+              })
+              .catch(function (e) {
+                setRunPicker({ open: true, loading: false, error: e || { message: '会话列表读取失败' }, sessions: [], selected: '' })
+              })
+          }
+
+          function runDistillForPickedSession() {
+            if (!runPicker.selected) return
+            patchUi({ busy: 'runDistill', error: null, notice: '' })
+            rpcCall(rpc, 'runDistillNow', { sessionId: runPicker.selected })
+              .then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '整理失败' }
+                var v = res.value || {}
+                if (v.ok) {
+                  patchUi({ busy: null, notice: '整理已运行：' + (v.candidates || 0) + ' 条候选' })
+                } else {
+                  patchUi({ busy: null, notice: '没有整理：「' + (v.reason || 'unknown') + '」' })
+                }
+                return refreshGlobalSnapshot(rpc)
+              })
+              .catch(function (e) {
+                patchUi({ busy: null, error: e || { code: 'STATE_IO_ERROR', message: '整理失败' } })
+              })
           }
 
           function chooseIdentity(id) {
@@ -4031,6 +4068,18 @@
                 if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '更新锚点记忆失败' }
                 if (res.value) globalSet('ready', res.value, null)
                 patchUi({ notice: anchorMemory === 'chain' ? '已开启锚点链记忆' : '已关闭锚点记忆' })
+              })
+            })
+          }
+
+          function setWakeSettingsAction(identityId, include, maxChars, onError) {
+            return runAction('setWakeSettings', function () {
+              return rpcCall(rpc, 'setWakeSettings', {
+                identityId: identityId, include: include, maxChars: maxChars, onError: onError,
+              }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '保存 Wake 注入设置失败' }
+                if (res.value) globalSet('ready', res.value, null)
+                patchUi({ notice: '已保存 Wake 注入设置', form: null })
               })
             })
           }
@@ -4214,7 +4263,9 @@
                 h('div', { className: 'ai-idp-body' },
                   h('div', { className: 'ai-idp-item-title' }, '注入字段'),
                   h('div', { className: 'ai-idp-desc' }, includeLabels),
-                  h('div', { className: 'ai-idp-desc' }, 'maxChars ' + wake.maxChars + ' · onError ' + wake.onError))),
+                  h('div', { className: 'ai-idp-desc' }, 'maxChars ' + wake.maxChars + ' · onError ' + wake.onError)),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'wake', identityId: activeId } }) } }, '编辑'))),
               h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), 'provider 密钥与 MCP 命令参数不在本页暴露。')
             )
           }
@@ -4298,6 +4349,28 @@
                       h('div', { className: 'ai-idp-desc' }, a.reason || '')))
                 })
               : [h('div', { key: 'empty', className: 'ai-idp-empty' }, '暂无整理记录')]
+            var runPickerEl = null
+            if (!runPicker.open) {
+              runPickerEl = h('div', { className: 'ai-idp-actions' },
+                h('button', { type: 'button', className: 'ai-idp-btn-primary', disabled: ui.busy !== null, onClick: openRunPicker }, '选择会话开始整理'))
+            } else if (runPicker.loading) {
+              runPickerEl = h('div', { className: 'ai-idp-empty' }, '正在读取会话…')
+            } else if (runPicker.error) {
+              runPickerEl = h('div', { className: 'ai-idp-error' }, String((runPicker.error && runPicker.error.message) || '会话列表读取失败'))
+            } else if (runPicker.sessions.length === 0) {
+              runPickerEl = h('div', { className: 'ai-idp-empty' }, '没有可选择的会话')
+            } else {
+              var sessionOpts = runPicker.sessions.map(function (s) {
+                return h('option', { key: s.sessionId, value: s.sessionId }, (s.title || s.sessionId) + (s.archived ? '（已归档）' : ''))
+              })
+              runPickerEl = h('div', null,
+                h('div', { className: 'ai-idp-field' },
+                  h('label', { className: 'ai-idp-field-label' }, '选择会话', h('span', {}, '只整理选中的这一条对话')),
+                  h('select', { className: 'ai-idp-input', value: runPicker.selected, onChange: function (ev) { setRunPicker(Object.assign({}, runPicker, { selected: ev.target.value })) } }, sessionOpts)),
+                h('div', { className: 'ai-idp-actions' },
+                  h('button', { type: 'button', className: 'ai-idp-btn-primary', disabled: runPicker.loading || !runPicker.selected || ui.busy !== null, onClick: runDistillForPickedSession }, '现在整理'))
+              )
+            }
             return h(
               'div',
               null,
@@ -4309,9 +4382,11 @@
                 h('button', { type: 'button', className: 'ai-idp-btn-primary', disabled: ui.busy !== null, onClick: function () { saveDistill() } }, '保存整理设置')
               ),
               h('div', { className: 'ai-idp-sep' }),
+              h('div', { className: 'ai-idp-group' }, '手动整理'),
+              runPickerEl,
               h('div', { className: 'ai-idp-group' }, '最近整理记录'),
               auditRows,
-              h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), '手动「现在整理」针对某个会话运行；请到该会话的身份面板触发。')
+              h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), '手动整理需要选择一个会话；只生成待审候选，不会自动接受。')
             )
           }
 
@@ -4391,6 +4466,8 @@
           function renderConnectionTab() {
             var bili = snapBili(snap.snapshot)
             var patterns = bili.protectedPatterns || []
+            var actual = bili.actual || null
+            var actualPatterns = actual && Array.isArray(actual.protectedPatterns) ? actual.protectedPatterns : []
             return h(
               'div',
               null,
@@ -4404,10 +4481,26 @@
                   ? null
                   : h('div', { className: 'ai-idp-trail' },
                       h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { saveGlobal({ biliAdapterEnabled: !bili.adapterEnabled }, bili.adapterEnabled ? '已关闭适配器' : '已启用适配器') } }, bili.adapterEnabled ? '关闭' : '启用'))),
-              h('div', { className: 'ai-idp-group' }, '保护标记'),
+              h('div', { className: 'ai-idp-group' }, '本机 bili 状态'),
+              actual
+                ? h('div', { className: 'ai-idp-item' },
+                    h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'info', size: 14 })),
+                    h('div', { className: 'ai-idp-body' },
+                      h('div', { className: 'ai-idp-item-title' }, actual.configExists ? (actual.valid ? '已检测到 bili 配置' : 'bili 配置存在但格式有误') : '未检测到 bili 配置'),
+                      h('div', { className: 'ai-idp-desc', style: { whiteSpace: 'normal', overflow: 'visible' } }, actual.configPath || ''),
+                      h('div', { className: 'ai-idp-desc' }, '端口 ' + actual.port + (actual.portFromFile ? '（端口文件）' : '（默认）') + ' · wakefile 标记 ' + (actual.hasWakefilePattern ? '已有' : '缺少') + ' · 旧标记 ' + (actual.hasLegacyPattern ? '已有' : '缺少')),
+                      actual.error ? h('div', { className: 'ai-idp-desc is-warn' }, actual.error) : null),
+                    h('div', { className: 'ai-idp-trail' },
+                      h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { refreshGlobalSnapshot(rpc) } }, '重新检测')))
+                : h('div', { className: 'ai-idp-empty' }, '旧版 Host 不返回 bili 实况'),
+              h('div', { className: 'ai-idp-group' }, '实际保护标记'),
+              (actual ? actualPatterns : patterns).length
+                ? (actual ? actualPatterns : patterns).map(function (p) { return h('div', { key: p, className: 'ai-idp-item' }, h('div', { className: 'ai-idp-body' }, h('div', { className: 'ai-idp-item-title' }, p))) })
+                : h('div', { className: 'ai-idp-empty' }, 'bili 配置中没有保护标记'),
+              h('div', { className: 'ai-idp-group' }, '适配器默认写入的值'),
               patterns.length
                 ? patterns.map(function (p) { return h('div', { key: p, className: 'ai-idp-item' }, h('div', { className: 'ai-idp-body' }, h('div', { className: 'ai-idp-item-title' }, p))) })
-                : h('div', { className: 'ai-idp-empty' }, '无保护标记')
+                : h('div', { className: 'ai-idp-empty' }, '无默认保护标记')
             )
           }
 
@@ -4539,6 +4632,53 @@
                     },
                   }, '创建')
                 )
+              )
+            }
+            if (form.kind === 'wake') {
+              var wid = snapIdentity(snap.snapshot, form.identityId)
+              if (!wid) return null
+              var wcfg = wid.wake || { include: [], maxChars: 2400, onError: 'degrade' }
+              var wspec = snapWakeSpec(snap.snapshot) || { includes: [], labels: {} }
+              var chosen = wcfg.include || []
+              var labelsMap = wspec.labels || {}
+              return h(
+                'div',
+                { className: 'ai-idp-form', style: { borderTop: '1px solid rgba(157,181,205,.12)', marginTop: '8px', paddingTop: '10px' } },
+                h('label', { className: 'ai-idp-field-label' }, '编辑 Wake 注入 · ' + (wid.name || wid.id)),
+                h('div', { className: 'ai-idp-actions', style: { justifyContent: 'flex-start', flexWrap: 'wrap', paddingTop: '4px' } },
+                  (wspec.includes || []).map(function (inc) {
+                    var id = 'wake-inc-' + form.identityId + '-' + inc
+                    return h('label', { key: inc, htmlFor: id, className: 'ai-idp-field-label', style: { display: 'inline-flex', alignItems: 'center', gap: '6px', marginRight: '14px' } },
+                      h('input', { id: id, type: 'checkbox', defaultChecked: chosen.indexOf(inc) >= 0, 'data-wake-include': inc }),
+                      labelsMap[inc] || inc)
+                  })),
+                h('div', { className: 'ai-idp-actions', style: { justifyContent: 'flex-start', gap: '10px', marginTop: '8px' } },
+                  h('label', { className: 'ai-idp-field-label', style: { margin: 0 } }, 'maxChars'),
+                  h('input', { className: 'ai-idp-input', type: 'number', min: 1, defaultValue: String(wcfg.maxChars || 2400), 'data-wake-maxchars': '1', style: { width: '120px' } }),
+                  h('label', { className: 'ai-idp-field-label', style: { margin: 0 } }, 'onError'),
+                  h('select', { className: 'ai-idp-input', defaultValue: wcfg.onError || 'degrade', 'data-wake-onerror': '1', style: { width: '150px' } },
+                    h('option', { value: 'degrade' }, 'degrade'),
+                    h('option', { value: 'error' }, 'error'))),
+                h('div', { className: 'ai-idp-desc', style: { marginTop: '6px' } }, '保存后更新该身份的 wake.json；空 include 允许，但会导致基本段落都不注入。'),
+                h('div', { className: 'ai-idp-actions' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button',
+                    className: 'ai-idp-btn-primary',
+                    disabled: ui.busy !== null,
+                    onClick: function (ev) {
+                      var box = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form') : null
+                      if (!box) return
+                      var inc = []
+                      var checks = box.querySelectorAll('input[data-wake-include]')
+                      for (var i = 0; i < checks.length; i++) if (checks[i].checked) inc.push(checks[i].getAttribute('data-wake-include'))
+                      var mc = box.querySelector('input[data-wake-maxchars]')
+                      var oe = box.querySelector('select[data-wake-onerror]')
+                      var maxChars = mc ? Number(mc.value) : NaN
+                      if (!Number.isInteger(maxChars) || maxChars <= 0) { patchUi({ error: { code: 'INVALID_ARGS', message: 'maxChars 必须是正整数' } }); return }
+                      setWakeSettingsAction(form.identityId, inc, maxChars, oe ? oe.value : 'degrade')
+                    },
+                  }, '保存 Wake 设置'))
               )
             }
             if (form.kind === 'deletePack') {
