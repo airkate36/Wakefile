@@ -4132,6 +4132,13 @@
             gsWriteCaps(next)
             patchUi({ tab: id === 'persona' || id === 'memory' || id === 'distill' ? id : (id === 'soul' ? 'soul' : 'overview'), notice: '', error: null, form: null })
           }
+          function disableCapability(id) {
+            var next = Object.assign({}, capsOverride || {})
+            next[id] = false
+            setCapsOverride(next)
+            gsWriteCaps(next)
+            patchUi({ tab: ui.tab === id ? 'overview' : ui.tab, notice: '', error: null, form: null })
+          }
 
           useEffect(function () {
             if (snap.status !== 'ready') return
@@ -4562,7 +4569,7 @@
               h('div', { className: 'ai-idp-actions', style: { justifyContent: 'space-between', paddingTop: '0' } },
                 h('div', { className: 'ai-idp-item-title' }, '添加能力'),
                 h('button', { type: 'button', className: 'ai-idp-edit', onClick: function () { setTab('overview') } }, '← 返回概览')),
-              h('div', { className: 'ai-idp-desc', style: { marginBottom: '10px' } }, '按需启用你要用的能力。启用后对应入口会出现在顶部导航栏；不启用也能正常使用基础身份功能，不必一次全开。'),
+              h('div', { className: 'ai-idp-desc', style: { marginBottom: '10px' } }, '按需启用你要用的能力。启用后对应入口会出现在顶部导航栏；停用只隐藏入口，不删任何数据，随时可在本页重新启用。'),
               GLOBAL_CAPABILITY_ITEMS.map(function (item) {
                 var on = !!caps[item.id]
                 return h('div', { key: 'cap-' + item.id, className: 'ai-idp-item', style: { display: 'flex', alignItems: 'center' } },
@@ -4571,10 +4578,11 @@
                       h('span', { className: 'ai-idp-item-title' }, item.label),
                       h('span', { className: 'ai-idp-tag' }, on ? '已启用' : '未启用')),
                     h('div', { className: 'ai-idp-desc' }, item.desc)),
-                  h('button', {
-                    type: 'button', className: on ? 'ai-idp-edit' : 'ai-idp-btn-primary',
-                    onClick: function () { if (on) setTab(item.id); else enableCapability(item.id) },
-                  }, on ? '去设置' : '启用'))
+                  on
+                    ? h('div', { className: 'ai-idp-trail' },
+                        h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { disableCapability(item.id) } }, '停用'),
+                        h('button', { type: 'button', className: 'ai-idp-edit', onClick: function () { setTab(item.id) } }, '去设置'))
+                    : h('button', { type: 'button', className: 'ai-idp-btn-primary', onClick: function () { enableCapability(item.id) } }, '启用'))
               })
             )
           }

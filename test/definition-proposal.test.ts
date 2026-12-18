@@ -841,11 +841,11 @@ test("missing identity surfaces IDENTITY_MISSING and creates nothing", async () 
 // CLI end-to-end
 // ---------------------------------------------------------------------------
 
-test("CLI --version is 1.5.0 and define help lists the proposal subcommands", (t) => {
+test("CLI --version is 1.5.1 and define help lists the proposal subcommands", (t) => {
   const home = makeTmp(t);
   const ver = runCli(home, ["--version"]);
   assert.equal(ver.status, 0);
-  assert.equal(ver.stdout.trim(), "1.5.0");
+  assert.equal(ver.stdout.trim(), "1.5.1");
   const help = runCli(home, ["define", "--help"]);
   assert.equal(help.status, 0);
   for (const sub of ["suggest", "proposals", "proposal", "accept", "reject"]) {

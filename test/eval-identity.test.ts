@@ -87,7 +87,7 @@ test("L1 harness: full run passes S01-S12, writes schema-valid baseline and clea
   const baseline = JSON.parse(fs.readFileSync(FULL_BASELINE, "utf8")) as Baseline;
   assert.equal(baseline.schema, 1);
   assert.equal(baseline.layer, "L1");
-  assert.equal(baseline.version, "1.5.0");
+  assert.equal(baseline.version, "1.5.1");
   assert.equal(typeof baseline.run_at, "string");
   assert.ok(!Number.isNaN(Date.parse(baseline.run_at)));
   assert.equal(baseline.summary.total, 12);
