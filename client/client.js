@@ -3981,7 +3981,7 @@
 
           function openRunPicker() {
             setRunPicker({ open: true, loading: true, error: null, sessions: [], selected: '' })
-            rpcCall(rpc, 'listDistillSessions')
+            rpcCall(rpc, 'listDistillSessions', {})
               .then(function (res) {
                 if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '会话列表读取失败' }
                 var rows = (res.value && res.value.sessions) || []

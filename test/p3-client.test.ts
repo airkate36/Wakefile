@@ -760,3 +760,10 @@ test("v0.4.5: catalog mirror survives a client reload and deleting an identity p
   const H3 = loadBundle({ localStorage: storage }).module.__test as unknown as CatalogHooks;
   assert.equal(H3.seedForSession("new-2", { items: [{ path: workspacePath, sessionIds: ["new-2"] }] }), null);
 });
+
+test("v1.3.0 client: every rpcCall passes an explicit payload object", () => {
+  // DSH 的 connection RPC 会把缺省 payload 判成 invalid client-request message。
+  // 这里扫 shipped bundle，防止新增无参调用时再次静默回归。
+  const bare = [...SOURCE.matchAll(/rpcCall\(rpc,\s*'([^']+)'\)/g)].map((m) => m[1]);
+  assert.deepEqual(bare, []);
+});
