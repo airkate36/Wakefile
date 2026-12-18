@@ -52,6 +52,7 @@ import {
   type WakeInclude,
 } from "../settings-schema.js";
 import { BILI_PROTECTED_PATTERNS, readBiliStatus } from "./bili-adapter.js";
+import { readSoulHistory, readSoulState } from "../soul.js";
 
 // ---------------------------------------------------------------------------
 // Shapes
@@ -95,6 +96,34 @@ export interface SnapshotIdentity {
   wake: { include: WakeInclude[]; maxChars: number; onError: "degrade" | "error" };
   /** Effective anchor-scoped memory switch ("chain" default, "off" disables). */
   anchorMemory: "chain" | "off" | null;
+  /** v1.5.0 soul layer; read-only summary for the global settings UI. */
+  soul: SnapshotSoul;
+}
+
+export interface SnapshotSoulEntry {
+  id: string;
+  text: string;
+  addedAt: string;
+  source: string;
+}
+
+export interface SnapshotSoulVersion {
+  version: number;
+  at: string;
+  action: "accept" | "revert" | "migrate" | "edit";
+  author: "user" | "legacy";
+  reason?: string;
+  revertedFrom?: number;
+  entries: SnapshotSoulEntry[];
+}
+
+export interface SnapshotSoul {
+  version: number;
+  entries: SnapshotSoulEntry[];
+  legacyCount: number;
+  versions: SnapshotSoulVersion[];
+  /** Set when soul state/history is unreadable; the rest of the page stays usable. */
+  problem?: { code: string; message: string };
 }
 
 export interface SnapshotBackup {
@@ -299,6 +328,50 @@ function buildPersonaPacks(identityDir: string, cfg: { persona?: string[] }): Sn
   return out;
 }
 
+function buildSoul(identityDir: string): SnapshotSoul {
+  try {
+    const read = readSoulState(identityDir);
+    const history = readSoulHistory(identityDir);
+    const state = read.state;
+    return {
+      version: state?.version ?? 0,
+      entries: (state?.entries ?? []).map((e) => ({
+        id: e.id,
+        text: e.text,
+        addedAt: e.added_at,
+        source: e.source,
+      })),
+      legacyCount: read.legacyFiles.length,
+      versions: history.map((r) => ({
+        version: r.version,
+        at: r.at,
+        action: r.action,
+        author: r.author,
+        ...(r.reason !== undefined ? { reason: r.reason } : {}),
+        ...(r.reverted_from !== undefined ? { revertedFrom: r.reverted_from } : {}),
+        entries: r.entries.map((e) => ({
+          id: e.id,
+          text: e.text,
+          addedAt: e.added_at,
+          source: e.source,
+        })),
+      })),
+    };
+  } catch (err) {
+    const e = err as { code?: unknown; message?: unknown };
+    return {
+      version: 0,
+      entries: [],
+      legacyCount: 0,
+      versions: [],
+      problem: {
+        code: typeof e.code === "string" ? e.code : "SOUL_STATE_INVALID",
+        message: typeof e.message === "string" ? e.message : "soul 状态无法读取",
+      },
+    };
+  }
+}
+
 function buildIdentity(
   identitiesDir: string,
   summary: ChoiceIdentitySummary
@@ -319,6 +392,7 @@ function buildIdentity(
       personaPacks: [],
       wake: { include: [...DEFAULT_WAKE_INCLUDE], maxChars: DEFAULT_WAKE_MAX_CHARS, onError: "degrade" },
       anchorMemory: null,
+      soul: { version: 0, entries: [], legacyCount: 0, versions: [] },
     };
   }
   const dir = path.join(identitiesDir, summary.id);
@@ -339,6 +413,7 @@ function buildIdentity(
       personaPacks: [],
       wake: { include: [...DEFAULT_WAKE_INCLUDE], maxChars: DEFAULT_WAKE_MAX_CHARS, onError: "degrade" },
       anchorMemory: null,
+      soul: { version: 0, entries: [], legacyCount: 0, versions: [] },
     };
   }
   let definition = "";
@@ -370,6 +445,7 @@ function buildIdentity(
     personaPacks: buildPersonaPacks(dir, cfg),
     wake,
     anchorMemory: cfg.anchor_memory ?? "chain",
+    soul: buildSoul(dir),
   };
 }
 

@@ -2,6 +2,16 @@
 
 本文件只记录对外可感知的能力变化；完整历史见 git log 与各版本 tag。
 
+## v1.5.0（2026-12-18）
+
+**设置页改版（v4 设计稿）。** DSH「设置 → Wakefile 设置」改为成长式渐进导航：起步只显示概览 / 身份 / 会话 / 系统，右上「＋ 添加能力」逐步启用记忆 / 整理 / 人格 / 灵魂等能力页签；能力开关按身份持久化（capability persist），隐藏页签被选中时自动回落到概览。
+
+**可编辑灵魂。** 灵魂页支持新建（含 6 个一键模板与 3 问草稿引导）、编辑（行内红/绿 diff 预览）、删除与「回到此版」回滚；写入经新增 `writeSoul` RPC（`expectVersion` 冲突报 `SOUL_VERSION_CONFLICT` 且不写）。概览页展示身份摘要。
+
+**查看对象与身份解耦。** 设置页的身份选择器只切换「当前查看对象」，不改变当前会话已锁定的身份。
+
+测试 676 = 672 通过 / 4 跳过 / 0 失败（新增 6 个 `writeSoulVersion` 核心测试；RPC_ENDPOINTS 断言补 `writeSoul`）。
+
 ## v1.4.1（2026-12-18）
 
 **迁移与降级补强。** `wakefile soul migrate` 不再拒绝已有 active/history 的身份：按 id/candidate_id 只追加缺失 legacy 条目为新版本，无缺项为幂等 no-op。wake 读取坏 soul 时默认降级为跳过灵魂节并给 `SOUL_UNAVAILABLE` 警告；`onError: error` 或 `--strict` 仍报原错误。

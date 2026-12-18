@@ -63,7 +63,7 @@ function lockPath(identityDir: string): string {
 /* Types                                                               */
 /* ------------------------------------------------------------------ */
 
-export type SoulAction = "accept" | "revert" | "migrate";
+export type SoulAction = "accept" | "revert" | "migrate" | "edit";
 export type SoulAuthor = "user" | "legacy";
 
 export interface SoulEntry {
@@ -117,6 +117,14 @@ export interface AppendSoulVersionResult {
 
 export interface RevertSoulVersionOptions {
   expectVersion: number;
+  reason?: string;
+  at?: string;
+}
+
+/** Manual maintenance (v1.5.0): user-authored replacement of the whole entry set. */
+export interface WriteSoulVersionOptions {
+  expectVersion: number;
+  entries: SoulEntry[];
   reason?: string;
   at?: string;
 }
@@ -298,9 +306,9 @@ function validateSoulHistoryRecord(data: unknown, index: number): SoulHistoryRec
     throw soulStateInvalid(`${where}: at must be an ISO-8601 timestamp string.`);
   }
   const action = data["action"];
-  if (action !== "accept" && action !== "revert" && action !== "migrate") {
+  if (action !== "accept" && action !== "revert" && action !== "migrate" && action !== "edit") {
     throw soulStateInvalid(
-      `${where}: action must be one of "accept", "revert", "migrate", got ${JSON.stringify(action)}.`
+      `${where}: action must be one of "accept", "revert", "migrate", "edit", got ${JSON.stringify(action)}.`
     );
   }
   const author = data["author"];
@@ -638,6 +646,71 @@ export async function appendSoulVersion(
     };
     commitSoulState(dir, rawHistory, history, record, state);
     return { state, unchanged: false };
+  } finally {
+    release();
+  }
+}
+
+/**
+ * v1.5.0: write a user-authored manual edit to the soul. The caller passes
+ * the complete desired entry list; this function validates it, checks the
+ * optimistic `expectVersion`, and appends one `edit` snapshot. History is
+ * never deleted. Identical content is a no-op (no new version).
+ */
+export async function writeSoulVersion(
+  identityDir: string,
+  input: WriteSoulVersionOptions
+): Promise<SoulState> {
+  const dir = path.resolve(identityDir);
+  if (!isRecord(input)) {
+    throw new AgentIdentityError("INVALID_ARGS", "soul edit options must be an object.");
+  }
+  const expectVersion = input.expectVersion;
+  if (!Number.isInteger(expectVersion) || expectVersion < 0) {
+    throw new AgentIdentityError(
+      "INVALID_ARGS",
+      `expectVersion must be a non-negative integer, got ${JSON.stringify(expectVersion)}`
+    );
+  }
+  const reason = normalizeReason(input.reason);
+  if (input.at !== undefined && !isIsoTimestamp(input.at)) {
+    throw soulStateInvalid("at must be an ISO-8601 timestamp string.");
+  }
+  if (!Array.isArray(input.entries)) {
+    throw new AgentIdentityError("INVALID_ARGS", "entries must be an array.");
+  }
+  loadIdentity(dir);
+  const release = await acquireSoulLock(dir);
+  try {
+    const rawHistory = readHistoryRaw(dir);
+    const { state: current, history } = readConsistent(dir);
+    const currentVersion = current?.version ?? 0;
+    if (expectVersion !== currentVersion) {
+      throw soulVersionConflict(expectVersion, currentVersion);
+    }
+    const at = input.at ?? new Date().toISOString();
+    const version = currentVersion + 1;
+    // Reuse the strict validator (also checks id uniqueness / text / timestamps).
+    const validated = validateSoulState({
+      schema: 1,
+      version,
+      at,
+      entries: input.entries,
+    });
+    if (current !== null && entriesEqual(current.entries, validated.entries)) {
+      return current;
+    }
+    const record: SoulHistoryRecord = {
+      schema: 1,
+      version,
+      at,
+      entries: validated.entries,
+      action: "edit",
+      author: "user",
+      ...(reason !== undefined ? { reason } : {}),
+    };
+    commitSoulState(dir, rawHistory, history, record, validated);
+    return validated;
   } finally {
     release();
   }

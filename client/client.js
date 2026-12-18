@@ -149,6 +149,54 @@
           return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes())
         }
 
+        // Soul entry line diff (pure): compare old vs new text line by line and
+        // return [{ t: 'same'|'del'|'add', v: string }] in order.
+        function soulDiffLines(oldText, newText) {
+          var a = String(oldText == null ? '' : oldText).split('\n')
+          var b = String(newText == null ? '' : newText).split('\n')
+          var n = a.length
+          var m = b.length
+          var dp = []
+          var i, j
+          for (i = 0; i <= n; i++) { dp[i] = []; for (j = 0; j <= m; j++) dp[i][j] = 0 }
+          for (i = n - 1; i >= 0; i--) {
+            for (j = m - 1; j >= 0; j--) {
+              dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+            }
+          }
+          var out = []
+          i = 0
+          j = 0
+          while (i < n && j < m) {
+            if (a[i] === b[j]) { out.push({ t: 'same', v: a[i] }); i++; j++ }
+            else if (dp[i + 1][j] >= dp[i][j + 1]) { out.push({ t: 'del', v: a[i] }); i++ }
+            else { out.push({ t: 'add', v: b[j] }); j++ }
+          }
+          while (i < n) { out.push({ t: 'del', v: a[i] }); i++ }
+          while (j < m) { out.push({ t: 'add', v: b[j] }); j++ }
+          return out
+        }
+
+        function soulEscapeHtml(s) {
+          return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        }
+
+        // Escaped HTML for the red/green inline diff preview (used for both the
+        // initial render and the live onInput update).
+        function soulDiffHtml(oldText, newText) {
+          var ops = soulDiffLines(oldText, newText)
+          var html = ''
+          for (var i = 0; i < ops.length; i++) {
+            var op = ops[i]
+            var line = soulEscapeHtml(op.v === '' ? ' ' : op.v)
+            if (op.t === 'del') html += '<span class="ai-idp-soul-del">- ' + line + '</span>'
+            else if (op.t === 'add') html += '<span class="ai-idp-soul-add">+ ' + line + '</span>'
+            else html += '<span class="ai-idp-soul-same">' + line + '</span>'
+            html += '\n'
+          }
+          return html
+        }
+
         /**
          * Window-relative fixed placement for the 380px popover: clamped
          * horizontally with a 12px gutter, below the chip by default, flipped
@@ -816,6 +864,10 @@
           '@media (prefers-reduced-motion: reduce){.ai-idp-pop{animation:none}.ai-idp-chip,.ai-idp-item{transition:none}}',
           '.ai-idp-pop-embedded{position:static;z-index:auto;width:100%;max-width:100%;max-height:none;overflow:visible;border:0;border-radius:0;background:transparent;box-shadow:none;backdrop-filter:none;animation:none}',
           '.ai-idp-page-empty{padding:28px 20px;text-align:center;color:#8fa1b3;font-size:12px;line-height:1.6}',
+          '.ai-idp-soul-tpl{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}',
+          '.ai-idp-soul-tpl .ai-idp-btn{padding:3px 9px;font-size:10px}',
+          '.ai-idp-soul-diff{margin-top:8px;padding:8px 10px;border:1px solid rgba(157,181,205,.14);border-radius:7px;background:#0c151e;font-size:10.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word}',
+          '.ai-idp-soul-same{color:#dbe7f5}.ai-idp-soul-del{color:#ff9a9a;text-decoration:line-through}.ai-idp-soul-add{color:#8fe3a4}',
         ].join('\n')
 
         function acquireStyle() {
@@ -3769,15 +3821,89 @@
         var GLOBAL_SNAPSHOT_STORE = { status: 'idle', snapshot: null, error: null, inflight: null, listeners: [] }
         var GLOBAL_ACTIVE_ID_KEY = 'wakefile.globalActiveIdentity.v1'
         var GLOBAL_TAB_KEY = 'wakefile.globalTab.v1'
+        var GLOBAL_CAPS_KEY = 'wakefile.globalCapabilities.v1'
         var GLOBAL_TABS = [
+          { id: 'overview', label: '概览' },
           { id: 'identity', label: '身份' },
           { id: 'persona', label: '人格' },
+          { id: 'soul', label: '灵魂' },
           { id: 'memory', label: '记忆' },
           { id: 'distill', label: '整理' },
           { id: 'session', label: '会话' },
           { id: 'connection', label: '连接' },
           { id: 'system', label: '系统' },
         ]
+        var GLOBAL_CAPABILITY_ITEMS = [
+          { id: 'persona', label: '人格包', desc: '决定它怎么说话（语气、称呼、精简或详细）。' },
+          { id: 'memory', label: '记忆库', desc: '让新对话记得以前聊过的事，支持本地目录或 MCP 记忆服务。' },
+          { id: 'soul', label: '灵魂', desc: '遇到两难时它先顾什么（长期行为原则，每次修改按版本留痕）。' },
+          { id: 'distill', label: '对话整理', desc: '对话空闲或手动触发时，提炼记忆、定义或灵魂候选，等你确认后再写入。' },
+        ]
+
+        var SOUL_TEMPLATES = [
+          { key: 'verify', label: '先查证再下结论', text: '先查证再下结论，不凭印象或猜测给答案。' },
+          { key: 'honest', label: '不确定就直说', text: '不确定就直说，不猜、不编、不假装知道。' },
+          { key: 'ask-first', label: '先问再做', text: '改文件、删除或做不可逆操作前，先问清楚再动手。' },
+          { key: 'conclusion', label: '先给结论', text: '回答先给结论，再补充解释和依据。' },
+          { key: 'no-decide', label: '不替我做决定', text: '涉及取舍时把选项和影响讲清楚，不替我做决定。' },
+          { key: 'own-mistake', label: '做错立刻认', text: '做错了立刻承认并纠正，不找借口、不掩盖。' },
+        ]
+
+        var SOUL_GUIDE_QUESTIONS = [
+          {
+            name: 'soulQ1',
+            label: '遇到不确定的事，它应该？',
+            options: [
+              { value: '不确定时直接说不确定，不猜、不编、不假装知道', label: '直接说不确定', default: true },
+              { value: '不确定时给出推测，但明确标注这是推测', label: '给出推测并标明' },
+            ],
+          },
+          {
+            name: 'soulQ2',
+            label: '改重要内容（文件、设置、数据）前，它应该？',
+            options: [
+              { value: '改重要内容前先问我确认，再动手', label: '先问我确认', default: true },
+              { value: '小改动可以直接做，大改动先问', label: '小改动直接做，大改动先问' },
+            ],
+          },
+          {
+            name: 'soulQ3',
+            label: '回答较长的问题时，它应该？',
+            options: [
+              { value: '先给结论，再补充解释和依据', label: '先给结论再解释', default: true },
+              { value: '按步骤慢慢讲清楚', label: '按步骤慢慢讲' },
+            ],
+          },
+        ]
+
+        function gsReadCaps() {
+          var raw = gsRead(GLOBAL_CAPS_KEY)
+          if (!raw) return {}
+          try {
+            var parsed = JSON.parse(raw)
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+          } catch (ignored) { return {} }
+        }
+        function gsWriteCaps(caps) {
+          gsWrite(GLOBAL_CAPS_KEY, JSON.stringify(caps || {}))
+        }
+        function computeCapabilities(s, override) {
+          var v = override && typeof override === 'object' ? override : {}
+          var ids = snapIdentities(s)
+          var autoPersona = ids.some(function (i) { return i && Array.isArray(i.personaPacks) && i.personaPacks.some(function (p) { return !p.isDefault }) })
+          var autoSoul = ids.some(function (i) { return i && i.soul && ((i.soul.version || 0) > 0 || (i.soul.legacyCount || 0) > 0 || (i.soul.versions && i.soul.versions.length)) })
+          var autoMemory = ids.some(function (i) { return i && Array.isArray(i.providers) && i.providers.length > 0 })
+          var autoDistill = (snapDistillCfg(s).mode && snapDistillCfg(s).mode !== 'off') || snapAudit(s).length > 0
+          var b = snapBili(s).actual || {}
+          var persona = v.persona === true || (v.persona === undefined && autoPersona)
+          var soul = v.soul === true || (v.soul === undefined && autoSoul)
+          var memory = v.memory === true || (v.memory === undefined && autoMemory)
+          var distill = v.distill === true || (v.distill === undefined && autoDistill)
+          return {
+            persona: !!persona, soul: !!soul, memory: !!memory, distill: !!distill,
+            connection: !!(memory || distill || b.configExists || (b.protectedPatterns && b.protectedPatterns.length)),
+          }
+        }
 
         function globalSubscribe(fn) {
           GLOBAL_SNAPSHOT_STORE.listeners.push(fn)
@@ -3871,7 +3997,7 @@
           var setSnap = snapState[1]
           var uiState = useState(function () {
             return {
-              tab: gsRead(GLOBAL_TAB_KEY) || 'identity',
+              tab: gsRead(GLOBAL_TAB_KEY) || 'overview',
               activeId: gsRead(GLOBAL_ACTIVE_ID_KEY) || '',
               busy: null,
               notice: '',
@@ -3904,6 +4030,10 @@
           var identities = snapIdentities(snap.snapshot)
           var activeId = ui.activeId && snapIdentity(snap.snapshot, ui.activeId) ? ui.activeId : (identities.length ? identities[0].id : '')
           var activeIdentity = activeId ? snapIdentity(snap.snapshot, activeId) : null
+          var capsState = useState(function () { return gsReadCaps() })
+          var capsOverride = capsState[0]
+          var setCapsOverride = capsState[1]
+          var caps = computeCapabilities(snap.snapshot, capsOverride)
           var reviewState = useState(function () {
             return { loading: false, error: null, candidates: [], proposals: [], proposalCount: 0 }
           })
@@ -3951,8 +4081,8 @@
           }
 
           useEffect(function () {
-            if (ui.tab === 'distill') refreshReview()
-          }, [rpc, ui.tab, activeId])
+            if (snap.status === 'ready' && activeId) refreshReview()
+          }, [rpc, activeId, snap.status])
 
           function decideGlobalCandidate(candidateId, action) {
             patchUi({ busy: 'decideCandidate', error: null, notice: '' })
@@ -3980,9 +4110,33 @@
           }
 
           function setTab(id) {
+            if (id !== 'capabilities' && !isTabVisible(id)) id = 'overview'
             gsWrite(GLOBAL_TAB_KEY, id)
             patchUi({ tab: id, notice: '', error: null, form: null })
           }
+
+          function isTabVisible(id) {
+            if (id === 'overview' || id === 'identity' || id === 'session' || id === 'system') return true
+            if (id === 'capabilities') return true
+            if (id === 'persona') return !!caps.persona
+            if (id === 'soul') return !!caps.soul
+            if (id === 'memory') return !!caps.memory
+            if (id === 'distill') return !!caps.distill
+            if (id === 'connection') return !!caps.connection
+            return false
+          }
+          function enableCapability(id) {
+            var next = Object.assign({}, capsOverride || {})
+            next[id] = true
+            setCapsOverride(next)
+            gsWriteCaps(next)
+            patchUi({ tab: id === 'persona' || id === 'memory' || id === 'distill' ? id : (id === 'soul' ? 'soul' : 'overview'), notice: '', error: null, form: null })
+          }
+
+          useEffect(function () {
+            if (snap.status !== 'ready') return
+            if (ui.tab !== 'capabilities' && !isTabVisible(ui.tab)) patchUi({ tab: 'overview' })
+          }, [snap.status, ui.tab, caps.persona, caps.soul, caps.memory, caps.distill, caps.connection])
 
           function openRunPicker() {
             setRunPicker({ open: true, loading: true, error: null, sessions: [], selected: '' })
@@ -4247,6 +4401,22 @@
             })
           }
 
+          function writeSoulAction(identityId, entries, reason, notice) {
+            var idn = snapIdentity(snap.snapshot, identityId)
+            var expectVersion = idn && idn.soul && typeof idn.soul.version === 'number' ? idn.soul.version : 0
+            return runAction('writeSoul', function () {
+              var send = (entries || []).map(function (e) {
+                return { id: e.id, text: e.text, added_at: e.addedAt || e.added_at, source: e.source || 'user' }
+              })
+              return rpcCall(rpc, 'writeSoul', { identityId: identityId, expectVersion: expectVersion, entries: send, reason: reason || undefined })
+                .then(function (res) {
+                  if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '保存灵魂失败' }
+                  if (res.value) globalSet('ready', res.value, null)
+                  patchUi({ notice: notice || '已保存灵魂新版本', form: null })
+                })
+            })
+          }
+
           function decideCandidate(identityId, candidateId, action) {
             return runAction('decideCandidate', function () {
               return rpcCall(rpc, 'decideCandidate', { identityId: identityId, candidateId: candidateId, action: action }).then(function (res) {
@@ -4264,6 +4434,7 @@
             var tabs = []
             for (var i = 0; i < GLOBAL_TABS.length; i++) {
               var t = GLOBAL_TABS[i]
+              if (!isTabVisible(t.id)) continue
               tabs.push(h(
                 'button',
                 {
@@ -4276,6 +4447,18 @@
                 t.label
               ))
             }
+            var allOn = caps.persona && caps.soul && caps.memory && caps.distill
+            tabs.push(h(
+              'button',
+              {
+                key: 'capabilities',
+                type: 'button',
+                className: 'ai-idp-edit',
+                style: { marginLeft: 'auto', alignSelf: 'center' },
+                onClick: function () { setTab('capabilities') },
+              },
+              allOn ? '能力' : '＋ 添加能力'
+            ))
             return h('div', { className: 'ai-idp-review-tabs', role: 'tablist', style: { flexWrap: 'wrap' } }, tabs)
           }
 
@@ -4289,7 +4472,7 @@
             return h(
               'div',
               { className: 'ai-idp-field' },
-              h('label', { className: 'ai-idp-field-label' }, '作用身份', h('span', {}, '本地记忆 · 默认最近使用')),
+              h('label', { className: 'ai-idp-field-label' }, '当前身份', h('span', {}, '本地记忆 · 默认最近使用')),
               h(
                 'select',
                 {
@@ -4300,6 +4483,159 @@
                 opts
               )
             )
+          }
+
+          function soulActionLabel(action) {
+            if (action === 'accept') return '接受整理候选'
+            if (action === 'revert') return '回滚旧版'
+            if (action === 'migrate') return '导入旧 soul'
+            if (action === 'edit') return '用户编辑'
+            return String(action || '')
+          }
+
+          function soulVersionLabel(v) {
+            if (!v) return '无灵魂版本'
+            return v + ' 条原则 · 待确认后生效'
+          }
+
+          function renderOverviewTab() {
+            if (!identities.length) {
+              return h(
+                'div',
+                { className: 'ai-idp-body' },
+                h('div', { className: 'ai-idp-item-title', style: { fontSize: '18px', marginBottom: '6px' } }, '欢迎使用 Wakefile'),
+                h('div', { className: 'ai-idp-desc' }, 'Wakefile 管理这台电脑上的 AI 身份库。先建一个身份，人格、记忆、灵魂可以以后按需添加。'),
+                h('div', { className: 'ai-idp-actions', style: { justifyContent: 'flex-start', marginTop: '12px' } },
+                  h('button', { type: 'button', className: 'ai-idp-btn-primary', onClick: function () { patchUi({ tab: 'identity', form: { kind: 'createIdentity' }, notice: '', error: null }) } }, '新建第一个身份'),
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { setTab('system') } }, '导入身份包')
+                )
+              )
+            }
+            var pending = (review.candidates ? review.candidates.length : 0) + (review.proposalCount || 0)
+            var warns = []
+            identities.forEach(function (idn) {
+              if (idn.valid === false) warns.push(h('div', { key: 'warn-' + idn.id, className: 'ai-idp-confirm-text', style: { color: '#e8a6a6' } }, '「' + (idn.name || idn.id) + '」的身份记录损坏：' + ((idn.error && idn.error.message) || '无法读取')))
+            })
+            if (warns.length) {
+              warns.unshift(h('div', { key: 'warn-title', className: 'ai-idp-field-label' }, '需要注意'))
+            }
+            return h(
+              'div',
+              { className: 'ai-idp-body' },
+              h('div', { className: 'ai-idp-group' }, '概览'),
+              h('div', { className: 'ai-idp-desc', style: { marginBottom: '10px' } }, '这里管理本机身份库本身，不会切换当前对话的身份；人格包在会话窗口顶栏切换。'),
+              warns.length ? h('div', { className: 'ai-idp-form', style: { borderColor: 'rgba(238,173,90,.35)', marginBottom: '8px' } }, warns) : null,
+              h('div', { className: 'ai-idp-group' }, '快捷动作'),
+              h('div', { className: 'ai-idp-item', style: { display: 'flex', alignItems: 'center' } },
+                h('div', { className: 'ai-idp-body' }, h('div', { className: 'ai-idp-item-title' }, '新建身份')),
+                h('button', { type: 'button', className: 'ai-idp-edit', onClick: function () { patchUi({ tab: 'identity', form: { kind: 'createIdentity' }, notice: '', error: null }) } }, '新建 →')),
+              caps.persona ? h('div', { className: 'ai-idp-item', style: { display: 'flex', alignItems: 'center' } },
+                h('div', { className: 'ai-idp-body' }, h('div', { className: 'ai-idp-item-title' }, '修改人格'), h('div', { className: 'ai-idp-desc' }, '管理每个身份的人格包')),
+                h('button', { type: 'button', className: 'ai-idp-edit', onClick: function () { setTab('persona') } }, '去修改 →')) : null,
+              caps.soul ? h('div', { className: 'ai-idp-item', style: { display: 'flex', alignItems: 'center' } },
+                h('div', { className: 'ai-idp-body' }, h('div', { className: 'ai-idp-item-title' }, '维护灵魂原则'), h('div', { className: 'ai-idp-desc' }, '遇到两难时它先顾什么')),
+                h('button', { type: 'button', className: 'ai-idp-edit', onClick: function () { setTab('soul') } }, '去维护 →')) : null,
+              caps.distill ? h('div', { className: 'ai-idp-item', style: { display: 'flex', alignItems: 'center' } },
+                h('div', { className: 'ai-idp-body' }, h('div', { className: 'ai-idp-item-title' }, '查看待审候选'), h('div', { className: 'ai-idp-desc' }, pending ? ('当前作用身份有 ' + pending + ' 条待确认') : '暂无待确认候选')),
+                h('button', { type: 'button', className: 'ai-idp-edit', onClick: function () { setTab('distill') } }, '去处理 →')) : null,
+              h('div', { className: 'ai-idp-group', style: { marginTop: '12px' } }, '身份状态（' + identities.length + '）'),
+              identities.map(function (idn) {
+                var soulInfo = idn.soul && idn.soul.version ? ('灵魂 v' + idn.soul.version) : '无灵魂'
+                var memInfo = idn.provider ? '记忆已连接' : '未接记忆'
+                return h('div', { key: 'ov-' + idn.id, className: 'ai-idp-item', style: { display: 'flex', alignItems: 'center' } },
+                  h('div', { className: 'ai-idp-avatar' }, firstChar(idn.name || idn.id)),
+                  h('div', { className: 'ai-idp-body' },
+                    h('div', { className: 'ai-idp-item-title' }, idn.name || idn.id, idn.valid === false ? h('span', { className: 'ai-idp-tag is-warn' }, '记录损坏') : null),
+                    h('div', { className: 'ai-idp-desc' }, memInfo + ' · 定义 v' + (idn.definitionVersion || 0) + ' · 人格包 ' + (idn.personaPacks ? idn.personaPacks.length : 1) + ' · ' + soulInfo)
+                  ),
+                  h('button', { type: 'button', className: 'ai-idp-edit', onClick: function () { chooseIdentity(idn.id); patchUi({ tab: 'identity', notice: '', error: null, form: null }) } }, '打开 →')
+                )
+              }),
+              h('div', { className: 'ai-idp-desc', style: { marginTop: '10px' } }, '需要自定义说话语气、跨对话记忆或行为原则？随时点右上角「＋ 添加能力」按需开启。')
+            )
+          }
+
+          function renderCapabilitiesTab() {
+            return h(
+              'div',
+              { className: 'ai-idp-body' },
+              h('div', { className: 'ai-idp-actions', style: { justifyContent: 'space-between', paddingTop: '0' } },
+                h('div', { className: 'ai-idp-item-title' }, '添加能力'),
+                h('button', { type: 'button', className: 'ai-idp-edit', onClick: function () { setTab('overview') } }, '← 返回概览')),
+              h('div', { className: 'ai-idp-desc', style: { marginBottom: '10px' } }, '按需启用你要用的能力。启用后对应入口会出现在顶部导航栏；不启用也能正常使用基础身份功能，不必一次全开。'),
+              GLOBAL_CAPABILITY_ITEMS.map(function (item) {
+                var on = !!caps[item.id]
+                return h('div', { key: 'cap-' + item.id, className: 'ai-idp-item', style: { display: 'flex', alignItems: 'center' } },
+                  h('div', { className: 'ai-idp-body' },
+                    h('div', { className: 'ai-idp-line' },
+                      h('span', { className: 'ai-idp-item-title' }, item.label),
+                      h('span', { className: 'ai-idp-tag' }, on ? '已启用' : '未启用')),
+                    h('div', { className: 'ai-idp-desc' }, item.desc)),
+                  h('button', {
+                    type: 'button', className: on ? 'ai-idp-edit' : 'ai-idp-btn-primary',
+                    onClick: function () { if (on) setTab(item.id); else enableCapability(item.id) },
+                  }, on ? '去设置' : '启用'))
+              })
+            )
+          }
+
+          function renderSoulTab() {
+            if (!activeIdentity) return h('div', { className: 'ai-idp-empty' }, '暂无身份，先在「身份」页新建一个身份。')
+            var soul = activeIdentity.soul || { version: 0, entries: [], versions: [], legacyCount: 0 }
+            if (soul.problem) {
+              return h('div', { className: 'ai-idp-body' },
+                h('div', { className: 'ai-idp-group' }, '灵魂'),
+                h(AlertBlock, { error: { code: soul.problem.code, message: '灵魂状态无法读取：' + soul.problem.message } }))
+            }
+            var entries = soul.entries || []
+            var versions = (soul.versions || []).slice().reverse()
+            var current = soul.version || 0
+            var soulPending = (review.candidates || []).filter(function (c) { return c && c.kind === 'soul' })
+            var itemNodes = entries.map(function (e) {
+              return h('div', { key: e.id, className: 'ai-idp-item' },
+                h('div', { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-desc', style: { whiteSpace: 'pre-wrap', color: '#dbe7f5', marginBottom: '3px' } }, e.text || '（空）'),
+                  h('div', { className: 'ai-idp-desc' }, '来源：' + (e.source || 'user') + (e.addedAt ? ' · ' + formatTime(e.addedAt) : ''))),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'soulEdit', id: e.id, text: e.text || '' }, notice: '', error: null }) } }, '编辑'),
+                  h('button', { type: 'button', className: 'ai-idp-btn-danger', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'soulDelete', id: e.id, text: e.text || '' }, notice: '', error: null }) } }, '删除')))
+            })
+            var emptyNode = entries.length ? null : h('div', { className: 'ai-idp-empty', style: { padding: '18px 8px' } },
+              h('div', { style: { marginBottom: '6px' } }, '还没有生效的灵魂条目'),
+              h('div', { style: { marginBottom: '10px' } }, '可以直接写第一条，也可以从常用模板填入；暂时不用也不会影响正常对话。'),
+              h('div', { className: 'ai-idp-actions', style: { justifyContent: 'center' } },
+                h('button', { type: 'button', className: 'ai-idp-btn-primary', onClick: function () { patchUi({ form: { kind: 'soulNew', template: '' }, notice: '', error: null }) } }, '新建第一条灵魂'),
+                h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: { kind: 'soulNew', template: 'ask' }, notice: '', error: null }) } }, '从模板开始'),
+                h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: { kind: 'soulNew', template: '' }, notice: '', error: null }) } }, '我不知道怎么开始'),
+                h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { setTab('overview') } }, '暂时不需要')))
+            var versionNodes = versions.map(function (v) {
+              var vEntries = v.entries || []
+              return h('div', { key: 'sv-' + v.version, className: 'ai-idp-item', style: { alignItems: 'flex-start' } },
+                h('div', { className: 'ai-idp-body' },
+                  h('div', { className: 'ai-idp-item-title' }, 'v' + v.version + (v.version === current ? ' · 当前' : '') + '　' + soulActionLabel(v.action)),
+                  h('div', { className: 'ai-idp-desc' }, (v.at ? formatTime(v.at) : '') + (v.reason ? ' · ' + v.reason : '')),
+                  h('div', { className: 'ai-idp-desc' }, vEntries.length ? vEntries.map(function (e) { return e.text || '' }).join(' / ').slice(0, 240) : '（空）')),
+                h('div', { className: 'ai-idp-trail' },
+                  v.version !== current ? h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'soulRevert', target: v.version, entries: vEntries }, notice: '', error: null }) } }, '回到此版') : null))
+            })
+            return h(
+              'div',
+              { className: 'ai-idp-body' },
+              h('div', { className: 'ai-idp-actions', style: { justifyContent: 'space-between', flexWrap: 'wrap' } },
+                h('div', { className: 'ai-idp-item-title' }, '灵魂'),
+                h('button', { type: 'button', className: 'ai-idp-btn-primary', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'soulNew', template: '' }, notice: '', error: null }) } }, '＋ 新建灵魂')),
+              h('div', { className: 'ai-idp-desc', style: { marginBottom: '8px' } }, '灵魂 = 遇到两难时它先顾什么。不是说话风格（去「人格」），也不是绝对不能做（去「身份」）。'),
+              h('div', { className: 'ai-idp-desc', style: { marginBottom: '8px' } }, '例：不确定时先说不确定，不猜不编 · 改文件或做不可逆操作前，先问我再动手 · 回答先给结论，再展开解释和依据。'),
+              h('div', { className: 'ai-idp-desc', style: { marginBottom: '8px' } }, '这是绝对不能越过的硬规则？去「身份」；这是说话语气和口癖？去「人格」。'),
+              h('div', { className: 'ai-idp-desc', style: { marginBottom: '8px' } }, '本次修改保存后会生成新版本，将在下次新对话（或重新唤醒）时生效；已经在进行中的对话不受影响。'),
+              soulPending.length ? h('div', { className: 'ai-idp-saved', style: { marginBottom: '8px' } }, '整理页有 ' + soulPending.length + ' 条灵魂候选等待确认。', h('button', { type: 'button', className: 'ai-idp-edit', style: { marginLeft: '8px' }, onClick: function () { setTab('distill') } }, '去接受 →')) : null,
+              h('div', { className: 'ai-idp-group' }, '当前生效版本 · v' + current),
+              entries.length ? h('div', { style: { marginBottom: '10px' } }, itemNodes,
+                h('div', { className: 'ai-idp-actions', style: { justifyContent: 'flex-end' } },
+                  h('button', { type: 'button', className: 'ai-idp-btn-danger', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'soulClear' }, notice: '', error: null }) } }, '清空全部…'))) : emptyNode,
+              h('div', { className: 'ai-idp-desc', style: { marginBottom: '8px' } }, '新建、编辑、删除和回到旧版都不会抹掉历史：每次保存都是追加一个新的版本。'),
+              h('div', { className: 'ai-idp-group' }, '版本历史（' + versions.length + '）'),
+              versionNodes.length ? versionNodes : h('div', { className: 'ai-idp-empty' }, '还没有灵魂历史。'))
           }
 
           function renderIdentityTab() {
@@ -5051,11 +5387,188 @@
                     },
                   }, '开始导入')))
             }
+            if (form.kind === 'soulNew') {
+              if (!activeIdentity) return null
+              var soulIdn = activeIdentity
+              var soulDefault = ''
+              if (form.template) {
+                for (var ti = 0; ti < SOUL_TEMPLATES.length; ti++) {
+                  var st = SOUL_TEMPLATES[ti]
+                  if (st.key === form.template || (form.template === 'ask' && st.key === 'ask-first')) { soulDefault = st.text; break }
+                }
+              }
+              return h(
+                'div',
+                { className: 'ai-idp-form', style: { borderTop: '1px solid rgba(157,181,205,.12)', marginTop: '8px', paddingTop: '10px' } },
+                h('label', { className: 'ai-idp-field-label' }, '新建灵魂 · ' + (soulIdn.name || soulIdn.id)),
+                h('div', { className: 'ai-idp-desc', style: { marginTop: '2px' } }, '写一条遇到两难时它先顾什么。可以点下面模板一键填入，或回答三个小问题生成草稿，也可以直接写。'),
+                h('div', { className: 'ai-idp-soul-tpl' },
+                  SOUL_TEMPLATES.map(function (t) {
+                    return h('button', {
+                      key: t.key,
+                      type: 'button',
+                      className: 'ai-idp-btn',
+                      onClick: function (ev) {
+                        var box = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form') : null
+                        var ta = box ? box.querySelector('textarea[data-soul-text]') : null
+                        if (ta) ta.value = t.text
+                      },
+                    }, t.label)
+                  })),
+                h('div', { className: 'ai-idp-group', style: { marginTop: '10px' } }, '不知道怎么开始？回答三个小问题，再点「生成草稿」：'),
+                SOUL_GUIDE_QUESTIONS.map(function (q) {
+                  return h('div', { key: q.name, className: 'ai-idp-field', style: { marginTop: '6px' } },
+                    h('label', { className: 'ai-idp-field-label' }, q.label),
+                    q.options.map(function (opt) {
+                      return h('label', { key: opt.value, style: { display: 'block', marginTop: '3px', fontSize: '11.5px', color: '#cfe0ef' } },
+                        h('input', { type: 'radio', name: q.name, value: opt.value, defaultChecked: opt.default === true }),
+                        ' ' + opt.label)
+                    }))
+                }),
+                h('div', { className: 'ai-idp-actions', style: { justifyContent: 'flex-start', marginTop: '8px' } },
+                  h('button', {
+                    type: 'button',
+                    className: 'ai-idp-btn',
+                    onClick: function (ev) {
+                      var box = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form') : null
+                      if (!box) return
+                      var parts = []
+                      for (var qi = 0; qi < SOUL_GUIDE_QUESTIONS.length; qi++) {
+                        var q = SOUL_GUIDE_QUESTIONS[qi]
+                        var checked = box.querySelector('input[name="' + q.name + '"]:checked')
+                        if (checked) parts.push(checked.value)
+                      }
+                      var ta = box.querySelector('textarea[data-soul-text]')
+                      if (ta && parts.length) ta.value = parts.join('；') + '。'
+                    },
+                  }, '生成草稿')),
+                h('textarea', { className: 'ai-idp-textarea', placeholder: '例如：不确定时先说不确定，不猜不编。', 'data-soul-text': '1', defaultValue: soulDefault, style: { marginTop: '8px' } }),
+                h('input', { className: 'ai-idp-input', placeholder: '可选：修改说明（会记进版本历史）', 'data-soul-reason': '1', style: { marginTop: '8px' } }),
+                h('div', { className: 'ai-idp-actions' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button',
+                    className: 'ai-idp-btn-primary',
+                    disabled: ui.busy !== null,
+                    onClick: function (ev) {
+                      var box = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form') : null
+                      if (!box) return
+                      var ta = box.querySelector('textarea[data-soul-text]')
+                      var reasonInput = box.querySelector('input[data-soul-reason]')
+                      var text = ta ? ta.value : ''
+                      if (!text || !text.trim()) { patchUi({ error: { code: 'INVALID_ARGS', message: '灵魂文本不能为空' } }); return }
+                      var nowIso = new Date().toISOString()
+                      var newId = 'se-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
+                      var entries = (activeIdentity.soul && activeIdentity.soul.entries ? activeIdentity.soul.entries : []).map(function (e) {
+                        return { id: e.id, text: e.text, addedAt: e.addedAt, source: e.source }
+                      })
+                      entries.push({ id: newId, text: text.trim(), addedAt: nowIso, source: 'user' })
+                      writeSoulAction(activeIdentity.id, entries, reasonInput && reasonInput.value.trim() ? reasonInput.value.trim() : undefined, '已保存灵魂新版本')
+                    },
+                  }, '保存'))
+              )
+            }
+            if (form.kind === 'soulEdit') {
+              if (!activeIdentity) return null
+              var editSoul = activeIdentity.soul || { entries: [] }
+              var editEntries = editSoul.entries || []
+              var etarget = null
+              for (var eii = 0; eii < editEntries.length; eii++) {
+                if (editEntries[eii] && editEntries[eii].id === form.id) { etarget = editEntries[eii]; break }
+              }
+              if (!etarget) return null
+              var eold = etarget.text || ''
+              return h(
+                'div',
+                { className: 'ai-idp-form', style: { borderTop: '1px solid rgba(157,181,205,.12)', marginTop: '8px', paddingTop: '10px' } },
+                h('label', { className: 'ai-idp-field-label' }, '编辑灵魂条目'),
+                h('textarea', {
+                  className: 'ai-idp-textarea',
+                  defaultValue: eold,
+                  'data-soul-edit-text': '1',
+                  onInput: function (ev) {
+                    var box = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form') : null
+                    var preview = box ? box.querySelector('div[data-soul-diff]') : null
+                    if (preview) preview.innerHTML = soulDiffHtml(eold, ev.target.value)
+                  },
+                }),
+                h('div', { className: 'ai-idp-desc', style: { marginTop: '4px' } }, '红 = 删除，绿 = 新增（相对原文本逐行对比）。'),
+                h('div', { className: 'ai-idp-soul-diff', 'data-soul-diff': '1', dangerouslySetInnerHTML: { __html: soulDiffHtml(eold, eold) } }),
+                h('input', { className: 'ai-idp-input', placeholder: '可选：修改说明', 'data-soul-reason': '1', style: { marginTop: '8px' } }),
+                h('div', { className: 'ai-idp-actions' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button',
+                    className: 'ai-idp-btn-primary',
+                    disabled: ui.busy !== null,
+                    onClick: function (ev) {
+                      var box = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form') : null
+                      if (!box) return
+                      var ta = box.querySelector('textarea[data-soul-edit-text]')
+                      var reasonInput = box.querySelector('input[data-soul-reason]')
+                      var text = ta ? ta.value : ''
+                      if (!text || !text.trim()) { patchUi({ error: { code: 'INVALID_ARGS', message: '灵魂文本不能为空' } }); return }
+                      var entries = (activeIdentity.soul && activeIdentity.soul.entries ? activeIdentity.soul.entries : []).map(function (e) {
+                        return { id: e.id, text: e.id === form.id ? text.trim() : e.text, addedAt: e.addedAt, source: e.source }
+                      })
+                      writeSoulAction(activeIdentity.id, entries, reasonInput && reasonInput.value.trim() ? reasonInput.value.trim() : undefined, '已保存编辑')
+                    },
+                  }, '保存'))
+              )
+            }
+            if (form.kind === 'soulDelete') {
+              if (!activeIdentity) return null
+              return h('div', { className: 'ai-idp-confirm' },
+                h('div', { className: 'ai-idp-confirm-text' }, '确认删除这条灵魂「' + (form.text ? String(form.text).slice(0, 60) : '') + '」？删除会生成一个新版本，历史版本不会被抹掉。'),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button', className: 'ai-idp-btn-danger', disabled: ui.busy !== null,
+                    onClick: function () {
+                      var entries = (activeIdentity.soul && activeIdentity.soul.entries ? activeIdentity.soul.entries : []).filter(function (e) { return e.id !== form.id }).map(function (e) {
+                        return { id: e.id, text: e.text, addedAt: e.addedAt, source: e.source }
+                      })
+                      writeSoulAction(activeIdentity.id, entries, '删除灵魂条目', '已删除灵魂条目')
+                    },
+                  }, '确认删除')))
+            }
+            if (form.kind === 'soulClear') {
+              if (!activeIdentity) return null
+              var curVersion = (activeIdentity.soul && activeIdentity.soul.version) || 0
+              return h('div', { className: 'ai-idp-confirm' },
+                h('div', { className: 'ai-idp-confirm-text' }, '确认清空全部灵魂条目？当前 v' + curVersion + ' 的所有条目会被移除，并生成一个空的新版本；历史版本不会被抹掉，仍可回到旧版。'),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button', className: 'ai-idp-btn-danger', disabled: ui.busy !== null,
+                    onClick: function () { writeSoulAction(activeIdentity.id, [], '清空灵魂', '已清空灵魂') },
+                  }, '确认清空')))
+            }
+            if (form.kind === 'soulRevert') {
+              if (!activeIdentity) return null
+              var rvEntries = Array.isArray(form.entries) ? form.entries : []
+              return h('div', { className: 'ai-idp-confirm' },
+                h('div', { className: 'ai-idp-confirm-text' }, '确认回到 v' + form.target + '？会把该版本的 ' + rvEntries.length + ' 条条目复制为新的当前版本，历史不会丢。'),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button', className: 'ai-idp-btn-primary', disabled: ui.busy !== null,
+                    onClick: function () {
+                      var entries = rvEntries.map(function (e) {
+                        return { id: e.id, text: e.text, addedAt: e.addedAt, source: e.source || 'user' }
+                      })
+                      writeSoulAction(activeIdentity.id, entries, '回到 v' + form.target, '已回到 v' + form.target)
+                    },
+                  }, '确认回到此版')))
+            }
             return null
           }
 
           var tabBody = null
-          if (ui.tab === 'identity') tabBody = renderIdentityTab()
+          if (ui.tab === 'overview') tabBody = renderOverviewTab()
+          else if (ui.tab === 'soul') tabBody = renderSoulTab()
+          else if (ui.tab === 'capabilities') tabBody = renderCapabilitiesTab()
+          else if (ui.tab === 'identity') tabBody = renderIdentityTab()
           else if (ui.tab === 'persona') tabBody = renderPersonaTab()
           else if (ui.tab === 'memory') tabBody = renderMemoryTab()
           else if (ui.tab === 'distill') tabBody = renderDistillTab()
@@ -5076,7 +5589,9 @@
                 ? h('span', { className: 'ai-idp-badge' }, 'v' + snap.snapshot.version)
                 : null
             ),
-            h('div', { className: 'ai-idp-form', style: { paddingBottom: '4px' } }, renderIdentityPicker()),
+            (ui.tab === 'identity' || ui.tab === 'persona' || ui.tab === 'soul' || ui.tab === 'memory' || ui.tab === 'distill')
+              ? h('div', { className: 'ai-idp-form', style: { paddingBottom: '4px' } }, renderIdentityPicker())
+              : null,
             h('div', { className: 'ai-idp-form', style: { paddingTop: '0', paddingBottom: '4px' } }, renderTabBar()),
             snap.status === 'loading'
               ? h('div', { className: 'ai-idp-loading' }, '正在读取设置…')

@@ -12,6 +12,7 @@ import {
   readSoulHistory,
   readSoulState,
   revertSoulVersion,
+  writeSoulVersion,
   validateSoulState,
   parseSoulHistory,
 } from "../src/soul.js";
@@ -486,4 +487,148 @@ test("migrate 坏时间/空正文/非法文件名各自跳过并 warning，绝�
   } finally {
     rmrf(root);
   }
+});
+
+// ---------------------------------------------------------------------------
+// writeSoulVersion
+// ---------------------------------------------------------------------------
+
+test("writeSoulVersion：空灵魂写第一条 → v1/action=edit，active/history/loadSoulState 一致", async () => {
+  const { root, dir } = setup();
+  try {
+    const state = await writeSoulVersion(dir, {
+      expectVersion: 0,
+      entries: [{ id: "se-1", text: "不确定时先说不确定。", added_at: T1, source: "user" }],
+      at: T1,
+    });
+    assert.equal(state.version, 1);
+    assert.equal(state.entries.length, 1);
+    assert.equal(state.entries[0]!.id, "se-1");
+    assert.equal(state.entries[0]!.text, "不确定时先说不确定。");
+    assert.equal(state.entries[0]!.source, "user");
+    assert.equal(state.entries[0]!.added_at, T1);
+
+    assert.deepEqual(readSoulState(dir).state, state);
+    const history = readSoulHistory(dir);
+    assert.equal(history.length, 1);
+    assert.equal(history[0]!.version, 1);
+    assert.equal(history[0]!.action, "edit");
+    assert.equal(history[0]!.author, "user");
+    assert.deepEqual(loadSoulState(dir), state);
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("writeSoulVersion：编辑后 v2 文本变、id 保留，历史追加不删旧版", async () => {
+  const { root, dir } = setup();
+  try {
+    await writeSoulVersion(dir, {
+      expectVersion: 0,
+      entries: [{ id: "se-1", text: "原文", added_at: T1, source: "user" }],
+      at: T1,
+    });
+    const s2 = await writeSoulVersion(dir, {
+      expectVersion: 1,
+      entries: [{ id: "se-1", text: "改后文", added_at: T1, source: "user" }],
+      at: T2,
+      reason: "润色",
+    });
+    assert.equal(s2.version, 2);
+    assert.equal(s2.entries.length, 1);
+    assert.equal(s2.entries[0]!.id, "se-1");
+    assert.equal(s2.entries[0]!.text, "改后文");
+    const history = readSoulHistory(dir);
+    assert.equal(history.length, 2);
+    assert.equal(history[1]!.action, "edit");
+    assert.equal(history[1]!.reason, "润色");
+    assert.equal(history[0]!.entries[0]!.text, "原文"); // 旧版还在
+    assert.deepEqual(loadSoulState(dir), s2);
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("writeSoulVersion：清空生成空新版本，历史不删", async () => {
+  const { root, dir } = setup();
+  try {
+    await writeSoulVersion(dir, {
+      expectVersion: 0,
+      entries: [
+        { id: "se-1", text: "A", added_at: T1, source: "user" },
+        { id: "se-2", text: "B", added_at: T1, source: "user" },
+      ],
+      at: T1,
+    });
+    const s2 = await writeSoulVersion(dir, { expectVersion: 1, entries: [], at: T2, reason: "清空" });
+    assert.equal(s2.version, 2);
+    assert.deepEqual(s2.entries, []);
+    const history = readSoulHistory(dir);
+    assert.equal(history.length, 2);
+    assert.equal(history[0]!.entries.length, 2); // 旧版 2 条仍在
+    assert.deepEqual(loadSoulState(dir), s2);
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("writeSoulVersion：相同 entries no-op，返回当前版本且不新增历史", async () => {
+  const { root, dir } = setup();
+  try {
+    const s1 = await writeSoulVersion(dir, {
+      expectVersion: 0,
+      entries: [{ id: "se-1", text: "A", added_at: T1, source: "user" }],
+      at: T1,
+    });
+    const s2 = await writeSoulVersion(dir, {
+      expectVersion: 1,
+      entries: [{ id: "se-1", text: "A", added_at: T1, source: "user" }],
+      at: T2,
+    });
+    assert.equal(s2.version, 1);
+    assert.deepEqual(s2, s1);
+    assert.equal(readSoulHistory(dir).length, 1);
+    assert.deepEqual(tmpResidue(dir), []);
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("writeSoulVersion：expectVersion 冲突 → SOUL_VERSION_CONFLICT 且不写", async () => {
+  const { root, dir } = setup();
+  try {
+    await writeSoulVersion(dir, {
+      expectVersion: 0,
+      entries: [{ id: "se-1", text: "A", added_at: T1, source: "user" }],
+      at: T1,
+    });
+    const activeBefore = readActiveRaw(dir);
+    const historyBefore = readHistoryRaw(dir);
+    await assert.rejects(
+      () =>
+        writeSoulVersion(dir, {
+          expectVersion: 0,
+          entries: [{ id: "se-2", text: "B", added_at: T2, source: "user" }],
+          at: T2,
+        }),
+      (err: { code?: string }) => err.code === "SOUL_VERSION_CONFLICT",
+    );
+    assert.equal(readActiveRaw(dir), activeBefore);
+    assert.equal(readHistoryRaw(dir), historyBefore);
+  } finally {
+    rmrf(root);
+  }
+});
+
+test("parseSoulHistory 接受 action=edit（含可选 reason）", () => {
+  const lines =
+    [
+      JSON.stringify({ schema: 1, version: 1, at: T1, entries: [], action: "edit", author: "user" }),
+      JSON.stringify({ schema: 1, version: 2, at: T2, entries: [], action: "edit", author: "user", reason: "改" }),
+    ].join("\n") + "\n";
+  const parsed = parseSoulHistory(lines);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0]!.action, "edit");
+  assert.equal(parsed[1]!.action, "edit");
+  assert.equal(parsed[1]!.reason, "改");
 });

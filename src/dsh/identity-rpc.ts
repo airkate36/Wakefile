@@ -57,6 +57,7 @@ import {
   applyProviderTrust,
   clearProviderTrust,
 } from "../provider/trust.js";
+import { writeSoulVersion, type SoulEntry } from "../soul.js";
 import { readSessionLock } from "../session.js";
 import {
   PERSONA_PACK_LIMITS,
@@ -156,6 +157,7 @@ export const RPC_ENDPOINTS = [
   "setProviderTrust",
   "setAnchorMemory",
   "setWakeSettings",
+  "writeSoul",
   "restoreIdentityBackup",
   "deleteIdentityBackup",
   "exportIdentity",
@@ -1073,6 +1075,7 @@ export class IdentityRpcService {
       if (endpoint === "setProviderTrust") return await this.handleSetProviderTrust(payload, signal);
       if (endpoint === "setAnchorMemory") return await this.handleSetAnchorMemory(payload, signal);
       if (endpoint === "setWakeSettings") return await this.handleSetWakeSettings(payload, signal);
+      if (endpoint === "writeSoul") return await this.handleWriteSoul(payload, signal);
       if (endpoint === "restoreIdentityBackup") return await this.handleRestoreIdentityBackup(payload, signal);
       if (endpoint === "deleteIdentityBackup") return await this.handleDeleteIdentityBackup(payload, signal);
       if (endpoint === "exportIdentity") return await this.handleExportIdentity(payload, signal);
@@ -2882,6 +2885,56 @@ export class IdentityRpcService {
       include: include as ("persona" | "definition" | "soul" | "handoff" | "provider")[],
       maxChars,
       onError,
+    });
+    return this.ok(this.buildSnapshot());
+  }
+
+  /**
+   * v1.5.0: write a user-authored soul version (new / edit / delete / clear /
+   * revert-as-new). The whole desired entry set is passed; history stays
+   * append-only and the version check is optimistic. No session is required.
+   */
+  private async handleWriteSoul(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<SettingsSnapshot>> {
+    assertOnlyKeys(payload, ["identityId", "expectVersion", "entries", "reason"], "writeSoul payload");
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    const expectVersion = payload["expectVersion"];
+    if (typeof expectVersion !== "number" || !Number.isInteger(expectVersion) || expectVersion < 0) {
+      throw invalidArgs("expectVersion must be a non-negative integer.");
+    }
+    const rawEntries = payload["entries"];
+    if (!Array.isArray(rawEntries)) throw invalidArgs("entries must be an array.");
+    if (rawEntries.length > 200) throw invalidArgs("entries must not exceed 200 items.");
+    const entries: SoulEntry[] = rawEntries.map((row, i) => {
+      if (!isRecord(row)) throw invalidArgs(`entries[${i}] must be an object.`);
+      const id = row["id"];
+      const text = row["text"];
+      const addedAt = row["added_at"];
+      const source = row["source"];
+      if (typeof id !== "string" || id.trim() === "") throw invalidArgs(`entries[${i}].id must be a non-empty string.`);
+      if (typeof text !== "string") throw invalidArgs(`entries[${i}].text must be a string.`);
+      if (text.length > 4000) throw invalidArgs(`entries[${i}].text is too long.`);
+      if (typeof addedAt !== "string") throw invalidArgs(`entries[${i}].added_at must be a timestamp string.`);
+      if (typeof source !== "string" || source.trim() === "") throw invalidArgs(`entries[${i}].source must be a non-empty string.`);
+      const out: SoulEntry = { id, text, added_at: addedAt, source };
+      if (row["candidate_id"] !== undefined) {
+        if (typeof row["candidate_id"] !== "string") throw invalidArgs(`entries[${i}].candidate_id must be a string.`);
+        out.candidate_id = row["candidate_id"];
+      }
+      return out;
+    });
+    const reason = payload["reason"];
+    if (reason !== undefined && typeof reason !== "string") throw invalidArgs("reason must be a string.");
+    if (signal?.aborted) throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    const { identitiesDir } = this.dirs();
+    const identityDir = path.join(identitiesDir, identityId);
+    loadChoiceIdentity(identityDir, identityId);
+    await writeSoulVersion(identityDir, {
+      expectVersion,
+      entries,
+      ...(reason !== undefined ? { reason } : {}),
     });
     return this.ok(this.buildSnapshot());
   }
