@@ -3876,6 +3876,7 @@
               notice: '',
               error: null,
               form: null,
+              history: null,
             }
           })
           var ui = uiState[0]
@@ -4014,6 +4015,78 @@
           function chooseIdentity(id) {
             gsWrite(GLOBAL_ACTIVE_ID_KEY, id)
             patchUi({ activeId: id, notice: '', error: null, form: null })
+          }
+
+          function openHistory(identityId) {
+            patchUi({ history: { identityId: identityId, loading: true, error: null, versions: [] }, form: null, error: null })
+            rpcCall(rpc, 'listDefinitionHistory', { identityId: identityId }).then(function (res) {
+              if (!mountedRef.current) return
+              if (!res || !res.ok) {
+                patchUi({ history: { identityId: identityId, loading: false, error: (res && res.error) || { code: 'STATE_IO_ERROR', message: '定义历史读取失败' }, versions: [] } })
+                return
+              }
+              patchUi({ history: { identityId: identityId, loading: false, error: null, versions: (res.value && res.value.versions) || [] } })
+            }, function (e) {
+              if (mountedRef.current) patchUi({ history: { identityId: identityId, loading: false, error: e || { code: 'STATE_IO_ERROR', message: '定义历史读取失败' }, versions: [] } })
+            })
+          }
+
+          function revertDefinitionAction(identityId, expectVersion, targetVersion) {
+            return runAction('revertDefinition', function () {
+              return rpcCall(rpc, 'revertDefinition', { identityId: identityId, expectVersion: expectVersion, targetVersion: targetVersion }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '定义回滚失败' }
+                if (res.value) globalSet('ready', res.value, null)
+                patchUi({ notice: '定义已回滚到 v' + targetVersion + '（生成新版本）', form: null, history: null })
+              })
+            })
+          }
+
+          function exportIdentityAction(identityId) {
+            return runAction('exportIdentity', function () {
+              return rpcCall(rpc, 'exportIdentity', { identityId: identityId }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '导出失败' }
+                if (res.value && res.value.snapshot) globalSet('ready', res.value.snapshot, null)
+                patchUi({ notice: '已导出 ' + res.value.fileCount + ' 个文件到 ' + res.value.directory })
+              })
+            })
+          }
+
+          function importIdentityAction(packagePath, asName) {
+            return runAction('importIdentity', function () {
+              var payload = { packagePath: packagePath }
+              if (asName) payload.as = asName
+              return rpcCall(rpc, 'importIdentity', payload).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '导入失败' }
+                if (res.value && res.value.snapshot) {
+                  globalSet('ready', res.value.snapshot, null)
+                  gsWrite(GLOBAL_ACTIVE_ID_KEY, res.value.identityId)
+                  patchUi({ notice: '已导入身份「' + res.value.identityId + '」', form: null, activeId: res.value.identityId })
+                } else {
+                  patchUi({ notice: '已导入身份', form: null })
+                  return refreshGlobalSnapshot(rpc)
+                }
+              })
+            })
+          }
+
+          function restoreBackupAction(backupId) {
+            return runAction('restoreBackup', function () {
+              return rpcCall(rpc, 'restoreIdentityBackup', { backupId: backupId }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '恢复备份失败' }
+                if (res.value) globalSet('ready', res.value, null)
+                patchUi({ notice: '回收站备份已恢复', form: null })
+              })
+            })
+          }
+
+          function deleteBackupAction(backupId) {
+            return runAction('deleteBackup', function () {
+              return rpcCall(rpc, 'deleteIdentityBackup', { backupId: backupId, confirm: backupId }).then(function (res) {
+                if (!res || !res.ok) throw (res && res.error) || { code: 'STATE_IO_ERROR', message: '清除备份失败' }
+                if (res.value) globalSet('ready', res.value, null)
+                patchUi({ notice: '回收站备份已清除', form: null })
+              })
+            })
           }
 
           function saveDefinition(identityId, expectVersion, text) {
@@ -4243,20 +4316,57 @@
                   'div',
                   { className: 'ai-idp-trail' },
                   h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'editDefinition', identityId: idn.id } }) } }, '编辑定义'),
+                  h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { openHistory(idn.id) } }, '历史'),
+                  h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { exportIdentityAction(idn.id) } }, '导出'),
                   h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'deleteIdentity', identityId: idn.id } }) } }, '删除')
                 )
               )
             })
+            var historyNode = null
+            if (ui.history) {
+              var hv = ui.history
+              var histName = hv.identityId
+              var histIdentity = snapIdentity(snap.snapshot, hv.identityId)
+              if (histIdentity) histName = histIdentity.name || histIdentity.id
+              var currentVersion = histIdentity ? (histIdentity.definitionVersion || 0) : 0
+              var histRows = hv.loading
+                ? h('div', { className: 'ai-idp-empty' }, '正在读取定义历史…')
+                : (hv.error
+                    ? h(AlertBlock, { error: hv.error })
+                    : (hv.versions.length === 0
+                        ? h('div', { className: 'ai-idp-empty' }, '还没有定义历史')
+                        : hv.versions.slice().reverse().map(function (v) {
+                            return h('div', { key: 'hist-' + v.version, className: 'ai-idp-item' },
+                              h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'history', size: 14 })),
+                              h('div', { className: 'ai-idp-body' },
+                                h('div', { className: 'ai-idp-item-title' }, 'v' + v.version + (v.version === currentVersion ? ' · 当前' : '')),
+                                h('div', { className: 'ai-idp-desc' }, (v.at ? formatTime(v.at) + ' · ' : '') + (v.author || '') + (v.reason ? ' · ' + v.reason : '')),
+                                h('div', { className: 'ai-idp-desc', style: { whiteSpace: 'pre-wrap' } }, (v.text || '（空定义）').slice(0, 240))),
+                              h('div', { className: 'ai-idp-trail' },
+                                v.version !== currentVersion
+                                  ? h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'revertDefinition', identityId: hv.identityId, expectVersion: currentVersion, targetVersion: v.version } }) } }, '回滚到此版')
+                                  : null
+                              )
+                            )
+                          })))
+              historyNode = h('div', { className: 'ai-idp-form', style: { marginTop: '8px', paddingTop: '8px' } },
+                h('div', { className: 'ai-idp-group' }, '定义历史 · ' + histName),
+                histRows,
+                h('div', { className: 'ai-idp-actions' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ history: null, form: null }) } }, '关闭历史')))
+            }
             return h(
               'div',
               null,
               h('div', { className: 'ai-idp-group' }, '身份列表（' + identities.length + '）'),
               identities.length ? rows : h('div', { className: 'ai-idp-empty' }, '暂无身份'),
+              historyNode,
               h('div', { className: 'ai-idp-sep' }),
               h(
                 'div',
                 { className: 'ai-idp-actions', style: { justifyContent: 'flex-start', padding: '0 12px 8px' } },
-                h('button', { type: 'button', className: 'ai-idp-btn', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'createIdentity' } }) } }, '新建身份')
+                h('button', { type: 'button', className: 'ai-idp-btn', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'createIdentity' } }) } }, '新建身份'),
+                h('button', { type: 'button', className: 'ai-idp-btn', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'importIdentity' }, error: null }) } }, '导入身份')
               )
             )
           }
@@ -4632,7 +4742,11 @@
                 h('div', { className: 'ai-idp-avatar' }, h(Icon, { name: 'history', size: 14 })),
                 h('div', { className: 'ai-idp-body' },
                   h('div', { className: 'ai-idp-item-title' }, b.slug),
-                  h('div', { className: 'ai-idp-desc' }, 'uid ' + b.uid + ' · ' + (b.deletedAt ? formatTime(b.deletedAt) : '') + (b.forced ? ' · 强制' : ''))))
+                  h('div', { className: 'ai-idp-desc' }, 'uid ' + b.uid + ' · ' + (b.deletedAt ? formatTime(b.deletedAt) : '') + (b.forced ? ' · 强制' : '')),
+                  h('div', { className: 'ai-idp-desc' }, b.backupId)),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'restoreBackup', backupId: b.backupId, slug: b.slug } }) } }, '恢复'),
+                  h('button', { type: 'button', className: 'ai-idp-edit', disabled: ui.busy !== null, onClick: function () { patchUi({ form: { kind: 'deleteBackup', backupId: b.backupId, slug: b.slug } }) } }, '清除')))
             })
             return h(
               'div',
@@ -4647,7 +4761,11 @@
                   h('div', { className: 'ai-idp-desc', style: { whiteSpace: 'normal', overflow: 'visible' } }, 'state: ' + paths.stateDir))),
               h('div', { className: 'ai-idp-group' }, '回收站（' + backups.length + '）'),
               backups.length ? rows : h('div', { className: 'ai-idp-empty' }, '回收站为空'),
-              h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), '回收站恢复、导入导出、定义历史恢复暂为只读，请走 CLI。')
+              h('div', { className: 'ai-idp-group' }, '导入 / 导出'),
+              h('div', { className: 'ai-idp-actions', style: { justifyContent: 'flex-start', padding: '0 12px 8px' } },
+                h('button', { type: 'button', className: 'ai-idp-btn', disabled: ui.busy !== null || !activeId, onClick: function () { exportIdentityAction(activeId) } }, '导出当前身份'),
+                h('button', { type: 'button', className: 'ai-idp-btn', disabled: ui.busy !== null || !activeId, onClick: function () { patchUi({ form: { kind: 'importIdentity' }, error: null }) } }, '导入身份包')),
+              h('div', { className: 'ai-idp-footer' }, h(Icon, { name: 'info', size: 12 }), '导出写到 state/exports；导入须填本机绝对路径。回收站恢复/清除与定义历史会先在界面确认。')
             )
           }
 
@@ -4882,6 +5000,51 @@
                   }, '保存映射')
                 )
               )
+            }
+            if (form.kind === 'revertDefinition') {
+              var revertIdn = snapIdentity(snap.snapshot, form.identityId)
+              var revertName = revertIdn ? (revertIdn.name || revertIdn.id) : form.identityId
+              return h('div', { className: 'ai-idp-confirm' },
+                h('div', { className: 'ai-idp-confirm-text' }, '确认把「' + revertName + '」的定义回滚到 v' + form.targetVersion + '？当前 v' + form.expectVersion + ' 会保留，回滚会生成一个新版本。'),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', { type: 'button', className: 'ai-idp-btn-primary', disabled: ui.busy !== null, onClick: function () { revertDefinitionAction(form.identityId, form.expectVersion, form.targetVersion) } }, '确认回滚')))
+            }
+            if (form.kind === 'restoreBackup') {
+              return h('div', { className: 'ai-idp-confirm' },
+                h('div', { className: 'ai-idp-confirm-text' }, '确认恢复回收站备份「' + form.slug + '」？如果同名身份已存在，会拒绝覆盖。'),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', { type: 'button', className: 'ai-idp-btn-primary', disabled: ui.busy !== null, onClick: function () { restoreBackupAction(form.backupId) } }, '确认恢复')))
+            }
+            if (form.kind === 'deleteBackup') {
+              return h('div', { className: 'ai-idp-confirm' },
+                h('div', { className: 'ai-idp-confirm-text' }, '确认永久清除回收站备份「' + form.slug + '」？清除后不能从本机回收站恢复；身份已解绑的会话记录也会失去恢复源。'),
+                h('div', { className: 'ai-idp-trail' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', { type: 'button', className: 'ai-idp-btn-danger', disabled: ui.busy !== null, onClick: function () { deleteBackupAction(form.backupId) } }, '确认清除')))
+            }
+            if (form.kind === 'importIdentity') {
+              return h('div', { className: 'ai-idp-form', style: { borderTop: '1px solid rgba(157,181,205,.12)', marginTop: '8px', paddingTop: '10px' } },
+                h('label', { className: 'ai-idp-field-label' }, '导入身份包'),
+                h('input', { className: 'ai-idp-input', placeholder: '身份包绝对路径，例如 C:\\work\\alpha\\state\\tmp\\alpha-identity', 'data-import-path': '1' }),
+                h('input', { className: 'ai-idp-input', placeholder: '可选：新 slug（留空沿用包内 slug）', 'data-import-as': '1', style: { marginTop: '8px' } }),
+                h('div', { className: 'ai-idp-desc', style: { marginTop: '6px' } }, '会校验 manifest 和文件哈希；默认拒绝覆盖现有身份或复用已有 uid。'),
+                h('div', { className: 'ai-idp-actions' },
+                  h('button', { type: 'button', className: 'ai-idp-btn', onClick: function () { patchUi({ form: null }) } }, '取消'),
+                  h('button', {
+                    type: 'button', className: 'ai-idp-btn-primary', disabled: ui.busy !== null,
+                    onClick: function (ev) {
+                      var box = ev.target && ev.target.closest ? ev.target.closest('.ai-idp-form') : null
+                      if (!box) return
+                      var pathInput = box.querySelector('input[data-import-path]')
+                      var asInput = box.querySelector('input[data-import-as]')
+                      var pkg = pathInput ? pathInput.value.trim() : ''
+                      var asName = asInput ? asInput.value.trim() : ''
+                      if (!pkg) { patchUi({ error: { code: 'INVALID_ARGS', message: '身份包路径不能为空' } }); return }
+                      importIdentityAction(pkg, asName)
+                    },
+                  }, '开始导入')))
             }
             return null
           }

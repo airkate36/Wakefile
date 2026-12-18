@@ -27,6 +27,8 @@ import {
   effectiveDefinition,
   initialDefinitionRecord,
   isDefinitionOverSoftLimit,
+  loadDefinitionHistory,
+  revertDefinition,
   setDefinition,
   writeInitialDefinitionHistory,
   type DefinitionAuthor,
@@ -80,8 +82,12 @@ import { HostArchiveError, type HostSessionsAdapter, type HostSessionSnapshot, t
 import {
   deleteIdentity as hostDeleteIdentity,
   previewIdentityDelete,
+  resolveBackupDir,
+  restoreIdentity as hostRestoreIdentity,
   type IdentityDeletePreview,
 } from "../identity-delete.js";
+import { exportIdentity as hostExportIdentity } from "../export.js";
+import { importIdentity as hostImportIdentity } from "../import.js";
 import {
   buildSettingsSnapshot,
   loadSettingsOverrides,
@@ -150,6 +156,12 @@ export const RPC_ENDPOINTS = [
   "setProviderTrust",
   "setAnchorMemory",
   "setWakeSettings",
+  "restoreIdentityBackup",
+  "deleteIdentityBackup",
+  "exportIdentity",
+  "importIdentity",
+  "listDefinitionHistory",
+  "revertDefinition",
 ] as const;
 export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number];
 
@@ -1061,6 +1073,12 @@ export class IdentityRpcService {
       if (endpoint === "setProviderTrust") return await this.handleSetProviderTrust(payload, signal);
       if (endpoint === "setAnchorMemory") return await this.handleSetAnchorMemory(payload, signal);
       if (endpoint === "setWakeSettings") return await this.handleSetWakeSettings(payload, signal);
+      if (endpoint === "restoreIdentityBackup") return await this.handleRestoreIdentityBackup(payload, signal);
+      if (endpoint === "deleteIdentityBackup") return await this.handleDeleteIdentityBackup(payload, signal);
+      if (endpoint === "exportIdentity") return await this.handleExportIdentity(payload, signal);
+      if (endpoint === "importIdentity") return await this.handleImportIdentity(payload, signal);
+      if (endpoint === "listDefinitionHistory") return await this.handleListDefinitionHistory(payload, signal);
+      if (endpoint === "revertDefinition") return await this.handleRevertDefinition(payload, signal);
       return await this.handleSetDefinition(payload, signal);
     } catch (error) {
       return { ok: false, error: rpcFailure(error) };
@@ -2837,6 +2855,166 @@ export class IdentityRpcService {
       include: include as ("persona" | "definition" | "handoff" | "provider")[],
       maxChars,
       onError,
+    });
+    return this.ok(this.buildSnapshot());
+  }
+
+  // -------------------------------------------------------------------------
+  // v1.3.0: system page actions (recycle bin, package I/O, definition history)
+  // -------------------------------------------------------------------------
+
+  private backupIdFromPayload(payload: Record<string, unknown>, key = "backupId"): string {
+    const raw = payload[key];
+    if (
+      typeof raw !== "string" ||
+      raw.length === 0 ||
+      raw.length > 200 ||
+      raw === "." ||
+      raw === ".." ||
+      raw.includes("..") ||
+      !/^[A-Za-z0-9._-]+$/.test(raw)
+    ) {
+      throw invalidArgs("backupId must be a plain recycle-bin entry name.");
+    }
+    const { stateDir } = this.dirs();
+    const backupDir = path.resolve(resolveBackupDir({ backup: raw, stateDir }));
+    const trashRoot = path.resolve(stateDir, "trash", "identities");
+    if (path.dirname(backupDir) !== trashRoot) {
+      throw invalidArgs("backupId must name an entry in the recycle bin.");
+    }
+    return backupDir;
+  }
+
+  private async handleRestoreIdentityBackup(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<SettingsSnapshot>> {
+    assertOnlyKeys(payload, ["backupId"], "restoreIdentityBackup payload");
+    const backupDir = this.backupIdFromPayload(payload);
+    if (signal?.aborted) throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    const { identitiesDir, stateDir } = this.dirs();
+    hostRestoreIdentity({ backup: backupDir, identitiesDir, stateDir });
+    return this.ok(this.buildSnapshot());
+  }
+
+  private async handleDeleteIdentityBackup(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<SettingsSnapshot>> {
+    assertOnlyKeys(payload, ["backupId", "confirm"], "deleteIdentityBackup payload");
+    const backupDir = this.backupIdFromPayload(payload);
+    const backupId = path.basename(backupDir);
+    const confirm = payload["confirm"];
+    if (typeof confirm !== "string" || confirm !== backupId) {
+      throw invalidArgs("confirm must equal backupId to permanently delete a backup.");
+    }
+    if (signal?.aborted) throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    if (!fs.existsSync(backupDir)) throw invalidArgs("备份不存在或已被移除。");
+    fs.rmSync(backupDir, { recursive: true, force: true });
+    return this.ok(this.buildSnapshot());
+  }
+
+  private async handleExportIdentity(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<{ identityId: string; directory: string; fileCount: number; snapshot: SettingsSnapshot }>> {
+    assertOnlyKeys(payload, ["identityId"], "exportIdentity payload");
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    if (signal?.aborted) throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    const { identitiesDir, stateDir } = this.dirs();
+    const identityDir = path.join(identitiesDir, identityId);
+    loadChoiceIdentity(identityDir, identityId);
+    const outRoot = path.join(stateDir, "exports");
+    fs.mkdirSync(outRoot, { recursive: true });
+    const result = hostExportIdentity(identityDir, { outDir: outRoot });
+    return this.ok({
+      identityId,
+      directory: result.packageDir,
+      fileCount: result.fileCount,
+      snapshot: this.buildSnapshot(),
+    });
+  }
+
+  private async handleImportIdentity(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<{ identityId: string; uid: string; snapshot: SettingsSnapshot }>> {
+    assertOnlyKeys(payload, ["packagePath", "as", "keepUid"], "importIdentity payload");
+    const packagePath = payload["packagePath"];
+    if (typeof packagePath !== "string" || packagePath.trim().length === 0 || packagePath.length > 2048) {
+      throw invalidArgs("packagePath must be a non-empty absolute directory path.");
+    }
+    if (!path.isAbsolute(packagePath.trim())) {
+      throw invalidArgs("packagePath must be an absolute directory path.");
+    }
+    const asRaw = payload["as"];
+    let as: string | undefined;
+    if (asRaw !== undefined && asRaw !== null && asRaw !== "") {
+      as = requireSlug(asRaw, "as");
+    }
+    const keepUid = payload["keepUid"];
+    if (keepUid !== undefined && typeof keepUid !== "boolean") {
+      throw invalidArgs("keepUid must be a boolean.");
+    }
+    if (signal?.aborted) throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    const { identitiesDir } = this.dirs();
+    const result = hostImportIdentity(packagePath.trim(), {
+      ...(as !== undefined ? { as } : {}),
+      ...(keepUid === true ? { keepUid: true } : {}),
+      env: { ...process.env, WAKEFILE_HOME: path.dirname(identitiesDir) },
+    });
+    return this.ok({ identityId: result.id, uid: result.uid, snapshot: this.buildSnapshot() });
+  }
+
+  private async handleListDefinitionHistory(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<{ versions: Array<{ version: number; at: string; author: string; reason: string | null; text: string }> }>> {
+    assertOnlyKeys(payload, ["identityId"], "listDefinitionHistory payload");
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    if (signal?.aborted) throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    const { identitiesDir } = this.dirs();
+    const identityDir = path.join(identitiesDir, identityId);
+    loadChoiceIdentity(identityDir, identityId);
+    let versions: ReturnType<typeof loadDefinitionHistory>;
+    try {
+      versions = loadDefinitionHistory(identityDir);
+    } catch {
+      throw new AgentIdentityError("DEFINITION_INVALID", "定义历史无法读取，请检查记录文件。");
+    }
+    return this.ok({
+      versions: versions.map((v) => ({
+        version: v.version,
+        at: v.at,
+        author: v.author,
+        reason: v.reason ?? null,
+        text: v.text,
+      })),
+    });
+  }
+
+  private async handleRevertDefinition(
+    payload: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<RpcResult<SettingsSnapshot>> {
+    assertOnlyKeys(payload, ["identityId", "expectVersion", "targetVersion"], "revertDefinition payload");
+    const identityId = requireSlug(payload["identityId"], "identityId");
+    const expectVersion = payload["expectVersion"];
+    const targetVersion = payload["targetVersion"];
+    if (typeof expectVersion !== "number" || !Number.isInteger(expectVersion) || expectVersion < 0) {
+      throw invalidArgs("expectVersion must be a non-negative integer.");
+    }
+    if (typeof targetVersion !== "number" || !Number.isInteger(targetVersion) || targetVersion < 0) {
+      throw invalidArgs("targetVersion must be a non-negative integer.");
+    }
+    if (signal?.aborted) throw new AgentIdentityError("STATE_IO_ERROR", "Request was aborted.");
+    const { identitiesDir } = this.dirs();
+    const identityDir = path.join(identitiesDir, identityId);
+    loadChoiceIdentity(identityDir, identityId);
+    await revertDefinition(identityDir, targetVersion, {
+      author: "user",
+      expectVersion,
+      reason: "从全局设置页回滚定义",
     });
     return this.ok(this.buildSnapshot());
   }
