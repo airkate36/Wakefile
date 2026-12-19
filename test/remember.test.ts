@@ -521,10 +521,178 @@ test("cli: remember missing text / blank text → INVALID_ARGS non-zero", async 
   }
 });
 
+test("cli: wake --query drives provider recall and --json never echoes it", async (t) => {
+  const home = makeTempDir();
+  t.after(() => rmTemp(home));
+  const dir = path.join(home, "identities", "nova");
+  writeIdentity(dir, { uid: TEST_UID, id: "nova", name: "Nova", description: "seed" });
+  writeDirFile(
+    dir,
+    "providers.json",
+    JSON.stringify({
+      schema: 1,
+      default: "local",
+      providers: { local: { type: "local", data_dir: "memory", trusted: true } }
+    })
+  );
+  writeDirFile(
+    dir,
+    "wake.json",
+    JSON.stringify({
+      schema: 1,
+      events: { session_start: { include: ["persona", "handoff", "provider"] } }
+    })
+  );
+  // Store a fact whose substring the query will match (local recall is substring).
+  const remember = runCliProcess(["remember", dir, "dynamic query marker fact"], home);
+  assert.equal(remember.status, 0, remember.stderr);
+
+  // --query drives recall: a query matching the stored fact pulls it in, even
+  // though the identity description ("seed") would not.
+  const query = "query marker";
+  const plain = runCliProcess(["wake", dir, "--dry-run", "--query", query], home);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, /dynamic query marker fact/);
+
+  // --json output must not echo the query text (the query is not part of the
+  // WakeResult and is never logged).
+  const secret = "SUPERSECRETQUERYX";
+  const json = runCliProcess(["wake", dir, "--dry-run", "--query", secret, "--json"], home);
+  assert.equal(json.status, 0, json.stderr);
+  assert.ok(!json.stdout.includes(secret));
+  assert.ok(!json.stderr.includes(secret));
+});
+
+test("cli: remember --keywords/--importance with a local provider → MEMORY_FIELD_UNSUPPORTED, zero write", async (t) => {
+  const home = makeTempDir();
+  t.after(() => rmTemp(home));
+  const dir = path.join(home, "identities", "nova");
+  writeIdentity(dir, { uid: TEST_UID, id: "nova", name: "Nova" });
+  writeDirFile(
+    dir,
+    "providers.json",
+    JSON.stringify({
+      schema: 1,
+      providers: { local: { type: "local", data_dir: "memory", trusted: true } }
+    })
+  );
+  const memoryFile = path.join(dir, "memory", "local-memory.jsonl");
+
+  const withKeywords = runCliProcess(
+    ["remember", dir, "fact", "--keywords", "alpha,beta"],
+    home
+  );
+  assert.notEqual(withKeywords.status, 0);
+  assert.equal(withKeywords.stdout, "");
+  assert.match(withKeywords.stderr, /MEMORY_FIELD_UNSUPPORTED/);
+  assert.equal(existsSync(memoryFile), false);
+
+  const withImportance = runCliProcess(
+    ["remember", dir, "fact", "--importance", "0.9"],
+    home
+  );
+  assert.notEqual(withImportance.status, 0);
+  assert.match(withImportance.stderr, /MEMORY_FIELD_UNSUPPORTED/);
+  assert.equal(existsSync(memoryFile), false);
+});
+
+test("cli: remember invalid --keywords/--importance → INVALID_ARGS, zero write", async (t) => {
+  const home = makeTempDir();
+  t.after(() => rmTemp(home));
+  const dir = path.join(home, "identities", "nova");
+  writeIdentity(dir, { uid: TEST_UID, id: "nova", name: "Nova" });
+  writeDirFile(
+    dir,
+    "providers.json",
+    JSON.stringify({
+      schema: 1,
+      providers: { local: { type: "local", data_dir: "memory", trusted: true } }
+    })
+  );
+  const memoryFile = path.join(dir, "memory", "local-memory.jsonl");
+
+  // 0 keywords after trimming separators; 9/10/11 exceed memory's 8-keyword
+  // normalization limit; >20 code points each.
+  for (const bad of [
+    "",
+    ",,,",
+    Array.from({ length: 9 }, (_, i) => `k${i}`).join(","),
+    Array.from({ length: 10 }, (_, i) => `k${i}`).join(","),
+    Array.from({ length: 11 }, (_, i) => `k${i}`).join(","),
+    "a".repeat(21)
+  ]) {
+    const res = runCliProcess(["remember", dir, "fact", "--keywords", bad], home);
+    assert.notEqual(res.status, 0, `keywords=${JSON.stringify(bad)}`);
+    assert.match(res.stderr, /INVALID_ARGS/);
+    assert.equal(existsSync(memoryFile), false);
+  }
+
+  // NaN, Infinity, below 0.05, above 1.0.
+  for (const bad of ["abc", "Infinity", "0.04", "1.01"]) {
+    const res = runCliProcess(["remember", dir, "fact", "--importance", bad], home);
+    assert.notEqual(res.status, 0, `importance=${JSON.stringify(bad)}`);
+    assert.match(res.stderr, /INVALID_ARGS/);
+    assert.equal(existsSync(memoryFile), false);
+  }
+});
+
+test("cli: remember accepts eight keywords and sends bound metadata to a capable MCP server", (t) => {
+  const home = makeTempDir();
+  t.after(() => rmTemp(home));
+  const dir = path.join(home, "identities", "nova");
+  writeIdentity(dir, { uid: TEST_UID, id: "nova", name: "Nova" });
+  const recordPath = path.join(dir, "remember.jsonl");
+  const provider = applyProviderTrust(
+    {
+      type: "mcp",
+      command: process.execPath,
+      args: [FIXTURE, "normal"],
+      trusted: true,
+      env: { FIXTURE_REMEMBER_FILE: recordPath },
+      tools: {
+        recall: { tool: "memory_search", args: { query: "$query", limit: "$limit" } },
+        remember: {
+          tool: "memory_remember",
+          args: { text: "$text", keywords: "$keywords", importance: "$importance" }
+        }
+      }
+    },
+    true
+  );
+  writeDirFile(
+    dir,
+    "providers.json",
+    JSON.stringify({ schema: 1, default: "mcp", providers: { mcp: provider } })
+  );
+  const res = runCliProcess(
+    [
+      "remember",
+      dir,
+      "--keywords",
+      "k1,k2,k3,k4,k5,k6,k7,k8",
+      "--importance",
+      "0.9",
+      "bound through cli"
+    ],
+    home
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const calls = readFileSync(recordPath, "utf8")
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => JSON.parse(line) as { arguments: Record<string, unknown> });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.arguments, {
+    text: "bound through cli",
+    keywords: "k1,k2,k3,k4,k5,k6,k7,k8",
+    importance: 0.9
+  });
+});
+
 test("version: --version matches package.json and VERSION, and help lists remember", (t) => {
   const home = makeTempDir();
   t.after(() => rmTemp(home));
-  assert.equal(ROOT_PACKAGE.version, "1.5.2");
+  assert.equal(ROOT_PACKAGE.version, "1.5.4");
   assert.equal(VERSION, ROOT_PACKAGE.version);
 
   const version = runCliProcess(["--version"], home);

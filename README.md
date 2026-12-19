@@ -55,8 +55,8 @@ wakefile wake ./.demo --dry-run
 | --- | --- |
 | `wakefile init <id> [--dir <path>]` | 初始化身份目录 |
 | `wakefile list` / `show <id\|path>` | 列出 / 查看身份 |
-| `wakefile wake <id\|path> [--dry-run] [--json] [--strict]` | 生成唤醒提示词；`--session` 写会话锁 |
-| `wakefile remember <id\|path> "text"` | 向当前生效的 provider 写一条记忆 |
+| `wakefile wake <id\|path> [--dry-run] [--json] [--strict]` | 生成唤醒提示词；`--session` 写会话锁，`--anchor <sid>` 接续锚点，`--query` 覆盖召回查询 |
+| `wakefile remember <id\|path> "text"` | 向当前生效的 provider 写一条记忆（可带 `--session` / `--keywords` / `--importance`） |
 | `wakefile recall <id\|path> "query"` | 从记忆 provider 召回 |
 | `wakefile define show\|set\|history\|revert ...` | 身份定义与版本历史 |
 | `wakefile soul show\|history\|revert\|migrate ...` | 灵魂文本与版本历史（查看/回滚/迁移） |
@@ -81,7 +81,7 @@ wakefile wake ./.demo --dry-run
 }
 ```
 
-要点：`export --out <dir>` 的 `<dir>` 是**父目录**，实际写到 `<dir>/<id>-identity/`；`import <dir>` 既接受该 `<id>-identity/` 目录，也接受它的父目录。`soul migrate` 要求旧 `soul/*.md` 首行为 `<!-- candidate <id> | accepted at <ISO> | evidence: N quotes (transcript) -->`。`recall` 无 provider 时退出码 1；`show` 区分空 handoff `(empty)` 与缺失 `(missing)`；`wake --dry-run` 只打印中性提示、不落盘。
+要点：`export --out <dir>` 的 `<dir>` 是**父目录**，实际写到 `<dir>/<id>-identity/`；`import <dir>` 既接受该 `<id>-identity/` 目录，也接受它的父目录。`soul migrate` 要求旧 `soul/*.md` 首行为 `<!-- candidate <id> | accepted at <ISO> | evidence: N quotes (transcript) -->`。`recall` 无 provider 时退出码 1；`show` 区分空 handoff `(empty)` 与缺失 `(missing)`；`wake --dry-run` 只打印中性提示、不落盘。`wake --query` 覆盖 Memory 段召回查询，`--anchor` 接续旧会话并额外召回锚点链（需 `agent-memory-mcp >= 0.3.0`，见 example 03）。
 
 ## 示例
 
@@ -91,7 +91,7 @@ wakefile wake ./.demo --dry-run
 | --- | --- | --- |
 | [`examples/01-persona-only/`](examples/01-persona-only/) | 无 provider | 纯 persona + handoff 即可唤醒 |
 | [`examples/02-local-jsonl/`](examples/02-local-jsonl/) | `providers.json` + `memory/local-memory.jsonl` | 内置 local JSONL 可召回、可 `remember` |
-| [`examples/03-agent-memory-mcp/`](examples/03-agent-memory-mcp/) | MCP provider 配置 | 换后端不改身份；需另装 `agent-memory-mcp` |
+| [`examples/03-agent-memory-mcp/`](examples/03-agent-memory-mcp/) | MCP provider 配置 | 换后端不改身份；需另装 `agent-memory-mcp`（`>= 0.3.0`） |
 
 ## 在 DSH 里使用
 

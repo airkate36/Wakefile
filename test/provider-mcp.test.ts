@@ -225,6 +225,50 @@ test("mcp: env whitelist lets through OS vars, drops secrets, expands ${IDENTITY
   assert.equal(probe.has_path, true);
 });
 
+test("mcp: child env forces PYTHONUTF8/PYTHONIOENCODING for Python children", async (t) => {
+  const dir = makeTempDir();
+  t.after(() => rmTemp(dir));
+  const probePath = `${dir}/probe.json`;
+  writeMcp(
+    dir,
+    baseProvider({ env: { FIXTURE_PROBE_FILE: probePath } })
+  );
+
+  await recallForWake({ identityDir: dir, uid: "u1", query: "deadline" });
+
+  const probe = JSON.parse(readFileSync(probePath, "utf8")) as {
+    python_utf8: string | null;
+    python_io_encoding: string | null;
+  };
+  assert.equal(probe.python_utf8, "1");
+  assert.equal(probe.python_io_encoding, "utf-8");
+});
+
+test("mcp: explicit config.env overrides the UTF-8 defaults", async (t) => {
+  const dir = makeTempDir();
+  t.after(() => rmTemp(dir));
+  const probePath = `${dir}/probe.json`;
+  writeMcp(
+    dir,
+    baseProvider({
+      env: {
+        FIXTURE_PROBE_FILE: probePath,
+        PYTHONUTF8: "0",
+        PYTHONIOENCODING: "latin-1"
+      }
+    })
+  );
+
+  await recallForWake({ identityDir: dir, uid: "u1", query: "deadline" });
+
+  const probe = JSON.parse(readFileSync(probePath, "utf8")) as {
+    python_utf8: string | null;
+    python_io_encoding: string | null;
+  };
+  assert.equal(probe.python_utf8, "0");
+  assert.equal(probe.python_io_encoding, "latin-1");
+});
+
 test("mcp: hang → PROVIDER_TIMEOUT and child process is killed", async (t) => {
   const dir = makeTempDir();
   t.after(() => rmTemp(dir));

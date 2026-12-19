@@ -68,6 +68,14 @@ export interface ProvidersConfig {
 
 export type WakeSectionKind = WakeInclude | "anchor";
 
+/** Where the effective provider recall query came from (never the query text). */
+export type ProviderQuerySource =
+  | "explicit"
+  | "user_message"
+  | "description"
+  | "handoff"
+  | "empty";
+
 export interface WakeSection {
   kind: WakeSectionKind;
   chars: number;
@@ -83,6 +91,8 @@ export interface WakeResult {
   digest: string;
   sections: WakeSection[];
   warnings: string[];
+  /** Diagnostic only: never exposes the query text itself. */
+  provider_query_source: ProviderQuerySource;
 }
 
 export interface Namespace {
@@ -99,7 +109,17 @@ export interface MemoryItem {
   meta?: Record<string, unknown>;
 }
 
-export type MemoryItemInput = Omit<MemoryItem, "id">;
+/**
+ * Write-time input for `MemoryProvider.remember`. Extends the recalled item
+ * shape (minus the server-assigned `id`) with optional write metadata that a
+ * provider may bind to its `remember` tool arguments. A provider that does not
+ * support these fields must be treated as incompatible by the caller rather
+ * than silently dropping them.
+ */
+export interface MemoryItemInput extends Omit<MemoryItem, "id"> {
+  keywords?: string[];
+  importance?: number;
+}
 
 export interface ProviderInfo {
   api: 1;

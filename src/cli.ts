@@ -53,10 +53,10 @@ Usage:
   wakefile candidates reject <id|path> <cid> [--note <text>] [--json]
   wakefile candidates ingest <id|path> (--items <json> | --items-file <path>) (--transcript <text> | --transcript-file <path>) [--session <sid>] [--origin distill|manual] [--kind memory|soul] [--window <from>-<to>] [--max-items <n>] [--json]
       candidate inbox (identityDir/candidates.jsonl): distilled memories / soul traits with transcript-verified quotes; accept is the ONLY write point
-  wakefile wake <id|path> [--session <sid>] [--anchor <old-session-id>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug>]
+  wakefile wake <id|path> [--session <sid>] [--anchor <old-session-id>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug>] [--query <text>]
   wakefile wake --anchor <old-session-id> [--session <sid>] [--dry-run] [--json]
   wakefile recall <id|path> [--session <sid>] [--anchor <sid>] "query"
-  wakefile remember <id|path> [--session <sid>] [--identities-dir <dir>] [--state-dir <dir>] "text"
+  wakefile remember <id|path> [--session <sid>] [--identities-dir <dir>] [--state-dir <dir>] [--keywords <k1,k2,...>] [--importance <0.05..1.0>] "text"
   wakefile choice <state|identities|anchors|set|clear|pending|pack> ...   (new-session identity selection; pack switches a locked session's persona)
   wakefile persona list <id|path> [--json]          list persona packs (default + persona-packs/<slug>)
   wakefile persona preview <id|path> [--pack <slug>] [--json]

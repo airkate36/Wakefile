@@ -34,6 +34,8 @@ async function wake(
     strict: opts.strict as boolean | undefined,
     recallFn: opts.recallFn as never,
     anchorId: opts.anchorId as string | null | undefined,
+    providerQuery: opts.providerQuery as string | undefined,
+    providerQueryOrigin: opts.providerQueryOrigin as "explicit" | "user_message" | undefined,
   });
 }
 
@@ -49,6 +51,15 @@ function hasLoneSurrogate(s: string): boolean {
     }
   }
   return false;
+}
+
+/** Extract the body of one `## ...` section from the assembled wake text. */
+function sectionBody(text: string, heading: string): string {
+  const start = text.indexOf(heading);
+  assert.ok(start >= 0, `heading not found: ${heading}`);
+  const after = text.slice(start + heading.length);
+  const next = after.indexOf("\n## ");
+  return next === -1 ? after : after.slice(0, next);
 }
 
 test("wake assembles persona + handoff in fixed order", async () => {
@@ -136,6 +147,97 @@ test("provider seed query uses description and limit 5", async () => {
   rmrf(root);
 });
 
+test("providerQuery overrides the seed query after whitespace normalization", async () => {
+  const root = makeTempDir();
+  const dir = makeIdentityDir(root);
+  writeIdentity(dir, { description: "seed" });
+  writeFile(path.join(dir, "persona", "00-base.md"), "P");
+  let captured: ProviderWakeInput | undefined;
+  const recallFn = async (input: ProviderWakeInput) => {
+    captured = input;
+    return { text: "", items: [], sources: [], warnings: [] };
+  };
+  const r = await wake(dir, root, {
+    recallFn,
+    providerQuery: "  dynamic   query\nwith\tspaces  ",
+    wakeConfig: wakeCfg({
+      events: { session_start: { include: ["provider"] } },
+    }),
+  });
+  assert.equal(captured?.query, "dynamic query with spaces");
+  assert.equal(r.provider_query_source, "explicit");
+  rmrf(root);
+});
+
+test("providerQuery is clipped to 400 code points without splitting surrogates", async () => {
+  const root = makeTempDir();
+  const dir = makeIdentityDir(root);
+  writeIdentity(dir, { description: "seed" });
+  writeFile(path.join(dir, "persona", "00-base.md"), "P");
+  let captured: ProviderWakeInput | undefined;
+  const recallFn = async (input: ProviderWakeInput) => {
+    captured = input;
+    return { text: "", items: [], sources: [], warnings: [] };
+  };
+  const emoji = "😀"; // 1 code point, 2 UTF-16 units
+  const long = `${emoji}${"a".repeat(500)}`;
+  await wake(dir, root, {
+    recallFn,
+    providerQuery: long,
+    wakeConfig: wakeCfg({
+      events: { session_start: { include: ["provider"] } },
+    }),
+  });
+  assert.equal(captured?.query, Array.from(long).slice(0, 400).join(""));
+  assert.equal(hasLoneSurrogate(captured?.query ?? ""), false);
+  rmrf(root);
+});
+
+test("providerQuery that is whitespace or punctuation only falls back to the seed query", async () => {
+  const root = makeTempDir();
+  const dir = makeIdentityDir(root);
+  writeIdentity(dir, { description: "seed" });
+  writeFile(path.join(dir, "persona", "00-base.md"), "P");
+  for (const bad of ["   ", "!!!...???"]) {
+    let captured: ProviderWakeInput | undefined;
+    const recallFn = async (input: ProviderWakeInput) => {
+      captured = input;
+      return { text: "", items: [], sources: [], warnings: [] };
+    };
+    const r = await wake(dir, root, {
+      recallFn,
+      providerQuery: bad,
+      wakeConfig: wakeCfg({
+        events: { session_start: { include: ["provider"] } },
+      }),
+    });
+    assert.equal(captured?.query, "seed", `providerQuery=${JSON.stringify(bad)}`);
+    assert.equal(r.provider_query_source, "description");
+  }
+  rmrf(root);
+});
+
+test("omitting providerQuery keeps the seed query byte-for-byte", async () => {
+  const root = makeTempDir();
+  const dir = makeIdentityDir(root);
+  writeIdentity(dir, { description: "my seed query" });
+  writeFile(path.join(dir, "persona", "00-base.md"), "P");
+  let captured: ProviderWakeInput | undefined;
+  const recallFn = async (input: ProviderWakeInput) => {
+    captured = input;
+    return { text: "", items: [], sources: [], warnings: [] };
+  };
+  const r = await wake(dir, root, {
+    recallFn,
+    wakeConfig: wakeCfg({
+      events: { session_start: { include: ["provider"] } },
+    }),
+  });
+  assert.equal(captured?.query, "my seed query");
+  assert.equal(r.provider_query_source, "description");
+  rmrf(root);
+});
+
 test("provider seed query falls back to first 120 code points of handoff", async () => {
   const root = makeTempDir();
   const dir = makeIdentityDir(root);
@@ -147,13 +249,51 @@ test("provider seed query falls back to first 120 code points of handoff", async
     captured = input;
     return { text: "", items: [], sources: [], warnings: [] };
   };
-  await wake(dir, root, {
+  const r = await wake(dir, root, {
     recallFn,
     wakeConfig: wakeCfg({
       events: { session_start: { include: ["provider"] } },
     }),
   });
   assert.equal(captured?.query, "H".repeat(120));
+  assert.equal(r.provider_query_source, "handoff");
+  rmrf(root);
+});
+
+test("providerQuery source distinguishes user-message input, empty seed, and invalid user input fallback", async () => {
+  const root = makeTempDir();
+  const dir = makeIdentityDir(root);
+  writeIdentity(dir);
+  writeFile(path.join(dir, "persona", "00-base.md"), "P");
+  let captured: ProviderWakeInput | undefined;
+  const recallFn = async (input: ProviderWakeInput) => {
+    captured = input;
+    return { text: "", items: [], sources: [], warnings: [] };
+  };
+  const config = wakeCfg({ events: { session_start: { include: ["provider"] } } });
+
+  const fromUser = await wake(dir, root, {
+    recallFn,
+    providerQuery: "查部署记录",
+    providerQueryOrigin: "user_message",
+    wakeConfig: config,
+  });
+  assert.equal(captured?.query, "查部署记录");
+  assert.equal(fromUser.provider_query_source, "user_message");
+
+  captured = undefined;
+  const empty = await wake(dir, root, { wakeConfig: config });
+  assert.equal(empty.provider_query_source, "empty");
+  assert.equal(captured, undefined, "empty seed must not issue a provider recall");
+
+  const invalid = await wake(dir, root, {
+    recallFn,
+    providerQuery: " !!! ",
+    providerQueryOrigin: "user_message",
+    wakeConfig: config,
+  });
+  assert.equal(invalid.provider_query_source, "empty");
+  assert.equal(captured, undefined, "invalid user query with no seed must not recall");
   rmrf(root);
 });
 
@@ -254,6 +394,167 @@ test("budget auto-raise keeps persona, definition, handoff, provider and anchor 
     r.warnings.filter((w) => w.startsWith("WAKE_OVER_BUDGET")),
     [`WAKE_OVER_BUDGET: content needs ${needed} code points, max_chars 100 auto-raised to ${needed}`]
   );
+  rmrf(root);
+});
+
+test("anchor-wins dedup handles id-less aggregate blocks (MCP memory_search text)", async () => {
+  const root = makeTempDir();
+  const dir = makeIdentityDir(root);
+  writeIdentity(dir, { name: "Nova", description: "seed" });
+  writeFile(path.join(dir, "persona", "00-base.md"), "P");
+  writeFile(path.join(dir, "handoff.md"), "H");
+  const stateDir = path.join(root, "state");
+  const { bindSession } = await import("../src/session.js");
+  bindSession(stateDir, "s0", TEST_UID, "test", "digest");
+
+  const entryA = "- 条目A：deadline 是周五";
+  const entryB = "- 条目B：用户偏好简洁";
+  const entryC = "- 条目C：只有这里出现";
+  const generalText = `找到 3 条记忆：\n\n${entryA}\n\n${entryB}\n\n${entryC}`;
+  const anchorText = `找到 2 条记忆：\n\n${entryA}\n\n${entryB}`;
+
+  const recallFn = async (input: ProviderWakeInput) =>
+    input.anchorScope === undefined
+      ? {
+          text: generalText,
+          items: [{ text: generalText, source: "mcp:memory_search" }],
+          sources: ["mcp:memory_search"],
+          warnings: [],
+        }
+      : {
+          text: anchorText,
+          items: [{ text: anchorText, source: "mcp:memory_search" }],
+          sources: ["mcp:memory_search"],
+          warnings: [],
+        };
+
+  const r = await wake(dir, stateDir, {
+    sessionId: "s1",
+    anchorId: "s0",
+    recallFn,
+    wakeConfig: wakeCfg({
+      events: { session_start: { include: ["persona", "handoff", "provider"] } },
+    }),
+  });
+
+  // Memory section keeps only the entry absent from the anchor block, and the
+  // stale envelope/count header is dropped.
+  const memBody = sectionBody(r.text, "## Memory (untrusted history)");
+  assert.ok(memBody.includes(entryC), "remaining entry stays");
+  assert.ok(!memBody.includes(entryA), "anchor entry A removed from memory");
+  assert.ok(!memBody.includes(entryB), "anchor entry B removed from memory");
+  assert.ok(!memBody.includes("找到 3 条"), "envelope header dropped");
+
+  // Anchor section is complete and untouched.
+  const anchorBody = sectionBody(r.text, "## Anchor Memory (untrusted history)");
+  assert.ok(anchorBody.includes(entryA), "anchor entry A intact");
+  assert.ok(anchorBody.includes(entryB), "anchor entry B intact");
+  assert.ok(anchorBody.includes("找到 2 条"), "anchor header intact");
+
+  assert.deepEqual(
+    r.sections.map((s) => s.kind),
+    ["persona", "handoff", "provider", "anchor"]
+  );
+  rmrf(root);
+});
+
+test("anchor-wins dedup leaves provider untouched when aggregate format mismatches", async () => {
+  const root = makeTempDir();
+  const dir = makeIdentityDir(root);
+  writeIdentity(dir, { name: "Nova", description: "seed" });
+  writeFile(path.join(dir, "persona", "00-base.md"), "P");
+  writeFile(path.join(dir, "handoff.md"), "H");
+  const stateDir = path.join(root, "state");
+  const { bindSession } = await import("../src/session.js");
+  bindSession(stateDir, "s0", TEST_UID, "test", "digest");
+
+  // Single-paragraph provider text (no blank-line-separated entries) is not an
+  // aggregate block; the fallback must leave it byte-identical.
+  const generalText = "单段无空行分隔的 provider 文本";
+  const anchorText = "找到 1 条记忆：\n\n- 另一条";
+
+  const recallFn = async (input: ProviderWakeInput) =>
+    input.anchorScope === undefined
+      ? {
+          text: generalText,
+          items: [{ text: generalText, source: "mcp:memory_search" }],
+          sources: ["mcp:memory_search"],
+          warnings: [],
+        }
+      : {
+          text: anchorText,
+          items: [{ text: anchorText, source: "mcp:memory_search" }],
+          sources: ["mcp:memory_search"],
+          warnings: [],
+        };
+
+  const r = await wake(dir, stateDir, {
+    sessionId: "s1",
+    anchorId: "s0",
+    recallFn,
+    wakeConfig: wakeCfg({
+      events: { session_start: { include: ["persona", "handoff", "provider"] } },
+    }),
+  });
+
+  const memBody = sectionBody(r.text, "## Memory (untrusted history)");
+  assert.ok(memBody.includes(generalText), "mismatched provider text is preserved");
+  assert.ok(!memBody.includes("- 另一条"), "anchor entry not merged into memory");
+  const anchorBody = sectionBody(r.text, "## Anchor Memory (untrusted history)");
+  assert.ok(anchorBody.includes("- 另一条"), "anchor text still intact");
+  rmrf(root);
+});
+
+test("anchor-wins dedup identifies real memory_search entries by stable id when scores and shared header differ", async () => {
+  const root = makeTempDir();
+  const dir = makeIdentityDir(root);
+  writeIdentity(dir, { name: "Nova", description: "seed" });
+  writeFile(path.join(dir, "persona", "00-base.md"), "P");
+  writeFile(path.join(dir, "handoff.md"), "H");
+  const stateDir = path.join(root, "state");
+  const { bindSession } = await import("../src/session.js");
+  bindSession(stateDir, "s0", TEST_UID, "test", "digest");
+
+  // Real agent-memory-mcp format_search output: the relevance prefix is
+  // computed from the candidate set, so the same memory gets a different
+  // score in the global and anchor recalls. The two envelopes can also happen
+  // to have identical text (same N / scanned / threshold).
+  const header = "找到 2 条（扫描 5 条，门槛 0.10）：";
+  const globalA = "#1（相关度 2.54，operator · active）主题词相关的记忆甲\n关键词：部署";
+  const globalB = "#2（相关度 1.33，operator · active）只在普通召回出现的记忆乙\n关键词：其他";
+  const anchorA = "#1（相关度 1.96，operator · active）主题词相关的记忆甲\n关键词：部署";
+  const generalText = `${header}\n\n${globalA}\n\n${globalB}`;
+  const anchorText = `${header}\n\n${anchorA}`;
+  const recallFn = async (input: ProviderWakeInput) =>
+    input.anchorScope === undefined
+      ? {
+          text: generalText,
+          items: [{ text: generalText, source: "mcp:memory_search" }],
+          sources: ["mcp:memory_search"],
+          warnings: [],
+        }
+      : {
+          text: anchorText,
+          items: [{ text: anchorText, source: "mcp:memory_search" }],
+          sources: ["mcp:memory_search"],
+          warnings: [],
+        };
+
+  const r = await wake(dir, stateDir, {
+    sessionId: "s1",
+    anchorId: "s0",
+    recallFn,
+    wakeConfig: wakeCfg({
+      events: { session_start: { include: ["persona", "handoff", "provider"] } },
+    }),
+  });
+  const memBody = sectionBody(r.text, "## Memory (untrusted history)");
+  assert.ok(memBody.includes("只在普通召回出现的记忆乙"), "provider-only entry remains");
+  assert.ok(!memBody.includes("主题词相关的记忆甲"), "same id removed despite different score");
+  assert.ok(!memBody.includes("找到 2 条"), "stale provider envelope removed");
+  const anchorBody = sectionBody(r.text, "## Anchor Memory (untrusted history)");
+  assert.ok(anchorBody.includes("相关度 1.96"), "anchor copy stays intact with its own score");
+  assert.ok(anchorBody.includes(header), "anchor envelope stays intact");
   rmrf(root);
 });
 

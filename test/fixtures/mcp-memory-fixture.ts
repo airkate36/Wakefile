@@ -10,6 +10,8 @@
  *   exit-nonzero  exit(3) immediately (non-zero exit)
  *   missing-remember-tool  tools/list omits memory_remember
  *   remember-iserror       memory_remember returns a tool error (isError: true)
+ *   remember-text-only     memory_remember schema omits keywords/importance (legacy server)
+ *   remember-keywords-only schema declares keywords but omits importance
  *
  * Env (all optional):
  *   FIXTURE_PID_FILE      writes its PID (for kill verification)
@@ -31,7 +33,9 @@ if (process.env.FIXTURE_PROBE_FILE) {
     JSON.stringify({
       fixture_data: process.env.FIXTURE_DATA ?? null,
       leaked: process.env.AGENT_IDENTITY_LEAK_TEST ?? null,
-      has_path: process.env.PATH !== undefined && process.env.PATH !== ""
+      has_path: process.env.PATH !== undefined && process.env.PATH !== "",
+      python_utf8: process.env.PYTHONUTF8 ?? null,
+      python_io_encoding: process.env.PYTHONIOENCODING ?? null
     })
   );
 }
@@ -71,7 +75,9 @@ const TOOLS: Array<{
     inputSchema: {
       type: "object",
       properties: {
-        text: { type: "string" }
+        text: { type: "string" },
+        keywords: { type: "string" },
+        importance: { type: "number" }
       }
     }
   }
@@ -90,6 +96,15 @@ if (mode === "anchor-aware") {
   TOOLS.find((t) => t.name === "memory_remember")!.inputSchema.properties!["meta"] = {
     type: "string",
   };
+}
+
+if (mode === "remember-text-only") {
+  const props = TOOLS.find((t) => t.name === "memory_remember")!.inputSchema.properties!;
+  delete props.keywords;
+  delete props.importance;
+}
+if (mode === "remember-keywords-only") {
+  delete TOOLS.find((t) => t.name === "memory_remember")!.inputSchema.properties!.importance;
 }
 
 const MEMORIES = [

@@ -122,7 +122,7 @@ test("mcp remember: tools/call memory_remember receives the mapped text, and cli
   const init = JSON.parse(readLines(initPath)[0]!) as { name: string; version: string };
   assert.equal(init.name, "wakefile");
   assert.equal(init.version, VERSION);
-  assert.equal(VERSION, "1.5.2");
+  assert.equal(VERSION, "1.5.4");
 });
 
 test("mcp remember: recall still works when a remember binding is configured (and vice versa)", async (t) => {
@@ -267,7 +267,8 @@ test("mcp remember: invalid remember bindings are rejected with SCHEMA_INVALID",
     ["missing tool", { args: { text: "$text" } }],
     ["recall placeholder in remember args", { tool: "memory_remember", args: { text: "$query" } }],
     ["limit placeholder in remember args", { tool: "memory_remember", args: { n: "$limit" } }],
-    ["host env placeholder in remember args", { tool: "memory_remember", args: { text: "${HOME}" } }]
+    ["host env placeholder in remember args", { tool: "memory_remember", args: { text: "${HOME}" } }],
+    ["unknown $-variable in remember args", { tool: "memory_remember", args: { text: "$text", tag: "$foo" } }]
   ];
   for (const [label, binding] of cases) {
     const dir = makeTempDir();
@@ -290,4 +291,191 @@ test("mcp remember: invalid remember bindings are rejected with SCHEMA_INVALID",
       rmTemp(dir);
     }
   }
+});
+
+test("mcp remember: $keywords/$importance bind to comma string and number", async (t) => {
+  const dir = makeTempDir();
+  t.after(() => rmTemp(dir));
+  const recordPath = `${dir}/remember.jsonl`;
+  writeMcp(
+    dir,
+    baseProvider({
+      tools: {
+        recall: { tool: "memory_search", args: { query: "$query", limit: "$limit" } },
+        remember: {
+          tool: "memory_remember",
+          args: { text: "$text", keywords: "$keywords", importance: "$importance" }
+        }
+      },
+      env: { FIXTURE_REMEMBER_FILE: recordPath }
+    })
+  );
+
+  await rememberWithProvider({
+    identityDir: dir,
+    uid: TEST_UID,
+    text: "pinned fact",
+    keywords: ["alpha", "beta"],
+    importance: 0.9
+  });
+
+  const calls = readLines(recordPath).map(
+    (l) => JSON.parse(l) as { name: string; arguments: Record<string, unknown> }
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.arguments, {
+    text: "pinned fact",
+    keywords: "alpha,beta",
+    importance: 0.9
+  });
+});
+
+test("mcp remember: keywords/importance provided but not bound → MEMORY_FIELD_UNSUPPORTED", async (t) => {
+  const dir = makeTempDir();
+  t.after(() => rmTemp(dir));
+  const recordPath = `${dir}/remember.jsonl`;
+  // Default binding only maps $text.
+  writeMcp(dir, baseProvider({ env: { FIXTURE_REMEMBER_FILE: recordPath } }));
+
+  await assert.rejects(
+    () =>
+      rememberWithProvider({
+        identityDir: dir,
+        uid: TEST_UID,
+        text: "hello",
+        keywords: ["alpha"]
+      }),
+    (err: unknown) =>
+      err instanceof AgentIdentityError &&
+      err.code === "MEMORY_FIELD_UNSUPPORTED" &&
+      /\$keywords/.test(err.message)
+  );
+  await assert.rejects(
+    () => rememberWithProvider({ identityDir: dir, uid: TEST_UID, text: "hello", importance: 0.8 }),
+    code("MEMORY_FIELD_UNSUPPORTED")
+  );
+  assert.equal(existsSync(recordPath), false);
+});
+
+test("mcp remember: keywords/importance omitted are not sent when the binding exists", async (t) => {
+  const dir = makeTempDir();
+  t.after(() => rmTemp(dir));
+  const recordPath = `${dir}/remember.jsonl`;
+  writeMcp(
+    dir,
+    baseProvider({
+      tools: {
+        recall: { tool: "memory_search", args: { query: "$query", limit: "$limit" } },
+        remember: {
+          tool: "memory_remember",
+          args: { text: "$text", keywords: "$keywords", importance: "$importance" }
+        }
+      },
+      env: { FIXTURE_REMEMBER_FILE: recordPath }
+    })
+  );
+
+  await rememberWithProvider({ identityDir: dir, uid: TEST_UID, text: "plain fact" });
+
+  const calls = readLines(recordPath).map(
+    (l) => JSON.parse(l) as { name: string; arguments: Record<string, unknown> }
+  );
+  assert.deepEqual(calls[0]!.arguments, { text: "plain fact" });
+  assert.equal("keywords" in calls[0]!.arguments, false);
+  assert.equal("importance" in calls[0]!.arguments, false);
+});
+
+test("mcp remember: bound metadata not declared by the server schema is rejected before tools/call", async (t) => {
+  const dir = makeTempDir();
+  t.after(() => rmTemp(dir));
+  const recordPath = `${dir}/remember.jsonl`;
+  writeMcp(
+    dir,
+    baseProvider({
+      args: [FIXTURE, "remember-text-only"],
+      tools: {
+        recall: { tool: "memory_search", args: { query: "$query", limit: "$limit" } },
+        remember: {
+          tool: "memory_remember",
+          args: { text: "$text", keywords: "$keywords", importance: "$importance" }
+        }
+      },
+      env: { FIXTURE_REMEMBER_FILE: recordPath }
+    })
+  );
+  await assert.rejects(
+    () =>
+      rememberWithProvider({
+        identityDir: dir,
+        uid: TEST_UID,
+        text: "hello",
+        keywords: ["alpha"]
+      }),
+    (err: unknown) =>
+      err instanceof AgentIdentityError &&
+      err.code === "MEMORY_FIELD_UNSUPPORTED" &&
+      /does not declare "keywords"/.test(err.message)
+  );
+  await assert.rejects(
+    () =>
+      rememberWithProvider({
+        identityDir: dir,
+        uid: TEST_UID,
+        text: "hello",
+        importance: 0.8
+      }),
+    (err: unknown) =>
+      err instanceof AgentIdentityError &&
+      err.code === "MEMORY_FIELD_UNSUPPORTED" &&
+      /does not declare "importance"/.test(err.message)
+  );
+  assert.equal(existsSync(recordPath), false, "unsupported metadata must make zero write calls");
+});
+
+test("mcp remember: each bound metadata field is checked independently against the server schema", async (t) => {
+  const dir = makeTempDir();
+  t.after(() => rmTemp(dir));
+  const recordPath = `${dir}/remember.jsonl`;
+  writeMcp(
+    dir,
+    baseProvider({
+      args: [FIXTURE, "remember-keywords-only"],
+      tools: {
+        recall: { tool: "memory_search", args: { query: "$query", limit: "$limit" } },
+        remember: {
+          tool: "memory_remember",
+          args: { text: "$text", keywords: "$keywords", importance: "$importance" }
+        }
+      },
+      env: { FIXTURE_REMEMBER_FILE: recordPath }
+    })
+  );
+  await assert.rejects(
+    () =>
+      rememberWithProvider({
+        identityDir: dir,
+        uid: TEST_UID,
+        text: "must not partially store",
+        keywords: ["alpha"],
+        importance: 0.8
+      }),
+    (err: unknown) =>
+      err instanceof AgentIdentityError &&
+      err.code === "MEMORY_FIELD_UNSUPPORTED" &&
+      /does not declare "importance"/.test(err.message)
+  );
+  assert.equal(existsSync(recordPath), false, "importance rejection happens before keywords are sent");
+
+  await rememberWithProvider({
+    identityDir: dir,
+    uid: TEST_UID,
+    text: "declared field is allowed",
+    keywords: ["alpha", "beta"]
+  });
+  const calls = readLines(recordPath).map(
+    (l) => JSON.parse(l) as { name: string; arguments: Record<string, unknown> }
+  );
+  assert.deepEqual(calls, [
+    { name: "memory_remember", arguments: { text: "declared field is allowed", keywords: "alpha,beta" } }
+  ]);
 });

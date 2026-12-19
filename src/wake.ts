@@ -3,6 +3,7 @@ import { AgentIdentityError, isAgentIdentityError } from "./errors.js";
 import type {
   IdentityConfig,
   MemoryItem,
+  ProviderQuerySource,
   WakeConfig,
   WakeInclude,
   WakeResult,
@@ -36,6 +37,7 @@ import { parseJsonText, stripBom } from "./util/fs.js";
 export const DEFAULT_MAX_CHARS = 2400;
 export const PROVIDER_DEFAULT_LIMIT = 5;
 export const HANDOFF_SEED_CODE_POINTS = 120;
+export const PROVIDER_QUERY_CODE_POINTS = 400;
 export const SESSION_START_EVENT = "session_start";
 
 const H_TITLE_PREFIX = "# Wake — ";
@@ -83,6 +85,19 @@ export interface RunWakeOptions {
    * and the `persona_pack` written to the session lock (default omitted).
    */
   personaPack?: string;
+  /**
+   * v1.5.4: dynamic provider query. When provided and usable, it overrides the
+   * seed query (identity `description`, then the handoff seed) for provider
+   * recall. When omitted, or when it normalizes to an unusable value (empty /
+   * whitespace / punctuation only), the seed query is used unchanged.
+   */
+  providerQuery?: string;
+  /**
+   * v1.5.4: provenance of a usable `providerQuery`. CLI/API callers default to
+   * `explicit`; the DSH adapter marks the claimed user message as
+   * `user_message`. Ignored when there is no usable providerQuery.
+   */
+  providerQueryOrigin?: "explicit" | "user_message";
 }
 
 interface SectionSpec {
@@ -366,13 +381,144 @@ export function saveWakeSettings(
   return next;
 }
 
-function seedQuery(cfg: IdentityConfig, handoffText: string): string | null {
+interface ResolvedProviderQuery {
+  query: string | null;
+  source: ProviderQuerySource;
+}
+
+function seedQuery(cfg: IdentityConfig, handoffText: string): ResolvedProviderQuery {
   if (cfg.description && cfg.description.trim() !== "") {
-    return cfg.description.trim();
+    return { query: cfg.description.trim(), source: "description" };
   }
   const seed = handoffText.trim();
-  if (seed === "") return null;
-  return Array.from(seed).slice(0, HANDOFF_SEED_CODE_POINTS).join("");
+  if (seed === "") return { query: null, source: "empty" };
+  return {
+    query: Array.from(seed).slice(0, HANDOFF_SEED_CODE_POINTS).join(""),
+    source: "handoff",
+  };
+}
+
+/**
+ * v1.5.4: normalize an explicit provider query for use as the recall query.
+ * Collapses runs of whitespace to a single space, trims, then clips to
+ * `PROVIDER_QUERY_CODE_POINTS` code points (surrogate-pair safe). Returns null
+ * when the result carries no usable content (empty / whitespace / punctuation
+ * only), so the caller can fall back to the seed query.
+ */
+function normalizeProviderQuery(raw: string): string | null {
+  const collapsed = raw.trim().replace(/\s+/gu, " ");
+  if (collapsed === "") return null;
+  const clipped = Array.from(collapsed).slice(0, PROVIDER_QUERY_CODE_POINTS).join("");
+  if (clipped === "") return null;
+  // Usable = at least one letter or number (covers CJK ideographs too).
+  if (!/[\p{L}\p{N}]/u.test(clipped)) return null;
+  return clipped;
+}
+
+/**
+ * v1.5.4: resolve the effective provider query. An explicit `providerQuery`
+ * wins only when it normalizes to usable text; otherwise (and when omitted)
+ * the existing seed query is returned byte-for-byte unchanged.
+ */
+function resolveProviderQuery(
+  opts: RunWakeOptions,
+  cfg: IdentityConfig,
+  handoffText: string
+): ResolvedProviderQuery {
+  if (opts.providerQuery !== undefined) {
+    const normalized = normalizeProviderQuery(opts.providerQuery);
+    if (normalized !== null) {
+      return {
+        query: normalized,
+        source: opts.providerQueryOrigin === "user_message" ? "user_message" : "explicit",
+      };
+    }
+  }
+  return seedQuery(cfg, handoffText);
+}
+
+/**
+ * v1.5.4: split an aggregate text block into trimmed paragraphs on blank
+ * lines, dropping empties. Used by the anchor-wins fallback dedup below.
+ */
+function splitParagraphs(text: string): string[] {
+  return text
+    .replace(/\r\n/g, "\n")
+    .split(/\n[ \t]*\n+/)
+    .map((paragraph) => paragraph.trim())
+    .filter((paragraph) => paragraph.length > 0);
+}
+
+const AGGREGATE_HEADER_RE = /^找到\s+\d+\s*条/u;
+const AGGREGATE_STABLE_ID_RE = /^#([^\s（(]+)\s*[（(]相关度/u;
+
+/**
+ * v1.5.4: fallback dedup for id-less aggregate text blocks. The MCP
+ * `memory_search` result arrives as a single MemoryItem with no id, its text
+ * shaped as an envelope header ("找到 N 条（扫描 M 条，门槛 X）：") followed by
+ * blank-line separated entries. The exact id/text dedup above never matches:
+ * the provider and anchor blocks embed different count headers, and in the
+ * real memory backend even the same entry's "相关度 x.xx" prefix depends on
+ * the candidate total / IDF. Compare stable `#<id>（相关度 …）` identities when
+ * present, otherwise exact entry text (the older fixture/foreign format).
+ * Headers are recognised explicitly and never compared as entries. Only
+ * provider entries covered by the anchor are removed; any unrecognised shape
+ * returns `undefined` and leaves the provider text byte-identical.
+ */
+function dedupeAggregateProvider(
+  provider: ProviderWakeOutput,
+  anchor: ProviderWakeOutput
+): ProviderWakeOutput | null | undefined {
+  // Only id-less blocks qualify for the paragraph-level fallback. The local
+  // provider emits id'd items and its exact id/text dedup is already handled
+  // above, so touching its text here could wrongly strip entries.
+  const isNoId = (items: MemoryItem[]): boolean =>
+    items.length > 0 &&
+    items.every((item) => item.id === undefined || item.id === "");
+  if (!isNoId(provider.items) || !isNoId(anchor.items)) {
+    return undefined;
+  }
+  const providerParagraphs = splitParagraphs(provider.text);
+  const anchorParagraphs = splitParagraphs(anchor.text);
+  if (providerParagraphs.length < 1 || anchorParagraphs.length < 1) {
+    return undefined;
+  }
+  const bodyOf = (paragraphs: string[]): string[] =>
+    paragraphs[0] !== undefined && AGGREGATE_HEADER_RE.test(paragraphs[0])
+      ? paragraphs.slice(1)
+      : paragraphs;
+  const providerEntries = bodyOf(providerParagraphs);
+  const anchorEntries = bodyOf(anchorParagraphs);
+  if (providerEntries.length < 1 || anchorEntries.length < 1) {
+    return undefined;
+  }
+  const stableId = (entry: string): string | undefined =>
+    AGGREGATE_STABLE_ID_RE.exec(entry)?.[1];
+  const anchorIds = new Set(
+    anchorEntries.map(stableId).filter((id): id is string => id !== undefined)
+  );
+  const anchorSet = new Set(anchorEntries);
+  const remaining = providerEntries.filter((entry) => {
+    const id = stableId(entry);
+    if (id !== undefined && anchorIds.has(id)) return false;
+    return !anchorSet.has(entry);
+  });
+  if (remaining.length === providerEntries.length) {
+    return undefined; // no overlap — leave the provider text byte-identical
+  }
+  if (remaining.length === 0) {
+    return null; // every entry is covered by the anchor section
+  }
+  // Rebuild from the surviving entries; keep the original source and sources.
+  const source = provider.items.find((item) => item.source)?.source;
+  return {
+    ...provider,
+    text: remaining.join("\n\n"),
+    items: remaining.map((entry) => ({
+      text: entry,
+      ...(source ? { source } : {})
+    }))
+  };
 }
 
 /**
@@ -469,7 +615,8 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
   // Provider recall (opt-in via include).
   let provider: ProviderWakeOutput | null = null;
   const recall = opts.recallFn;
-  const query = seedQuery(cfg, handoff.text);
+  const resolvedQuery = resolveProviderQuery(opts, cfg, handoff.text);
+  const query = resolvedQuery.query;
   let anchor: ProviderWakeOutput | null = null;
   if (settings.include.includes("provider")) {
     if (recall) {
@@ -603,6 +750,16 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
           sources,
         };
       }
+    } else {
+      // v1.5.4: the exact id/text dedup found nothing. Both sides may be
+      // id-less aggregate blocks (the MCP memory_search text is one), which
+      // only differ in their count headers. Fall back to entry-level dedup.
+      const deduped = dedupeAggregateProvider(provider, anchor);
+      if (deduped === null) {
+        providerSection = null;
+      } else if (deduped !== undefined) {
+        providerSection = deduped;
+      }
     }
   }
 
@@ -725,5 +882,6 @@ export async function runWake(opts: RunWakeOptions): Promise<WakeResult> {
     digest,
     sections,
     warnings,
+    provider_query_source: resolvedQuery.source,
   };
 }

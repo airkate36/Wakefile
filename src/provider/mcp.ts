@@ -78,7 +78,14 @@ function buildChildEnv(
       inherited[key] = value;
     }
   }
-  const env: Record<string, string> = { ...inherited };
+  const env: Record<string, string> = {
+    ...inherited,
+    // v1.5.4: force UTF-8 for Python children. On Chinese Windows Python
+    // defaults stdio to the GBK codec, so `ensure_ascii=False` output can raise
+    // UnicodeEncodeError inside memory_search. Explicit config.env entries win.
+    PYTHONUTF8: "1",
+    PYTHONIOENCODING: "utf-8"
+  };
   for (const [key, value] of Object.entries(configEnv)) {
     env[key] = expandValue(value, identityDir);
   }
@@ -199,10 +206,14 @@ export class McpProvider implements MemoryProvider {
       }
       const rememberArgs: Record<string, string> = {};
       for (const [key, value] of Object.entries(rememberBinding.args ?? {})) {
-        // remember bindings understand "$text" and "$meta"; any other
-        // $-variable is a mistake and is rejected by expandValue.
+        // remember bindings understand "$text", "$meta", "$keywords" and
+        // "$importance"; any other $-variable is a mistake and is rejected by
+        // expandValue.
         rememberArgs[key] =
-          value === "$text" || value === "$meta"
+          value === "$text" ||
+          value === "$meta" ||
+          value === "$keywords" ||
+          value === "$importance"
             ? value
             : expandValue(value, identityDir);
         if (value === "$meta") metaArgKey = key;
@@ -278,6 +289,25 @@ export class McpProvider implements MemoryProvider {
         new AgentIdentityError("INVALID_ARGS", "Memory text must not be empty.")
       );
     }
+    // v1.5.4: write metadata must never be silently dropped. A caller passing
+    // keywords/importance to a provider that cannot bind them is a hard error.
+    const boundValues = Object.values(this.#rememberArgs);
+    if (item.keywords !== undefined && !boundValues.includes("$keywords")) {
+      return Promise.reject(
+        new AgentIdentityError(
+          "MEMORY_FIELD_UNSUPPORTED",
+          "mcp provider 未绑定 $keywords，无法写入 keywords"
+        )
+      );
+    }
+    if (item.importance !== undefined && !boundValues.includes("$importance")) {
+      return Promise.reject(
+        new AgentIdentityError(
+          "MEMORY_FIELD_UNSUPPORTED",
+          "mcp provider 未绑定 $importance，无法写入 importance"
+        )
+      );
+    }
     const rememberArgs: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(this.#rememberArgs)) {
       rememberArgs[key] =
@@ -285,14 +315,30 @@ export class McpProvider implements MemoryProvider {
           ? item.text
           : value === "$meta"
             ? JSON.stringify(item.meta ?? {})
-            : value;
+            : value === "$keywords"
+              ? item.keywords?.join(",")
+              : value === "$importance"
+                ? item.importance
+                : value;
     }
     const metaSent = this.#metaArgKey !== undefined && item.meta !== undefined;
+    const requiredFields: Array<{ field: "keywords" | "importance"; argName: string }> = [];
+    if (item.keywords !== undefined) {
+      const argName = Object.keys(this.#rememberArgs).find((key) => this.#rememberArgs[key] === "$keywords");
+      if (argName !== undefined) requiredFields.push({ field: "keywords", argName });
+    }
+    if (item.importance !== undefined) {
+      const argName = Object.keys(this.#rememberArgs).find((key) => this.#rememberArgs[key] === "$importance");
+      if (argName !== undefined) requiredFields.push({ field: "importance", argName });
+    }
     return this.#callTool(
       rememberTool,
       rememberArgs,
       options.signal,
-      metaSent ? { requiredParam: this.#metaArgKey } : undefined
+      {
+        ...(metaSent ? { requiredParam: this.#metaArgKey } : {}),
+        ...(requiredFields.length > 0 ? { requiredFields } : {}),
+      }
     ).then(
       () => ({}),
       (error: unknown) => {
@@ -321,7 +367,10 @@ export class McpProvider implements MemoryProvider {
     toolName: string,
     toolArgs: Record<string, unknown>,
     signal: AbortSignal,
-    options?: { requiredParam?: string }
+    options?: {
+      requiredParam?: string;
+      requiredFields?: Array<{ field: "keywords" | "importance"; argName: string }>;
+    }
   ): Promise<MemoryItem[]> {
     return new Promise<MemoryItem[]>((resolve, reject) => {
       let child: ReturnType<typeof spawn>;
@@ -536,23 +585,28 @@ export class McpProvider implements MemoryProvider {
               `mcp server does not expose tool "${toolName}"`
             );
           }
-          if (options?.requiredParam !== undefined) {
-            const schema = (listedTool as { inputSchema?: unknown }).inputSchema;
-            const props =
-              schema !== null &&
-              typeof schema === "object" &&
-              (schema as { properties?: unknown }).properties !== null &&
-              typeof (schema as { properties?: unknown }).properties === "object" &&
-              !Array.isArray((schema as { properties?: unknown }).properties)
-                ? ((schema as { properties: Record<string, unknown> }).properties)
-                : undefined;
-            if (
-              props === undefined ||
-              !Object.prototype.hasOwnProperty.call(props, options.requiredParam)
-            ) {
+          const schema = (listedTool as { inputSchema?: unknown }).inputSchema;
+          const props =
+            schema !== null &&
+            typeof schema === "object" &&
+            (schema as { properties?: unknown }).properties !== null &&
+            typeof (schema as { properties?: unknown }).properties === "object" &&
+            !Array.isArray((schema as { properties?: unknown }).properties)
+              ? ((schema as { properties: Record<string, unknown> }).properties)
+              : undefined;
+          const declares = (name: string): boolean =>
+            props !== undefined && Object.prototype.hasOwnProperty.call(props, name);
+          if (options?.requiredParam !== undefined && !declares(options.requiredParam)) {
               throw new AgentIdentityError(
                 "ANCHOR_UNSUPPORTED",
                 `mcp tool "${toolName}" does not declare "${options.requiredParam}" in inputSchema.properties; anchor filtering unsupported`
+              );
+          }
+          for (const required of options?.requiredFields ?? []) {
+            if (!declares(required.argName)) {
+              throw new AgentIdentityError(
+                "MEMORY_FIELD_UNSUPPORTED",
+                `mcp tool "${toolName}" does not declare "${required.argName}" in inputSchema.properties; cannot write ${required.field}`
               );
             }
           }

@@ -45,6 +45,10 @@ export interface ProviderRememberInput {
    */
   idempotencyKey?: string;
   timeoutMs?: number;
+  /** v1.5.4: optional keywords to write with the memory item. */
+  keywords?: string[];
+  /** v1.5.4: optional importance score to write with the memory item. */
+  importance?: number;
 }
 
 export interface ProviderRememberOutput {
@@ -222,6 +226,12 @@ export async function rememberWithProvider(
     const item: import("../types.js").MemoryItemInput = { text: input.text };
     if (input.sessionId !== undefined) {
       item.meta = { session_id: input.sessionId };
+    }
+    if (input.keywords !== undefined) {
+      item.keywords = input.keywords;
+    }
+    if (input.importance !== undefined) {
+      item.importance = input.importance;
     }
     const result = await provider.remember(
       { identity_uid: input.uid, scope: "private" },

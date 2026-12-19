@@ -284,9 +284,14 @@ function contentText(content: unknown): string {
   return parts.join("\n");
 }
 
+/** Remove DSH's inline system-reminder envelopes from a user text block. */
+export function stripSystemReminders(raw: string): string {
+  return raw.replace(REMINDER_BLOCK_RE, "");
+}
+
 /** Strip system reminders and drop wake / blank texts. Returns null when nothing remains. */
 function cleanMessageText(raw: string): string | null {
-  const stripped = raw.replace(REMINDER_BLOCK_RE, "").trim();
+  const stripped = stripSystemReminders(raw).trim();
   if (stripped === "") return null;
   if (stripped.startsWith(WAKE_PREFIX)) return null;
   return stripped;

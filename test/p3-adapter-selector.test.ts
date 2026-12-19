@@ -1014,6 +1014,75 @@ test("p3 adapter: resume of a session with visible messages and no lock stays on
   assert.ok(readPendingChoice(fx.stateDir, "session-legacy-blank"), "pending record is left untouched");
 });
 
+test("p3 adapter: the last user text message drives the provider query (v1.5.4)", async (t) => {
+  const fx = fixture();
+  t.after(() => rmrf(fx.root));
+  const warn = silentWarn();
+  t.after(() => warn.restore());
+
+  // Give alpha a local provider and opt the session_start event into recall.
+  writeDirFile(
+    fx.alphaDir,
+    "providers.json",
+    JSON.stringify({
+      schema: 1,
+      default: "local",
+      providers: { local: { type: "local", data_dir: "memory", trusted: true } }
+    })
+  );
+  writeDirFile(
+    fx.alphaDir,
+    "wake.json",
+    JSON.stringify({
+      schema: 1,
+      events: { session_start: { include: ["persona", "handoff", "provider"] } }
+    })
+  );
+  // A fact that only matches the query, never the seed (description is absent,
+  // so the seed is the handoff "handoff of alpha").
+  writeDirFile(
+    fx.alphaDir,
+    "memory/local-memory.jsonl",
+    JSON.stringify({ id: "f1", text: "provider recallmarker fact" }) + "\n"
+  );
+
+  const { agent, host } = await startSession(
+    fx,
+    { identitiesDir: fx.identitiesDir, stateDir: fx.stateDir },
+    "session-pquery"
+  );
+  writePendingChoice({
+    stateDir: fx.stateDir,
+    identitiesDir: fx.identitiesDir,
+    sessionId: "session-pquery",
+    choice: { mode: "identity", identityId: "alpha" },
+  });
+  // The last user message has a long inline system reminder and two text
+  // blocks. Cleanup must remove the reminder, keep the real question, and
+  // separate adjacent blocks with whitespace before normalization.
+  const withReminder: DshUserMessage = {
+    id: randomUUID(),
+    role: "user",
+    source: { kind: "user" },
+    content: [
+      { type: "text", text: `<system-reminder>${"很长的提醒内容".repeat(100)}</system-reminder>` },
+      { type: "text", text: "provider" },
+      { type: "text", text: "recallmarker" },
+    ],
+  };
+  const claimed = [userMessage("seed description"), withReminder];
+  const decision = await host.dispatch({ agent, messages: claimed, turn: 1, step: 1 }, claimed);
+  assert.equal(decision!.kind, "enter");
+  if (decision!.kind !== "enter") return;
+  const wake = decision!.messages[0]!;
+  assert.equal(wake.source.kind, "wakefile");
+  assert.match(wake.content[0]!.text!, /## Memory \(untrusted history\)/);
+  assert.match(wake.content[0]!.text!, /provider recallmarker fact/);
+  const diagnostics = warn.warnings.filter((line) => line.includes("providerQuery source="));
+  assert.equal(diagnostics.some((line) => line.includes("providerQuery source=user_message")), true);
+  assert.equal(diagnostics.some((line) => line.includes("recallmarker")), false, "diagnostic must not log query text");
+});
+
 test("p3 adapter: resume with an uninspectable visible surface is treated conservatively as non-blank", async (t) => {
   const fx = fixture({ workspace: "C:\\work\\alpha" });
   t.after(() => rmrf(fx.root));

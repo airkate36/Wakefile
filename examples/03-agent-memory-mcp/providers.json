@@ -17,13 +17,17 @@
           "tool": "memory_search",
           "args": {
             "query": "$query",
-            "limit": "$limit"
+            "limit": "$limit",
+            "anchor_scope": "$anchor_scope"
           }
         },
         "remember": {
           "tool": "memory_remember",
           "args": {
-            "text": "$text"
+            "text": "$text",
+            "meta": "$meta",
+            "keywords": "$keywords",
+            "importance": "$importance"
           }
         }
       }

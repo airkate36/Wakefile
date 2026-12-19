@@ -150,6 +150,20 @@ export class LocalProvider implements MemoryProvider {
         "Memory text must not be empty."
       );
     }
+    // v1.5.4: the local provider has a fixed JSONL schema; write metadata that
+    // it cannot store is a hard error rather than a silent drop.
+    if (item.keywords !== undefined) {
+      throw new AgentIdentityError(
+        "MEMORY_FIELD_UNSUPPORTED",
+        "local provider 不支持 keywords 字段"
+      );
+    }
+    if (item.importance !== undefined) {
+      throw new AgentIdentityError(
+        "MEMORY_FIELD_UNSUPPORTED",
+        "local provider 不支持 importance 字段"
+      );
+    }
 
     const file = join(this.#dataDir, LOCAL_MEMORY_FILE);
     try {

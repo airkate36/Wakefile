@@ -35,6 +35,7 @@ import { ensureBiliProtection } from "./bili-adapter.js";
 import {
   normalizeDistillConfig,
   runDistill,
+  stripSystemReminders,
   type DistillConfig,
   type DistillLlmLike,
   type RunDistillResult,
@@ -403,7 +404,7 @@ export async function buildWakeForAgent(
     lock !== null && lock.mode === "identity" && lock.persona_pack !== undefined
       ? lock.persona_pack
       : undefined;
-  return runWake({
+  const result = await runWake({
     identityDir,
     cfg,
     wakeConfig,
@@ -413,6 +414,8 @@ export async function buildWakeForAgent(
     headerNote: IDENTITY_PRECEDENCE_NOTE,
     ...(lockedPack !== undefined ? { personaPack: lockedPack } : {}),
   });
+  logProviderQuerySource(sessionId, result);
+  return result;
 }
 
 /** Build the message passed to agent.inject. The source kind is plugin-owned. */
@@ -425,6 +428,11 @@ export function createWakeMessage(result: WakeResult): DshWakeMessage {
   };
 }
 
+/** Diagnostic only: record where the recall query came from, never its text. */
+function logProviderQuerySource(sessionId: string, result: WakeResult): void {
+  console.warn(`${LOG_PREFIX} session ${sessionId}: providerQuery source=${result.provider_query_source}`);
+}
+
 /**
  * Build the wake for an already validated choice without writing the lock
  * (`deferLock`): the caller binds the session only after the wake document was
@@ -435,7 +443,7 @@ export async function buildWakeForChoice(
   sessionId: string,
   validated: ValidatedIdentityChoice,
   stateDir: string,
-  options: { anchorId?: string | null } = {}
+  options: { anchorId?: string | null; providerQuery?: string } = {}
 ): Promise<WakeResult> {
   const anchorId = options.anchorId ?? validated.anchorId ?? null;
   const wakeConfig = loadWakeConfig(validated.identityDir, validated.cfg);
@@ -456,7 +464,10 @@ export async function buildWakeForChoice(
     anchorId,
     deferLock: true,
     personaPack: validated.personaPack,
+    providerQuery: options.providerQuery,
+    providerQueryOrigin: "user_message",
   });
+  logProviderQuerySource(sessionId, result);
   if (anchorId !== null) {
     return {
       ...result,
@@ -492,6 +503,40 @@ function wakeTextOf(message: DshVisibleMessage): string {
     if (typeof block.text === "string") text += `${block.text}\n`;
   }
   return text;
+}
+
+/**
+ * v1.5.4: derive the dynamic provider query from the claimed pre-step batch.
+ * Returns the body of the last pure-text user message (role "user", source
+ * kind "user", at least one non-empty text block), with inline
+ * `<system-reminder>` envelopes removed. Non-text blocks and non-user sources
+ * are skipped. Text blocks are joined with newlines so adjacent blocks cannot
+ * accidentally merge tokens. Returns undefined when none exists — callers then
+ * omit `providerQuery` so `runWake` falls back to the seed query.
+ */
+function providerQueryOf(messages: readonly unknown[]): string | undefined {
+  let last: string | undefined;
+  for (const item of messages) {
+    if (!item || typeof item !== "object") continue;
+    const msg = item as DshUserMessage;
+    if (msg.role !== "user") continue;
+    const source = msg.source;
+    if (source && typeof source === "object" && source.kind !== "user") continue;
+    const content = msg.content;
+    if (!Array.isArray(content)) continue;
+    const parts: string[] = [];
+    for (const block of content) {
+      if (!block || typeof block !== "object") continue;
+      if (block.type === "text" && typeof block.text === "string") {
+        const text = stripSystemReminders(block.text).trim();
+        if (text !== "") parts.push(text);
+      }
+    }
+    const text = parts.join("\n").trim();
+    if (text === "" || text.startsWith("# Wake —")) continue;
+    last = text;
+  }
+  return last;
 }
 
 function wakeUidsOf(message: DshVisibleMessage): string[] {
@@ -1617,6 +1662,11 @@ export function apply(
     if (payload.signal?.aborted) return decision;
     if (decision.kind !== "enter") return decision;
 
+    // v1.5.4: dynamic provider query from the claimed batch. Startup /
+    // resume / clear / compact (the buildWakeForAgent path) never reach here,
+    // so only a freshly claimed first user message drives this.
+    const providerQuery = providerQueryOf(decision.messages);
+
     const sessionId = agent.id;
     state.busy = true;
     try {
@@ -1672,7 +1722,9 @@ export function apply(
           // not risk a duplicate; only `none`/an undelivered switch means the
           // current persona has not reached the model yet.
           if (!needsWake) return decision;
-          const result = await buildWakeForChoice(sessionId, validatedLock, stateDir);
+          const result = await buildWakeForChoice(sessionId, validatedLock, stateDir, {
+            providerQuery,
+          });
           const wakeMessage = withSwitchDeclaration(result, lock);
           registerLive(
             agent,
@@ -1749,7 +1801,9 @@ export function apply(
           return decision;
         }
 
-        const result = await buildWakeForChoice(sessionId, validated, stateDir);
+        const result = await buildWakeForChoice(sessionId, validated, stateDir, {
+          providerQuery,
+        });
         // Bind AFTER the wake build succeeded: a failed persona/provider build
         // never leaves a half-locked session.
         const bound = bindValidatedChoice(stateDir, sessionId, validated);

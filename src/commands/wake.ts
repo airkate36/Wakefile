@@ -13,7 +13,7 @@ import type { IdentityConfig } from "../types.js";
 import { parseArgs, opt } from "../util/args.js";
 
 const USAGE =
-  "Usage: wakefile wake <id|path> [--session <sid>] [--anchor <old-session-id>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug>]";
+  "Usage: wakefile wake <id|path> [--session <sid>] [--anchor <old-session-id>] [--dry-run] [--json] [--strict] [--expect-digest <hex>] [--persona-pack <slug>] [--query <text>]";
 
 export async function run(argv: string[]): Promise<number | void> {
   const { positionals, options } = parseArgs(argv, [
@@ -23,6 +23,7 @@ export async function run(argv: string[]): Promise<number | void> {
     "identities-dir",
     "state-dir",
     "persona-pack",
+    "query",
   ]);
   let anchorId = opt(options, "anchor") ?? null;
   if (
@@ -118,6 +119,9 @@ export async function run(argv: string[]): Promise<number | void> {
     ...(anchorNote !== undefined ? { headerNote: anchorNote } : {}),
     lockSource: "explicit" as const,
     ...(anchorId !== null ? { anchorId } : {}),
+    // v1.5.4: dynamic provider query (never echoed in --json output; runWake
+    // falls back to the seed query when this is absent or normalizes to empty).
+    providerQuery: opt(options, "query"),
   });
 
   // P4-D3.1 S3: a successful CLI wake that locked this session supersedes

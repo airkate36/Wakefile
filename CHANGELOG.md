@@ -2,6 +2,26 @@
 
 本文件只记录对外可感知的能力变化；完整历史见 git log 与各版本 tag。
 
+## v1.5.4 — 2026-12-19
+
+**记忆 provider 的锚点打通与召回/写入质量。** 合入 v1.5.3（锚点过滤打通）与 v1.5.4（动态查询 + 写入元数据）两部分，只打一个 tag `v1.5.4`。
+
+### v1.5.3 — 锚点打通
+
+- **会话锚点过滤**：接续旧会话（`--anchor <old-sid>`）时，除普通 Memory 段外额外召回「锚点链」（当前会话 + 沿会话锁追溯的祖先，带环检测、最多 32 层），单独放 `## Anchor Memory (untrusted history)`；与普通召回重复时锚点侧优先去重。
+- **按会话归属写入**：`remember --session <sid>` 把 `meta.session_id` 经 `$meta` 绑定发给 MCP provider，由 `agent-memory-mcp 0.3.0` 写入 `source_session`；`recall --anchor` 用 `$anchor_scope` 绑定把会话链过滤下推给后端。
+- **安全降级**：MCP 工具 schema 未声明 `anchor_scope` 时报 `ANCHOR_UNSUPPORTED`，wake 只给警告并省略锚点段，**不静默扩成全局记忆**；未声明 `meta` 时 remember 回退为不带 meta 的写入并给 warning。
+
+### v1.5.4 — 动态查询与写入元数据
+
+- **动态召回查询**：wake 的 Memory 段查询优先取显式 `wake --query "词"`；DSH 适配器传入的是净化后的当轮用户文本（`user_message`）。显式查询折叠空白、截断到 400 Unicode 码点、须含字母/数字（含中文），无效或没有时回落 `identity.json.description` > `handoff.md` 头 120 码点。DSH 路径逐 text 块剔除完整 `<system-reminder>...</system-reminder>`，清理后剩下的多块用换行拼接；空块、非用户来源和 wake 切换消息不作为查询。查询文本不进注入正文、不写日志；诊断只记来源（`explicit` / `user_message` / `description` / `handoff` / `empty`）。
+- **MCP 聚合结果去重**：普通 Memory 与 Anchor Memory 的 provider 结果都按条目归一化文本去重，锚点侧优先；真实 `memory_search` 返回的「找到 N 条」聚合文本会先拆条，再忽略包装、打分与行首后比较正文。id 缺失或两次召回打分不同不再绕过去重。
+- **写入元数据**：`remember --keywords "a,b"`（最多 8 个） / `--importance 0.9` 经 `$keywords` / `$importance` 绑定透传给 provider；调用方传了而 provider 未绑定或工具 `inputSchema.properties` 未声明对应参数时，在写入前报 `MEMORY_FIELD_UNSUPPORTED` 硬错误，**不静默丢弃**。
+
+测试 722 = 718 通过 / 4 跳过 / 0 失败（无新增跳过；4 skip 为既有 Windows 符号链接权限用例）。另用隔离目录与真实 `agent-memory-mcp 0.3.0` 复验：raw recall 的普通/锚点动态分数、wake 去重、keywords/importance 落盘及第 9 个关键词被拒。
+
+发布方式：由 `v1.5.4` tag 触发 npm 发布（v1.5.3 不单独打 tag）；实际状态以 npm 与 GitHub Actions 为准。
+
 ## v1.5.2 — 2026-12-19
 
 **六项黑盒修复。** 收敛 2026-12-19 四份 AI 用户试用报告（olduser / newbie / critic / strategist）里的 P0/P1/P2 问题；不新增能力，只修体验与安全小口径。
