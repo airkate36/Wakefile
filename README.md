@@ -4,11 +4,22 @@
 
 Wakefile（CLI `wakefile`，旧 `agent-id` 别名仍可用）是一个零运行时依赖的 Node CLI，也可以作为 DSH 宿主插件使用。它把身份保存为普通文件：可版本化、可迁移、可审计。设计底线：**代码不替用户做身份决定，所有身份写入都必须经人显式确认**。
 
-[CHANGELOG](CHANGELOG.md) · [COMPATIBILITY](COMPATIBILITY.md) · [设计思路](docs/设计思路.md) · [进阶说明](docs/进阶说明.md) · [历史文档](docs/history/)
+[npm](https://www.npmjs.com/package/wakefile-core) · [CHANGELOG](CHANGELOG.md) · [COMPATIBILITY](COMPATIBILITY.md) · [设计思路](docs/设计思路.md) · [进阶说明](docs/进阶说明.md) · [历史文档](docs/history/)
 
 ## 安装
 
 需要 **Node >= 22**（已测 DSH `0.3.0-rc.4`；兼容声明与升级回归见 [COMPATIBILITY.md](COMPATIBILITY.md)）。
+
+从 npm 安装（包名 `wakefile-core`，命令 `wakefile`，旧 `agent-id` 别名保留）：
+
+```bash
+npm install -g wakefile-core
+wakefile --version
+```
+
+不想全局安装也可以 `npm install wakefile-core`，再在项目内 `npx wakefile --version`。
+
+从源码：
 
 ```bash
 git clone https://github.com/airkate36/Wakefile.git
