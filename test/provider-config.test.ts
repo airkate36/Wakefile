@@ -163,18 +163,29 @@ test("local data_dir with `..` escape → SCHEMA_INVALID", async (t) => {
 });
 
 test("local data_dir absolute → SCHEMA_INVALID", async (t) => {
-  const dir = makeTempDir();
-  t.after(() => rmTemp(dir));
-  writeDirFile(
-    dir,
-    "providers.json",
-    JSON.stringify({ schema: 1, providers: { a: { type: "local", data_dir: "C:\\abs\\path" } } })
-  );
+  const paths = [
+    "C:\\abs\\path",
+    "C:/abs/path",
+    "\\\\server\\share\\memory",
+    "\\rooted\\memory",
+    "/posix/absolute/memory"
+  ];
+  for (const dataDir of paths) {
+    await t.test(dataDir, async (t) => {
+      const dir = makeTempDir();
+      t.after(() => rmTemp(dir));
+      writeDirFile(
+        dir,
+        "providers.json",
+        JSON.stringify({ schema: 1, providers: { a: { type: "local", data_dir: dataDir } } })
+      );
 
-  await assert.rejects(
-    () => recallForWake({ identityDir: dir, uid: "u1", query: "x" }),
-    code("SCHEMA_INVALID")
-  );
+      await assert.rejects(
+        () => recallForWake({ identityDir: dir, uid: "u1", query: "x" }),
+        code("SCHEMA_INVALID")
+      );
+    });
+  }
 });
 
 test("local isolation other than per-identity-dir → ISOLATION_UNSUPPORTED", async (t) => {

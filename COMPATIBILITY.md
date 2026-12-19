@@ -2,12 +2,12 @@
 
 Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch、client slot、Host RPC、`agent/created`、`agent/pre-step`、sessionQuery 等）。DSH 更新频繁，本文件按「只记实测组合、未测不沿用旧结论」维护。
 
-## 当前兼容声明（v1.5.4）
+## 当前兼容声明（v1.5.5）
 
 | 项 | 实测 / 声明 |
 |---|---|
 | DSH | `0.3.0-rc.4` 为已适配并真机验证的宿主版本；更早的 `0.3.0-rc.2` 只保留在下方历史台账，其他版本（含更新 rc/正式版）**未测**。`engines.dsh` 声明 `^0.3.0-rc.2` 只是范围，不等于已验证。 |
-| Node | 引擎 `>=22`；发布门实测 Windows + Node `24.22.1` + npm `11.19.1`。v1.0.0 干净目录 571 tests = 567 pass / 4 skip / 0 fail；v1.1.0 改名后 620 tests = 616 pass / 4 skip / 0 fail；v1.4.0 668 tests = 664 pass / 4 skip / 0 fail；v1.4.1 670 tests = 666 pass / 4 skip / 0 fail；v1.5.0 676 tests = 672 pass / 4 skip / 0 fail；v1.5.1 676 tests = 672 pass / 4 skip / 0 fail；v1.5.2 702 tests = 698 pass / 4 skip / 0 fail；v1.5.4 722 tests = 718 pass / 4 skip / 0 fail（4 skip 为既有 Windows 符号链接权限用例）。 |
+| Node | 引擎 `>=22`；发布门实测 Windows + Node `24.22.1` + npm `11.19.1`。v1.0.0 干净目录 571 tests = 567 pass / 4 skip / 0 fail；v1.1.0 改名后 620 tests = 616 pass / 4 skip / 0 fail；v1.4.0 668 tests = 664 pass / 4 skip / 0 fail；v1.4.1 670 tests = 666 pass / 4 skip / 0 fail；v1.5.0 676 tests = 672 pass / 4 skip / 0 fail；v1.5.1 676 tests = 672 pass / 4 skip / 0 fail；v1.5.2 702 tests = 698 pass / 4 skip / 0 fail；v1.5.4 722 tests = 718 pass / 4 skip / 0 fail（tag 的 Linux CI 1 项失败，未发布）；v1.5.5 727 tests = 723 pass / 4 skip / 0 fail（4 skip 为既有 Windows 符号链接权限用例）。 |
 | billion-context（bili） | `0.1.219` 共存适配：v1.2.1 起启动时自动把 `<!-- wakefile:` 与 `<!-- agent-identity:` 合并进 bili `compress.protectedUserPatterns` 并请求热重载；无 bili 跳过。旧标记的折叠保护于 2026-12-16 实测；v1.2.1 单测覆盖合并/幂等/坏 JSON 不写；新 `<!-- wakefile:` 的真实压缩端到端未单独重跑。 |
 | 运行时依赖 | 零运行时依赖；仅 devDependencies `typescript`、`@types/node`。 |
 | v1.0.0 真机状态 | 发布门已过：编译、全部单测、干净目录、`npm pack` 安装冒烟。**尚未针对 v1.0.0 再跑一遍 DSH 完全重启后的 4 项真机冒烟**；发布后按下方回归清单复验并在此补记。 |
@@ -16,7 +16,8 @@ Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch�
 
 | wakefile | DSH | Node | 单测（总/通过/跳过/失败） | 真机验收 | 未解决接口差异 |
 |---|---|---|---|---|---|
-| **v1.5.4** | 0.3.0-rc.4 | 24.22.1 | **722 / 718 / 4 / 0（lead 最终修复后实测）** | **真实隔离 e2e（`agent-memory-mcp 0.3.0`）：T2 原始验收覆盖 remember 带 keywords/importance/meta 落盘、接续锚点与动态 query；lead 最终修复后重跑隔离真实 MCP，验证 raw recall 普通/锚点去重、wake 三段查询来源、keywords/importance 落盘和第 9 个关键词被拒；详见 `docs/验收-Wakefile-v1.5.4-20261219.md`。未在本机线上 profile 重装或重启实机。** | 需 `agent-memory-mcp >= 0.3.0` 才有 anchor_scope/meta；0.2.0 降级（anchor 省略、meta 回退无 session_id） |
+| **v1.5.5** | 0.3.0-rc.4 | 24.22.1 | **727 / 723 / 4 / 0（lead 修复后实测）** | v1.5.4 功能集 + local provider `data_dir` 跨平台绝对路径校验；Windows 本地测试通过，发布门由 `v1.5.5` tag 的 Linux Actions 复验。 | 同 v1.5.4 |
+| **v1.5.4（未发布）** | 0.3.0-rc.4 | 24.22.1 | 722 / 718 / 4 / 0（Windows 本地）；Linux CI 722 / 721 / 0 / 1 | **真实隔离 e2e（`agent-memory-mcp 0.3.0`）：T2 原始验收覆盖 remember 带 keywords/importance/meta 落盘、接续锚点与动态 query；lead 最终修复后重跑隔离真实 MCP，验证 raw recall 普通/锚点去重、wake 三段查询来源、keywords/importance 落盘和第 9 个关键词被拒；详见 `docs/验收-Wakefile-v1.5.4-20261219.md`。Windows 未在本机线上 profile 重装或重启实机；tag CI 失败，未上 npm。** | 需 `agent-memory-mcp >= 0.3.0` 才有 anchor_scope/meta；0.2.0 降级（anchor 省略、meta 回退无 session_id） |
 | **v1.5.2** | 0.3.0-rc.4 | 24.22.1 | **702 / 698 / 4 / 0（lead 实测）** | **六项试用修复（双目录回退/local 可删/export 校验+import 父目录/soul migrate 全坏非零/dry-run 中性提示/show 口径+recall 非零）；已打 tag；用户手动完全重启后设置徽章 v1.5.2 已验** | 无新增已知差异 |
 | **v1.5.1** | **0.3.0-rc.4** | 24.22.1 | **676 / 672 / 4 / 0（本次实测）** | **2026-12-19 00:06:32 用户手动完全重启（DSH 0.3.0-rc.4）验收通过：设置徽章 v1.5.1；起步态只显示概览/身份/会话/系统；启用「灵魂」后页签出现；点「停用」后页签隐藏、停留能力页、不删数据；重新启用恢复。** | 无新增已知差异 |
 | **v1.5.0** | 0.3.0-rc.2 | 24.22.1 | **676 / 672 / 4 / 0（本次实测）** | **2026-12-18 真机 UI 验收通过：逐步能力启用、灵魂页/模板/3 问草稿、capability persist 均正常；设置页身份选择器只切「查看对象」，不改变当前会话已锁身份。** | 无新增已知差异 |

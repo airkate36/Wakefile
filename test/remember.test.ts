@@ -692,7 +692,7 @@ test("cli: remember accepts eight keywords and sends bound metadata to a capable
 test("version: --version matches package.json and VERSION, and help lists remember", (t) => {
   const home = makeTempDir();
   t.after(() => rmTemp(home));
-  assert.equal(ROOT_PACKAGE.version, "1.5.4");
+  assert.equal(ROOT_PACKAGE.version, "1.5.5");
   assert.equal(VERSION, ROOT_PACKAGE.version);
 
   const version = runCliProcess(["--version"], home);

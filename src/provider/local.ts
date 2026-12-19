@@ -19,6 +19,9 @@ import type {
 } from "../types.js";
 
 const LOCAL_MEMORY_FILE = "local-memory.jsonl";
+// data_dir is portable config, so reject absolute syntax from either platform
+// even when the current host's path.isAbsolute does not recognise it.
+const ABSOLUTE_DATA_DIR = /^(?:[A-Za-z]:|[\\/])/;
 
 /**
  * Built-in demonstration provider: reads JSONL files from a `data_dir`
@@ -33,7 +36,7 @@ export class LocalProvider implements MemoryProvider {
   readonly #dataDir: string;
 
   constructor(identityDir: string, dataDir: string) {
-    if (isAbsolute(dataDir)) {
+    if (ABSOLUTE_DATA_DIR.test(dataDir)) {
       throw new AgentIdentityError(
         "SCHEMA_INVALID",
         `local data_dir must be relative to the identity directory (got "${dataDir}")`
