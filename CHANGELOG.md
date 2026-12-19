@@ -9,7 +9,7 @@
 - **local provider 的 `data_dir` 跨平台拒绝绝对路径**：无论宿主是 Windows 还是 POSIX，统一拒绝 Windows 盘符（`C:\...` / `C:/...`）、UNC 路径、根相对路径和 POSIX 绝对路径。此前在 Linux 上 `C:\abs\path` 不被宿主 `path.isAbsolute` 识别，会被当成身份目录下的相对名称。
 - **回归覆盖**：绝对路径用例扩展为 5 种路径语法，全部要求 `SCHEMA_INVALID`；727 tests = 723 通过 / 4 跳过 / 0 失败（无新增跳过）。
 
-发布方式：由 `v1.5.5` tag 触发 npm 发布；实际状态以 npm 与 GitHub Actions 为准。失败的 `v1.5.4` tag 保留为历史，不移动。
+发布结果：`v1.5.5` tag 触发的 GitHub Actions run `50471773658` 在 Linux 上通过 `npm test` 与 `npm publish`；npm registry 的 `latest` 已更新为 `1.5.5`，发布带 SLSA provenance。失败的 `v1.5.4` tag 保留为历史，不移动。
 
 ## v1.5.4 — 2026-12-19（未发布）
 
