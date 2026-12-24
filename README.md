@@ -8,7 +8,7 @@ Wakefile（CLI `wakefile`，旧 `agent-id` 别名仍可用）是一个零运行�
 
 ## 安装
 
-需要 **Node >= 22**（最新适配目标 DSH `0.4.0-alpha.1`，最后完整真机验证仍为 `0.3.0-rc.4`；兼容声明与升级回归见 [COMPATIBILITY.md](COMPATIBILITY.md)）。
+需要 **Node >= 22**（已适配 DSH `0.4.0-alpha.1`：2026-12-25 用户完全重启后确认 Wakefile 1.5.6、dsh-cost-meter 更新成功；兼容声明与升级回归见 [COMPATIBILITY.md](COMPATIBILITY.md)）。
 
 从 npm 安装（包名 `wakefile-core`，命令 `wakefile`，旧 `agent-id` 别名保留）：
 

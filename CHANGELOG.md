@@ -10,7 +10,7 @@
 - 功能与 v1.5.5 完全相同，未改动 `src/`、`dsh/`、`client/` 业务代码。
 - 测试 727 = 723 pass / 4 skip / 0 fail（4 skip 为既有 Windows 符号链接权限用例）。
 
-> 发布状态：仅完成发布准备，未执行 npm 发布与 CI；npm 发布结果与 CI run 由 lead 发布后补记。
+> 真机：2026-12-25 02:37 用户完全重启后确认 Wakefile 1.5.6、dsh-cost-meter 更新成功。发布结果与 CI run 待本次 tag 触发后补记。
 
 ## v1.5.5 — 2026-12-19
 
