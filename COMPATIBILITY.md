@@ -16,7 +16,7 @@ Wakefile（曾用名 agent-identity）依赖 DSH 的宿主接口（bundle patch�
 
 | wakefile | DSH | Node | 单测（总/通过/跳过/失败） | 真机验收 | 未解决接口差异 |
 |---|---|---|---|---|---|
-| **v1.5.6** | 0.4.0-alpha.1 | 24.22.1 | **727 / 723 / 4 / 0（本次实测）** | **2026-12-25 02:37 用户完全重启后确认 Wakefile 1.5.6、dsh-cost-meter 更新成功** | 仅版本/引擎范围适配，无功能变化 |
+| **v1.5.6** | 0.4.0-alpha.1 | 24.22.1 | **727 / 723 / 4 / 0（本次实测）** | **2026-12-25 02:37 用户完全重启后确认 Wakefile 1.5.6、dsh-cost-meter 更新成功；`v1.5.6` tag 的 Linux Actions run `51646350872` 通过并发布 npm `latest=1.5.6`（含 provenance）** | 仅版本/引擎范围适配，无功能变化 |
 | **v1.5.5** | 0.3.0-rc.4 | 24.22.1 | **727 / 723 / 4 / 0（lead 修复后实测）** | v1.5.4 功能集 + local provider `data_dir` 跨平台绝对路径校验；Windows 本地测试通过；`v1.5.5` tag 的 Linux Actions run `50471773658` 通过并发布 npm `latest=1.5.5`（含 provenance）。 | 同 v1.5.4 |
 | **v1.5.4（未发布）** | 0.3.0-rc.4 | 24.22.1 | 722 / 718 / 4 / 0（Windows 本地）；Linux CI 722 / 721 / 0 / 1 | **真实隔离 e2e（`agent-memory-mcp 0.3.0`）：T2 原始验收覆盖 remember 带 keywords/importance/meta 落盘、接续锚点与动态 query；lead 最终修复后重跑隔离真实 MCP，验证 raw recall 普通/锚点去重、wake 三段查询来源、keywords/importance 落盘和第 9 个关键词被拒；详见 `docs/验收-Wakefile-v1.5.4-20261219.md`。Windows 未在本机线上 profile 重装或重启实机；tag CI 失败，未上 npm。** | 需 `agent-memory-mcp >= 0.3.0` 才有 anchor_scope/meta；0.2.0 降级（anchor 省略、meta 回退无 session_id） |
 | **v1.5.2** | 0.3.0-rc.4 | 24.22.1 | **702 / 698 / 4 / 0（lead 实测）** | **六项试用修复（双目录回退/local 可删/export 校验+import 父目录/soul migrate 全坏非零/dry-run 中性提示/show 口径+recall 非零）；已打 tag；用户手动完全重启后设置徽章 v1.5.2 已验** | 无新增已知差异 |
